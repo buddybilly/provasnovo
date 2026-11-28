@@ -441,6 +441,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
         </div>
       )}
 
+      {!showGeneration && (
       <form onSubmit={handleSubmit} className="card p-6" noValidate>
         {/* Nota máxima referência */}
         <div className="mb-5 flex items-center gap-3 rounded-lg bg-navy-50 px-4 py-3">
@@ -879,6 +880,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           </button>
         </div>
       </form>
+      )}
 
       {showGeneration && questionItems.length > 0 && genMode === 'ia' && (
         <QuestionGenerationPanel
