@@ -1,0 +1,373 @@
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { supabase } from '@/lib/supabase';
+import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
+import { generateGabaritoPdf } from '@/lib/gabarito-pdf-generator';
+import { ExamPdfDocument } from '@/components/ExamPdfDocument';
+import type { Exam, Discipline } from '@/types/database';
+import {
+  FileText,
+  FileDown,
+  CheckSquare,
+  ClipboardList,
+  Loader2,
+  AlertCircle,
+  Eye,
+  Printer,
+  FileCheck,
+} from 'lucide-react';
+
+type DocType = 'prova' | 'gabarito' | 'cartao';
+
+type DocConfig = {
+  type: DocType;
+  label: string;
+  description: string;
+  icon: typeof FileText;
+  color: string;
+  bgColor: string;
+  borderColor: string;
+};
+
+const docConfigs: DocConfig[] = [
+  {
+    type: 'prova',
+    label: 'Prova do Aluno',
+    description: 'Cabeçalho institucional, enunciados, alternativas e espaço para respostas discursivas. Sem gabarito.',
+    icon: FileText,
+    color: 'text-blue-700',
+    bgColor: 'bg-blue-50',
+    borderColor: 'border-blue-300',
+  },
+  {
+    type: 'gabarito',
+    label: 'Gabarito do Professor',
+    description: 'Todas as respostas corretas, justificativas, respostas esperadas e critérios de correção. Confidencial.',
+    icon: CheckSquare,
+    color: 'text-red-700',
+    bgColor: 'bg-red-50',
+    borderColor: 'border-red-300',
+  },
+  {
+    type: 'cartao',
+    label: 'Cartão-Resposta',
+    description: 'Identificação do aluno e marcadores A–E para questões objetivas. Layout para leitura por scanner.',
+    icon: ClipboardList,
+    color: 'text-teal-700',
+    bgColor: 'bg-teal-50',
+    borderColor: 'border-teal-300',
+  },
+];
+
+const statusLabels: Record<string, string> = {
+  rascunho: 'Rascunho',
+  configurada: 'Configurada',
+  aplicada: 'Aplicada',
+  corrigida: 'Corrigida',
+};
+
+const statusColors: Record<string, string> = {
+  rascunho: 'bg-navy-100 text-navy-700',
+  configurada: 'bg-blue-50 text-blue-700',
+  aplicada: 'bg-teal-50 text-teal-700',
+  corrigida: 'bg-green-50 text-green-700',
+};
+
+export function PdfCenterPage() {
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [disciplines, setDisciplines] = useState<Discipline[]>([]);
+  const [selectedExamId, setSelectedExamId] = useState<string | null>(null);
+  const [selectedDoc, setSelectedDoc] = useState<DocType | null>(null);
+  const [pdfData, setPdfData] = useState<PdfExamData | null>(null);
+  const [loadingExams, setLoadingExams] = useState(true);
+  const [loadingPdf, setLoadingPdf] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const previewRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    Promise.all([
+      supabase.from('exams').select('*').order('created_at', { ascending: false }),
+      supabase.from('disciplines').select('*').order('name'),
+    ]).then(([e, d]) => {
+      if (e.data) setExams(e.data as Exam[]);
+      if (d.data) setDisciplines(d.data as Discipline[]);
+      setLoadingExams(false);
+    });
+  }, []);
+
+  const disciplineName = useCallback(
+    (id: string | null) => (id ? disciplines.find((d) => d.id === id)?.name ?? '—' : '—'),
+    [disciplines],
+  );
+
+  const loadPdfPreview = useCallback(async (examId: string, docType: DocType) => {
+    setLoadingPdf(true);
+    setError(null);
+    setPdfData(null);
+
+    try {
+      const data = await loadExamForPdf(examId);
+      if (!data) {
+        setError('Não foi possível carregar os dados da avaliação. Verifique se há questões vinculadas.');
+        setLoadingPdf(false);
+        return;
+      }
+      if (data.questions.length === 0) {
+        setError('Esta avaliação não possui questões vinculadas. Monte a avaliação antes de gerar PDFs.');
+        setLoadingPdf(false);
+        return;
+      }
+      setPdfData(data);
+      setSelectedDoc(docType);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao carregar dados');
+    } finally {
+      setLoadingPdf(false);
+    }
+  }, []);
+
+  const handlePrintDocument = useCallback(() => {
+    window.print();
+  }, []);
+
+  const handleDownloadGabarito = useCallback(() => {
+    if (!pdfData) return;
+    try {
+      generateGabaritoPdf(pdfData);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao gerar o PDF do gabarito.');
+    }
+  }, [pdfData]);
+
+  const examQuestionCount = (exam: Exam): number => {
+    if (!selectedExamId || exam.id !== selectedExamId) return 0;
+    return pdfData?.questions.length ?? 0;
+  };
+
+  if (loadingExams) {
+    return (
+      <div className="flex justify-center py-12">
+        <Loader2 size={28} className="animate-spin text-teal-600" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      <div className="flex items-center gap-3">
+        <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-blue-500 to-blue-700 text-white shadow-sm">
+          <FileDown size={24} />
+        </div>
+        <div>
+          <h1 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">Central de PDFs</h1>
+          <p className="text-sm text-navy-500">Geração de prova, gabarito e cartão-resposta em formato A4.</p>
+        </div>
+      </div>
+
+      {error && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <AlertCircle size={18} className="mt-0.5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {exams.length === 0 ? (
+        <div className="card p-12 text-center">
+          <FileText size={40} className="mx-auto text-navy-200" />
+          <p className="mt-3 text-sm text-navy-500">
+            Nenhuma avaliação cadastrada. Crie uma avaliação e monte as questões antes de gerar PDFs.
+          </p>
+        </div>
+      ) : (
+        <>
+          {/* Step 1: Select Exam */}
+          <div className="card p-5">
+            <h3 className="mb-1 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">1</span>
+              Selecione a avaliação
+            </h3>
+            <p className="mb-4 text-sm text-navy-500">
+              Apenas avaliações com questões vinculadas podem gerar documentos.
+            </p>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {exams.map((exam) => (
+                <button
+                  key={exam.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedExamId(exam.id);
+                    setPdfData(null);
+                    setSelectedDoc(null);
+                    setError(null);
+                  }}
+                  className={`rounded-xl border-2 p-4 text-left transition-all ${
+                    selectedExamId === exam.id
+                      ? 'border-teal-500 bg-teal-50/50 ring-2 ring-teal-500/20'
+                      : 'border-navy-100 hover:border-teal-300'
+                  }`}
+                >
+                  <div className="mb-2 flex items-start justify-between gap-2">
+                    <h4 className="text-sm font-semibold text-navy-900 line-clamp-2">{exam.name}</h4>
+                    <span className={`badge shrink-0 ${statusColors[exam.status] ?? 'bg-navy-100 text-navy-700'}`}>
+                      {statusLabels[exam.status] ?? exam.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-navy-500">{disciplineName(exam.discipline_id)}</p>
+                  <p className="mt-1 text-xs text-navy-400">
+                    Nota máxima: {Number(exam.max_score).toFixed(2).replace('.', ',')}
+                    {examQuestionCount(exam) > 0 && ` · ${examQuestionCount(exam)} questões`}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Step 2: Select Document Type */}
+          {selectedExamId && (
+            <div className="card p-5">
+              <h3 className="mb-1 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">2</span>
+                Escolha o tipo de documento
+              </h3>
+              <p className="mb-4 text-sm text-navy-500">
+                Cada documento é gerado separadamente. Você pode visualizar antes de baixar.
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {docConfigs.map((cfg) => {
+                  const Icon = cfg.icon;
+                  const isActive = selectedDoc === cfg.type;
+                  return (
+                    <button
+                      key={cfg.type}
+                      type="button"
+                      onClick={() => loadPdfPreview(selectedExamId, cfg.type)}
+                      disabled={loadingPdf}
+                      className={`rounded-xl border-2 p-4 text-left transition-all ${
+                        isActive
+                          ? `${cfg.borderColor} ${cfg.bgColor} ring-2 ring-teal-500/20`
+                          : 'border-navy-100 hover:border-teal-300'
+                      }`}
+                    >
+                      <div className={`mb-3 flex h-10 w-10 items-center justify-center rounded-lg ${cfg.bgColor} ${cfg.color}`}>
+                        <Icon size={20} />
+                      </div>
+                      <p className={`font-semibold ${cfg.color}`}>{cfg.label}</p>
+                      <p className="mt-1 text-xs text-navy-500">{cfg.description}</p>
+                      {isActive && (
+                        <p className="mt-2 flex items-center gap-1 text-xs font-medium text-teal-600">
+                          <FileCheck size={12} /> Visualizando
+                        </p>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {loadingPdf && (
+                <div className="mt-4 flex items-center gap-2 text-sm text-navy-500">
+                  <Loader2 size={16} className="animate-spin" />
+                  Carregando dados da avaliação...
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Step 3: Preview & Download */}
+          {pdfData && selectedDoc && !loadingPdf && (
+            <>
+              <div className="card p-5">
+                <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div>
+                    <h3 className="mb-1 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">3</span>
+                      Pré-visualização
+                    </h3>
+                    <p className="text-sm text-navy-500">
+                      {docConfigs.find((c) => c.type === selectedDoc)?.label} — {pdfData.questions.length} questões
+                      ({pdfData.objectiveCount} objetivas, {pdfData.discursiveCount} discursivas)
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" onClick={handlePrintDocument} className="btn-secondary">
+                      <Printer size={16} />
+                      Imprimir
+                    </button>
+                    {selectedDoc === 'gabarito' ? (
+                      <button
+                        type="button"
+                        onClick={handleDownloadGabarito}
+                        className="btn-primary"
+                      >
+                        <FileDown size={16} />
+                        Baixar Gabarito em PDF
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handlePrintDocument}
+                        className="btn-primary"
+                      >
+                        <FileDown size={16} />
+                        Baixar PDF
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {selectedDoc === 'gabarito' && (
+                  <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
+                    <AlertCircle size={14} className="mt-0.5 shrink-0" />
+                    <span>
+                      <strong>Atenção:</strong> Este documento contém respostas corretas e critérios de correção.
+                      Não distribuir aos alunos.
+                    </span>
+                  </div>
+                )}
+
+                {selectedDoc === 'prova' && (
+                  <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-green-200 bg-green-50 px-4 py-2.5 text-xs text-green-700">
+                    <FileCheck size={14} className="mt-0.5 shrink-0" />
+                    <span>
+                      Documento seguro: gabaritos e critérios de correção não aparecem na prova do aluno.
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {/* Document Tabs */}
+              <div className="flex flex-wrap gap-2">
+                {docConfigs.map((cfg) => {
+                  const Icon = cfg.icon;
+                  return (
+                    <button
+                      key={cfg.type}
+                      type="button"
+                      onClick={() => { if (selectedExamId) loadPdfPreview(selectedExamId, cfg.type); }}
+                      disabled={loadingPdf}
+                      className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-all ${
+                        selectedDoc === cfg.type
+                          ? `${cfg.borderColor} ${cfg.bgColor} ${cfg.color}`
+                          : 'border-navy-200 text-navy-600 hover:bg-navy-50'
+                      }`}
+                    >
+                      <Icon size={16} />
+                      {cfg.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* PDF Preview */}
+              <div className="pdf-preview-container">
+                <div className="mb-4 flex items-center gap-2 text-sm text-navy-500">
+                  <Eye size={16} />
+                  Pré-visualização A4 — use "Baixar Gabarito em PDF" para salvar o arquivo
+                </div>
+                <ExamPdfDocument ref={previewRef} data={pdfData} docType={selectedDoc} />
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

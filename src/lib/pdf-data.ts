@@ -1,0 +1,110 @@
+import { supabase } from '@/lib/supabase';
+import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question } from '@/types/database';
+
+export type PdfQuestion = Question & {
+  alternatives: Alternative[];
+  answer_key: AnswerKey | null;
+  exam_score: number;
+  order_index: number;
+};
+
+export type PdfExamData = {
+  exam: Exam;
+  discipline: Discipline | null;
+  questions: PdfQuestion[];
+  objectiveCount: number;
+  discursiveCount: number;
+  maxScore: number;
+};
+
+export async function loadExamForPdf(examId: string): Promise<PdfExamData | null> {
+  const { data: exam, error: examError } = await supabase
+    .from('exams')
+    .select('*')
+    .eq('id', examId)
+    .maybeSingle();
+
+  if (examError || !exam) return null;
+
+  let discipline: Discipline | null = null;
+  if (exam.discipline_id) {
+    const { data: disc } = await supabase
+      .from('disciplines')
+      .select('*')
+      .eq('id', exam.discipline_id)
+      .maybeSingle();
+    discipline = disc as Discipline | null;
+  }
+
+  const { data: links, error: linkError } = await supabase
+    .from('exam_questions')
+    .select('question_id, score, order_index')
+    .eq('exam_id', examId)
+    .order('order_index', { ascending: true });
+
+  if (linkError) return null;
+
+  const linkRows = (links ?? []) as { question_id: string; score: number; order_index: number }[];
+  if (linkRows.length === 0) return null;
+
+  const questionIds = linkRows.map((l) => l.question_id);
+  const { data: qData } = await supabase
+    .from('questions')
+    .select('*')
+    .in('id', questionIds);
+
+  const questions = (qData ?? []) as Question[];
+
+  const { data: altsData } = await supabase
+    .from('alternatives')
+    .select('*')
+    .in('question_id', questionIds)
+    .order('label', { ascending: true });
+
+  const { data: keysData } = await supabase
+    .from('answer_keys')
+    .select('*')
+    .in('question_id', questionIds)
+    .eq('exam_id', examId);
+
+  const altMap = new Map<string, Alternative[]>();
+  for (const alt of (altsData ?? []) as Alternative[]) {
+    const arr = altMap.get(alt.question_id) ?? [];
+    arr.push(alt);
+    altMap.set(alt.question_id, arr);
+  }
+
+  const keyMap = new Map<string, AnswerKey>();
+  for (const key of (keysData ?? []) as AnswerKey[]) {
+    keyMap.set(key.question_id, key);
+  }
+
+  const scoreMap = new Map<string, number>();
+  const orderMap = new Map<string, number>();
+  for (const l of linkRows) {
+    scoreMap.set(l.question_id, Number(l.score));
+    orderMap.set(l.question_id, l.order_index);
+  }
+
+  const pdfQuestions: PdfQuestion[] = questions.map((q) => ({
+    ...q,
+    alternatives: altMap.get(q.id) ?? [],
+    answer_key: keyMap.get(q.id) ?? null,
+    exam_score: scoreMap.get(q.id) ?? q.score,
+    order_index: orderMap.get(q.id) ?? 0,
+  }));
+
+  pdfQuestions.sort((a, b) => a.order_index - b.order_index);
+
+  const objectiveCount = pdfQuestions.filter((q) => q.question_type === 'objetiva').length;
+  const discursiveCount = pdfQuestions.filter((q) => q.question_type === 'discursiva').length;
+
+  return {
+    exam: exam as Exam,
+    discipline,
+    questions: pdfQuestions,
+    objectiveCount,
+    discursiveCount,
+    maxScore: Number(exam.max_score),
+  };
+}

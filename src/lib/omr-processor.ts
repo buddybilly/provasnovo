@@ -1,0 +1,816 @@
+/**
+ * OMR Processor — Optical Mark Recognition pipeline for cartão-resposta v1.0
+ *
+ * Pipeline:
+ * 1. Load image onto a canvas
+ * 2. Detect QR code (jsQR) → extract exam ID + card version
+ * 3. Load OpenCV.js → convert to grayscale + threshold
+ * 4. Find 4 L-shaped corner markers via contour detection
+ * 5. Perspective-correct to a canonical A4 layout
+ * 6. For each bubble region: measure fill ratio (batched single getImageData)
+ * 7. Classify each question: filled, blank, double, doubtful
+ *
+ * Performance:
+ * - Per-stage timing via onProgress callback
+ * - yieldToUI() between stages so browser can paint
+ * - detectBubbles does ONE getImageData for the whole grid region instead
+ *   of one call per bubble (50+ calls → 1 call)
+ *
+ * Limitations:
+ * - OMR is NOT yet validated with real filled cards. This is an MVP pipeline.
+ * - OpenCV.js is loaded dynamically (~8MB WASM) on first use.
+ * - Requires reasonable photo quality (even lighting, mostly upright).
+ */
+
+import jsQR from 'jsqr';
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+
+export type BubbleStatus = 'filled' | 'blank' | 'double' | 'doubtful';
+
+export type OmrAnswer = {
+  questionNumber: number;
+  selectedLabel: string | null;
+  status: BubbleStatus;
+  confidence: number;
+  fillRatios: Record<string, number>;
+};
+
+export type CornerMarkers = {
+  tl: { x: number; y: number };
+  tr: { x: number; y: number };
+  bl: { x: number; y: number };
+  br: { x: number; y: number };
+} | null;
+
+export type ProcessingStep =
+  | 'loading'
+  | 'qr'
+  | 'opencv_load'
+  | 'corners'
+  | 'perspective'
+  | 'bubbles'
+  | 'annotation'
+  | 'done';
+
+export type ShouldCancel = () => boolean;
+
+export type ProgressUpdate = {
+  step: ProcessingStep;
+  label: string;
+  elapsedMs: number;
+};
+
+export type ProgressCallback = (update: ProgressUpdate) => void;
+
+export type OmrResult = {
+  success: boolean;
+  qrPayload: string | null;
+  examId: string | null;
+  cardVersion: string | null;
+  cornerMarkers: CornerMarkers;
+  answers: OmrAnswer[];
+  annotatedCanvas: HTMLCanvasElement | null;
+  error: string | null;
+  warnings: string[];
+  timings?: Record<string, number>;
+};
+
+export type GabaritoAnswer = {
+  questionNumber: number;
+  correctLabel: string;
+  score: number;
+};
+
+export type CorrectionResult = {
+  answers: Array<{
+    questionNumber: number;
+    selectedLabel: string | null;
+    correctLabel: string;
+    status: BubbleStatus;
+    isCorrect: boolean;
+    score: number;
+    earnedScore: number;
+    confidence: number;
+  }>;
+  correctCount: number;
+  wrongCount: number;
+  blankCount: number;
+  doubleCount: number;
+  doubtfulCount: number;
+  totalScore: number;
+  maxScore: number;
+};
+
+// ─── UI yield helper ──────────────────────────────────────────────────────────
+
+function yieldToUI(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+// ─── OpenCV.js dynamic loader ────────────────────────────────────────────────
+
+declare global {
+  interface Window {
+    cv?: unknown;
+  }
+}
+
+const OPENCV_URL = 'https://docs.opencv.org/4.x/opencv.js';
+const OPENCV_TIMEOUT_MS = 15000;
+
+let cvLoadingPromise: Promise<unknown> | null = null;
+
+// Check if OpenCV.js runtime is fully initialized by creating + deleting a test Mat.
+// `cv.Mat` can exist as a function before WASM is ready, but `new cv.Mat()` throws
+// until the runtime is ready. This is the only reliable readiness check.
+function isCvReady(cv: Record<string, unknown>): boolean {
+  if (typeof cv.Mat !== 'function') return false;
+  try {
+    const testMat = new (cv as unknown as { Mat: new () => unknown }).Mat();
+    (testMat as unknown as { delete: () => void }).delete();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function loadOpenCV(): Promise<unknown> {
+  const cv = window.cv as Record<string, unknown> | undefined;
+  if (cv && typeof cv === 'object' && isCvReady(cv)) {
+    return Promise.resolve(cv);
+  }
+
+  if (cvLoadingPromise) return cvLoadingPromise;
+
+  cvLoadingPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    let pollTimer: ReturnType<typeof setTimeout> | null = null;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (pollTimer) clearTimeout(pollTimer);
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    };
+
+    const fail = (msg: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      cvLoadingPromise = null;
+      reject(new Error(msg));
+    };
+
+    const succeed = (cvObj: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(cvObj);
+    };
+
+    // 15-second timeout — prevents indefinite hang if WASM never initializes
+    timeoutTimer = setTimeout(() => {
+      fail(`OpenCV.js não inicializou em ${OPENCV_TIMEOUT_MS / 1000}s. Verifique a conexão de internet ou tente novamente.`);
+    }, OPENCV_TIMEOUT_MS);
+
+    // Poll for WASM readiness after script loads. cv.Mat may exist as a function
+    // before the WASM runtime is fully ready; we verify by creating a test Mat.
+    const checkReady = () => {
+      const cvObj = window.cv as Record<string, unknown> | undefined;
+      if (cvObj && typeof cvObj.Mat === 'function') {
+        if (isCvReady(cvObj)) {
+          succeed(cvObj);
+          return;
+        }
+        // Script loaded but WASM still initializing — keep polling
+        pollTimer = setTimeout(checkReady, 100);
+      } else {
+        pollTimer = setTimeout(checkReady, 100);
+      }
+    };
+
+    const existing = document.querySelector('script[data-opencv]') as HTMLScriptElement | null;
+    if (existing) {
+      // Script tag already exists from a prior attempt. If it already loaded,
+      // the 'load' event won't fire again — so start polling immediately.
+      // If it hasn't loaded yet, add listeners as fallback.
+      const cvObj = window.cv as Record<string, unknown> | undefined;
+      if (cvObj && typeof cvObj.Mat === 'function') {
+        // Script already loaded, just need to wait for WASM
+        checkReady();
+      } else {
+        existing.addEventListener('load', () => checkReady());
+        existing.addEventListener('error', () => fail('Falha ao baixar OpenCV.js. Verifique a conexão de internet.'));
+      }
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.src = OPENCV_URL;
+    script.async = true;
+    script.setAttribute('data-opencv', 'true');
+    script.onload = () => checkReady();
+    script.onerror = () => fail('Falha ao baixar OpenCV.js. Verifique a conexão de internet.');
+    document.head.appendChild(script);
+  });
+
+  // On failure, clear the cache so retry is possible
+  cvLoadingPromise.catch(() => {
+    cvLoadingPromise = null;
+  });
+
+  return cvLoadingPromise;
+}
+
+// ─── QR Code detection ───────────────────────────────────────────────────────
+
+function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: string | null; version: string | null } {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { payload: null, examId: null, version: null };
+
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const code = jsQR(imageData.data, imageData.width, imageData.height, {
+    inversionAttempts: 'attemptBoth',
+  });
+
+  if (!code || !code.data) return { payload: null, examId: null, version: null };
+
+  const payload = code.data;
+  const parts = payload.split('|');
+  let examId: string | null = null;
+  let version: string | null = null;
+
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const value = part.slice(eqIdx + 1).trim();
+    if (key === 'exam') examId = value;
+    if (key === 'v') version = value;
+  }
+
+  return { payload, examId, version };
+}
+
+// ─── Corner marker detection via OpenCV ──────────────────────────────────────
+
+type CvModule = Record<string, unknown>;
+
+function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMarkers {
+  const gray = new (cv as unknown as { Mat: new () => unknown }).Mat();
+  const binary = new (cv as unknown as { Mat: new () => unknown }).Mat();
+  const contours = new (cv as unknown as { MatVector: new () => unknown }).MatVector();
+  const hierarchy = new (cv as unknown as { Mat: new () => unknown }).Mat();
+
+  (cv.cvtColor as (src: unknown, dst: unknown, code: number) => void)(src, gray, (cv as unknown as { COLOR_RGBA2GRAY: number }).COLOR_RGBA2GRAY);
+  (cv.threshold as (src: unknown, dst: unknown, thresh: number, maxval: number, type: number) => void)(gray, binary, 128, 255, (cv as unknown as { THRESH_BINARY: number }).THRESH_BINARY);
+  (cv.findContours as (image: unknown, contours: unknown, hierarchy: unknown, mode: number, method: number) => void)(binary, contours, hierarchy, (cv as unknown as { RETR_LIST: number }).RETR_LIST, (cv as unknown as { CHAIN_APPROX_SIMPLE: number }).CHAIN_APPROX_SIMPLE);
+
+  const contourCount = (contours as unknown as { size: () => number }).size();
+  const candidates: Array<{ cx: number; cy: number; area: number; angle: number }> = [];
+
+  for (let i = 0; i < contourCount; i++) {
+    const contour = (contours as unknown as { get: (i: number) => unknown }).get(i);
+    const area = (cv as unknown as { contourArea: (contour: unknown) => number }).contourArea(contour);
+    if (area < 200) continue;
+
+    const rect = (cv as unknown as { boundingRect: (contour: unknown) => { x: number; y: number; width: number; height: number } }).boundingRect(contour);
+    const aspectRatio = rect.width / rect.height;
+
+    if (aspectRatio < 0.7 || aspectRatio > 1.3) continue;
+    if (rect.width < 30 || rect.width > 150) continue;
+
+    const moments = (cv as unknown as { moments: (contour: unknown) => { m10: number; m01: number; m00: number } }).moments(contour);
+    const cx = moments.m10 / moments.m00;
+    const cy = moments.m01 / moments.m00;
+
+    candidates.push({ cx, cy, area, angle: 0 });
+  }
+
+  (gray as unknown as { delete: () => void }).delete();
+  (binary as unknown as { delete: () => void }).delete();
+  (contours as unknown as { delete: () => void }).delete();
+  (hierarchy as unknown as { delete: () => void }).delete();
+
+  if (candidates.length < 4) return null;
+
+  candidates.sort((a, b) => b.area - a.area);
+  const top = candidates.slice(0, 8);
+
+  const sumCoords = top.map((c) => ({ ...c, sum: c.cx + c.cy, diff: c.cx - c.cy }));
+  sumCoords.sort((a, b) => a.sum - b.sum);
+  const tl = sumCoords[0];
+  const br = sumCoords[sumCoords.length - 1];
+
+  sumCoords.sort((a, b) => a.diff - b.diff);
+  const bl = sumCoords[0];
+  const tr = sumCoords[sumCoords.length - 1];
+
+  if (!tl || !tr || !bl || !br) return null;
+  if (tl === br || tl === tr || tl === bl || tr === br || tr === bl || bl === br) return null;
+
+  return { tl: { x: tl.cx, y: tl.cy }, tr: { x: tr.cx, y: tr.cy }, bl: { x: bl.cx, y: bl.cy }, br: { x: br.cx, y: br.cy } };
+}
+
+// ─── Perspective correction ──────────────────────────────────────────────────
+
+function correctPerspective(
+  cv: CvModule,
+  src: Record<string, unknown>,
+  corners: NonNullable<CornerMarkers>,
+): Record<string, unknown> | null {
+  const A4_W = 1240; // ~210mm at 150 DPI
+  const A4_H = 1754; // ~297mm at 150 DPI
+
+  const MatCtor = (cv as unknown as { Mat: new (rows: number, cols: number, type: number) => Record<string, unknown> }).Mat;
+  const srcPts = new MatCtor(4, 1, (cv as unknown as { CV_32FC2: number }).CV_32FC2);
+  const dstPts = new MatCtor(4, 1, (cv as unknown as { CV_32FC2: number }).CV_32FC2);
+
+  // Corner markers are at 6mm from edge, 16mm size. Inner L vertex at ~9mm.
+  // Map corners to the A4 content area at 150 DPI (1240×1754).
+  const margin = Math.round((9 / 210) * A4_W); // ~9mm → ~53px
+  const srcArr = [corners.tl.x, corners.tl.y, corners.tr.x, corners.tr.y, corners.br.x, corners.br.y, corners.bl.x, corners.bl.y];
+  const dstArr = [margin, margin, A4_W - margin, margin, A4_W - margin, A4_H - margin, margin, A4_H - margin];
+
+  const srcData = srcPts.data32F as Float32Array;
+  const dstData = dstPts.data32F as Float32Array;
+  for (let i = 0; i < 8; i++) {
+    srcData[i] = srcArr[i];
+    dstData[i] = dstArr[i];
+  }
+
+  const M = (cv as unknown as { getPerspectiveTransform: (src: unknown, dst: unknown) => Record<string, unknown> }).getPerspectiveTransform(srcPts, dstPts);
+  const dst = new (cv as unknown as { Mat: new () => Record<string, unknown> }).Mat();
+  (cv as unknown as { warpPerspective: (src: unknown, dst: unknown, M: unknown, dsize: { width: number; height: number }) => void }).warpPerspective(src, dst, M, { width: A4_W, height: A4_H });
+
+  (srcPts as unknown as { delete: () => void }).delete();
+  (dstPts as unknown as { delete: () => void }).delete();
+  (M as unknown as { delete: () => void }).delete();
+
+  return dst;
+}
+
+// ─── Bubble detection (batched getImageData) ─────────────────────────────────
+
+const BUBBLE_LABELS = ['A', 'B', 'C', 'D', 'E'];
+const CARTAO_VERSION = '1.0';
+const COLS = 2;
+
+function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAnswer[] {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return [];
+
+  const A4_W = canvas.width;
+  const A4_H = canvas.height;
+
+  // Layout constants matching ExamPdfDocument.tsx (omr-page)
+  const mmToPx = (mm: number) => (mm / 210) * A4_W;
+
+  const padLeft = mmToPx(14);
+  const padRight = mmToPx(14);
+  const padTop = mmToPx(16);
+  const contentWidth = A4_W - padLeft - padRight;
+  const gridTopOffset = mmToPx(100);
+  const bubbleDiameter = mmToPx(7);
+  const bubbleSpacing = mmToPx(12);
+  const rowHeight = mmToPx(12);
+  const colGap = mmToPx(20);
+  const colWidth = (contentWidth - colGap) / 2;
+  const perCol = Math.ceil(objectiveCount / COLS);
+
+  const effectiveRadius = Math.max(3, (bubbleDiameter / 2) * 0.7);
+
+  // First pass: compute all bubble center positions + grid bounding box
+  type BubblePos = { qIdx: number; bIdx: number; bx: number; by: number };
+  const positions: BubblePos[] = [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+
+  for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
+    const col = Math.floor(qIdx / perCol);
+    const rowInCol = qIdx % perCol;
+    const colX = padLeft + col * (colWidth + colGap);
+    const qNumWidth = mmToPx(10);
+    const bubblesStartX = colX + qNumWidth + 8;
+    const rowY = padTop + gridTopOffset + rowInCol * rowHeight;
+
+    for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleDiameter / 2;
+      const by = rowY + bubbleDiameter / 2;
+      positions.push({ qIdx, bIdx, bx, by });
+      minX = Math.min(minX, bx - effectiveRadius);
+      minY = Math.min(minY, by - effectiveRadius);
+      maxX = Math.max(maxX, bx + effectiveRadius);
+      maxY = Math.max(maxY, by + effectiveRadius);
+    }
+  }
+
+  // Single getImageData for the entire bubble grid region
+  const regionX = Math.max(0, Math.floor(minX));
+  const regionY = Math.max(0, Math.floor(minY));
+  const regionW = Math.min(A4_W, Math.ceil(maxX)) - regionX;
+  const regionH = Math.min(A4_H, Math.ceil(maxY)) - regionY;
+
+  let gridData: Uint8ClampedArray | null = null;
+  if (regionW > 0 && regionH > 0) {
+    const imageData = ctx.getImageData(regionX, regionY, regionW, regionH);
+    gridData = imageData.data;
+  }
+
+  // Measure fill ratio from the shared buffer
+  const measureFromBuffer = (bx: number, by: number): number => {
+    if (!gridData) return 0;
+    const r = effectiveRadius;
+    const x0 = Math.max(0, Math.floor(bx - r));
+    const y0 = Math.max(0, Math.floor(by - r));
+    const x1 = Math.min(A4_W, Math.ceil(bx + r));
+    const y1 = Math.min(A4_H, Math.ceil(by + r));
+    const w = x1 - x0;
+    const h = y1 - y0;
+    if (w <= 0 || h <= 0) return 0;
+
+    let darkPixels = 0;
+    let totalPixels = 0;
+
+    for (let py = 0; py < h; py++) {
+      for (let px = 0; px < w; px++) {
+        const dx = px - (bx - x0);
+        const dy = py - (by - y0);
+        if (dx * dx + dy * dy > r * r) continue;
+        totalPixels++;
+        const dataIdx = ((y0 - regionY + py) * regionW + (x0 - regionX + px)) * 4;
+        const brightness = (gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3;
+        if (brightness < 100) darkPixels++;
+      }
+    }
+
+    return totalPixels > 0 ? darkPixels / totalPixels : 0;
+  };
+
+  // Second pass: measure fill ratios from shared buffer
+  const fillByQuestion: Record<number, Record<string, number>> = {};
+  for (const pos of positions) {
+    const ratio = measureFromBuffer(pos.bx, pos.by);
+    if (!fillByQuestion[pos.qIdx]) fillByQuestion[pos.qIdx] = {};
+    fillByQuestion[pos.qIdx][BUBBLE_LABELS[pos.bIdx]] = ratio;
+  }
+
+  // Classify — thresholds unchanged to preserve precision
+  const FILL_THRESHOLD = 0.45;
+  const DOUBLE_THRESHOLD = 0.35;
+  const DOUBTFUL_MARGIN = 0.12;
+
+  const answers: OmrAnswer[] = [];
+  for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
+    const fillRatios = fillByQuestion[qIdx] ?? {};
+    const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] ?? 0 })).sort((a, b) => b.ratio - a.ratio);
+    const top1 = sorted[0];
+    const top2 = sorted[1];
+
+    let status: BubbleStatus = 'blank';
+    let selectedLabel: string | null = null;
+    let confidence = 0;
+
+    if (top1.ratio >= FILL_THRESHOLD) {
+      if (top2.ratio >= DOUBLE_THRESHOLD) {
+        status = 'double';
+        selectedLabel = null;
+        confidence = 0.3;
+      } else if (top1.ratio - top2.ratio < DOUBTFUL_MARGIN) {
+        status = 'doubtful';
+        selectedLabel = top1.label;
+        confidence = 0.5;
+      } else {
+        status = 'filled';
+        selectedLabel = top1.label;
+        confidence = Math.min(top1.ratio, 0.99);
+      }
+    } else if (top1.ratio >= 0.25) {
+      status = 'doubtful';
+      selectedLabel = top1.label;
+      confidence = 0.4;
+    } else {
+      status = 'blank';
+      selectedLabel = null;
+      confidence = 0.9;
+    }
+
+    answers.push({
+      questionNumber: qIdx + 1,
+      selectedLabel,
+      status,
+      confidence,
+      fillRatios,
+    });
+  }
+
+  return answers;
+}
+
+// ─── Annotation overlay ──────────────────────────────────────────────────────
+
+function drawAnnotations(
+  sourceCanvas: HTMLCanvasElement,
+  answers: OmrAnswer[],
+  objectiveCount: number,
+): HTMLCanvasElement {
+  const annotated = document.createElement('canvas');
+  annotated.width = sourceCanvas.width;
+  annotated.height = sourceCanvas.height;
+  const ctx = annotated.getContext('2d');
+  if (!ctx) return annotated;
+
+  ctx.drawImage(sourceCanvas, 0, 0);
+
+  const A4_W = annotated.width;
+  const mmToPx = (mm: number) => (mm / 210) * A4_W;
+
+  const padLeft = mmToPx(14);
+  const padRight = mmToPx(14);
+  const padTop = mmToPx(16);
+  const contentWidth = A4_W - padLeft - padRight;
+  const gridTopOffset = mmToPx(100);
+  const bubbleDiameter = mmToPx(7);
+  const bubbleSpacing = mmToPx(12);
+  const rowHeight = mmToPx(12);
+  const colGap = mmToPx(20);
+  const colWidth = (contentWidth - colGap) / 2;
+  const perCol = Math.ceil(objectiveCount / COLS);
+
+  for (const ans of answers) {
+    const col = Math.floor((ans.questionNumber - 1) / perCol);
+    const row = (ans.questionNumber - 1) % perCol;
+    const colX = padLeft + col * (colWidth + colGap);
+    const qNumWidth = mmToPx(10);
+    const bubblesStartX = colX + qNumWidth + 8;
+    const rowY = padTop + gridTopOffset + row * rowHeight;
+
+    for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleDiameter / 2;
+      const by = rowY + bubbleDiameter / 2;
+
+      let color = 'rgba(200,200,200,0.6)';
+      let strokeWidth = 1;
+
+      if (ans.selectedLabel === BUBBLE_LABELS[bIdx]) {
+        if (ans.status === 'filled') color = 'rgba(0,180,0,0.8)';
+        else if (ans.status === 'doubtful') color = 'rgba(255,165,0,0.8)';
+        else if (ans.status === 'double') color = 'rgba(255,0,0,0.8)';
+        strokeWidth = 3;
+      } else if (ans.status === 'double') {
+        // Highlight all filled bubbles in double-marked questions
+        const ratio = ans.fillRatios[BUBBLE_LABELS[bIdx]] ?? 0;
+        if (ratio > 0.35) {
+          color = 'rgba(255,0,0,0.6)';
+          strokeWidth = 2;
+        }
+      }
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = strokeWidth;
+      ctx.beginPath();
+      ctx.arc(bx, by, bubbleDiameter / 2 + 2, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+
+  return annotated;
+}
+
+// ─── Main processing function ────────────────────────────────────────────────
+
+export async function processAnswerCard(
+  imageSource: HTMLImageElement | HTMLCanvasElement,
+  objectiveCount: number,
+  onProgress?: ProgressCallback,
+  shouldCancel?: ShouldCancel,
+): Promise<OmrResult> {
+  const warnings: string[] = [];
+  const timings: Record<string, number> = {};
+  const totalStart = performance.now();
+
+  const timed = async <T>(step: ProcessingStep, label: string, fn: () => T | Promise<T>): Promise<T> => {
+    if (shouldCancel?.()) throw new Error('Processamento cancelado pelo usuário.');
+    onProgress?.({ step, label, elapsedMs: 0 });
+    const start = performance.now();
+    const result = await fn();
+    const elapsed = performance.now() - start;
+    timings[step] = elapsed;
+    onProgress?.({ step, label, elapsedMs: elapsed });
+    await yieldToUI();
+    if (shouldCancel?.()) throw new Error('Processamento cancelado pelo usuário.');
+    return result;
+  };
+
+  // 1. Draw image to canvas at processing resolution
+  let procCanvas: HTMLCanvasElement;
+  try {
+    procCanvas = await timed('loading', 'Carregando imagem', () => {
+      const canvas = document.createElement('canvas');
+      const maxDim = 1600;
+      let iw: number, ih: number;
+
+      if (imageSource instanceof HTMLImageElement) {
+        iw = imageSource.naturalWidth || imageSource.width;
+        ih = imageSource.naturalHeight || imageSource.height;
+      } else {
+        iw = imageSource.width;
+        ih = imageSource.height;
+      }
+
+      const scale = Math.min(1, maxDim / Math.max(iw, ih));
+      canvas.width = Math.round(iw * scale);
+      canvas.height = Math.round(ih * scale);
+
+      const pCtx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!pCtx) throw new Error('Não foi possível obter contexto do canvas.');
+      pCtx.drawImage(imageSource, 0, 0, canvas.width, canvas.height);
+      return canvas;
+    });
+  } catch (err) {
+    return { success: false, qrPayload: null, examId: null, cardVersion: null, cornerMarkers: null, answers: [], annotatedCanvas: null, error: err instanceof Error ? err.message : 'Erro ao carregar imagem.', warnings };
+  }
+
+  // 2. Detect QR code
+  const qrResult = await timed('qr', 'Identificando avaliação', () => detectQR(procCanvas));
+  if (!qrResult.payload) {
+    warnings.push('QR Code não detectado. O processamento continuará, mas a identificação automática do cartão não foi possível.');
+  }
+  if (qrResult.version && qrResult.version !== CARTAO_VERSION) {
+    warnings.push(`Versão do cartão detectada: ${qrResult.version}. Este leitor espera versão ${CARTAO_VERSION}. Pode haver incompatibilidade de layout.`);
+  }
+
+  // 3. Load OpenCV.js — with sub-stage progress and 15s timeout
+  let cv: CvModule;
+  try {
+    cv = await timed('opencv_load', 'Carregando biblioteca OpenCV.js', async () => {
+      onProgress?.({ step: 'opencv_load', label: 'Carregando biblioteca OpenCV.js', elapsedMs: 0 });
+      const cvObj = await loadOpenCV();
+      onProgress?.({ step: 'opencv_load', label: 'Inicializando WASM', elapsedMs: 0 });
+      // loadOpenCV already validated runtime via test Mat creation
+      onProgress?.({ step: 'opencv_load', label: 'Validando runtime', elapsedMs: 0 });
+      return cvObj as CvModule;
+    });
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'OpenCV.js não pôde ser carregado.';
+    warnings.push(`OpenCV.js: ${errMsg} Prosseguindo com detecção simplificada (sem correção de perspectiva).`);
+    const answers = detectBubbles(procCanvas, objectiveCount);
+    const annotated = drawAnnotations(procCanvas, answers, objectiveCount);
+    timings.total = performance.now() - totalStart;
+    onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: timings.total });
+    return {
+      success: true,
+      qrPayload: qrResult.payload,
+      examId: qrResult.examId,
+      cardVersion: qrResult.version,
+      cornerMarkers: null,
+      answers,
+      annotatedCanvas: annotated,
+      error: null,
+      warnings,
+      timings,
+    };
+  }
+
+  // 4. OpenCV: find corner markers
+  const src = (cv as unknown as { imread: (canvas: HTMLCanvasElement) => Record<string, unknown> }).imread(procCanvas);
+  const corners = await timed('corners', 'Detectando cartão', () => findCornerMarkers(cv, src));
+
+  if (!corners) {
+    warnings.push('Marcadores de canto não encontrados. Processando sem correção de perspectiva — a precisão pode ser reduzida.');
+    (src as unknown as { delete: () => void }).delete();
+    const answers = detectBubbles(procCanvas, objectiveCount);
+    const annotated = drawAnnotations(procCanvas, answers, objectiveCount);
+    timings.total = performance.now() - totalStart;
+    onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: timings.total });
+    return {
+      success: true,
+      qrPayload: qrResult.payload,
+      examId: qrResult.examId,
+      cardVersion: qrResult.version,
+      cornerMarkers: null,
+      answers,
+      annotatedCanvas: annotated,
+      error: null,
+      warnings,
+      timings,
+    };
+  }
+
+  // 5. Perspective correction
+  let workingCanvas: HTMLCanvasElement;
+  const corrected = await timed('perspective', 'Corrigindo perspectiva', () => correctPerspective(cv, src, corners));
+  (src as unknown as { delete: () => void }).delete();
+
+  if (corrected) {
+    const correctedCanvas = document.createElement('canvas');
+    (cv as unknown as { imshow: (canvas: HTMLCanvasElement, mat: unknown) => void }).imshow(correctedCanvas, corrected);
+    (corrected as unknown as { delete: () => void }).delete();
+    workingCanvas = correctedCanvas;
+  } else {
+    warnings.push('Correção de perspectiva falhou. Usando imagem original.');
+    workingCanvas = procCanvas;
+  }
+
+  // 6. Detect bubbles (batched getImageData)
+  const answers = await timed('bubbles', 'Lendo respostas', () => detectBubbles(workingCanvas, objectiveCount));
+
+  // 7. Draw annotations
+  const annotated = await timed('annotation', 'Gerando visualização', () => drawAnnotations(workingCanvas, answers, objectiveCount));
+
+  timings.total = performance.now() - totalStart;
+  onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: timings.total });
+
+  return {
+    success: true,
+    qrPayload: qrResult.payload,
+    examId: qrResult.examId,
+    cardVersion: qrResult.version,
+    cornerMarkers: corners,
+    answers,
+    annotatedCanvas: annotated,
+    error: null,
+    warnings,
+    timings,
+  };
+}
+
+// ─── Correction against gabarito ─────────────────────────────────────────────
+
+export function correctAnswers(
+  omrAnswers: OmrAnswer[],
+  gabarito: GabaritoAnswer[],
+): CorrectionResult {
+  const gabaritoMap = new Map<number, GabaritoAnswer>();
+  for (const g of gabarito) {
+    gabaritoMap.set(g.questionNumber, g);
+  }
+
+  let correctCount = 0;
+  let wrongCount = 0;
+  let blankCount = 0;
+  let doubleCount = 0;
+  let doubtfulCount = 0;
+  let totalScore = 0;
+  let maxScore = 0;
+
+  const answers = omrAnswers.map((ans) => {
+    const g = gabaritoMap.get(ans.questionNumber);
+    const correctLabel = g?.correctLabel ?? '?';
+    const score = g?.score ?? 0;
+    maxScore += score;
+
+    let isCorrect = false;
+    let earnedScore = 0;
+
+    switch (ans.status) {
+      case 'filled':
+        if (ans.selectedLabel === correctLabel) {
+          isCorrect = true;
+          correctCount++;
+          earnedScore = score;
+          totalScore += score;
+        } else {
+          wrongCount++;
+        }
+        break;
+      case 'blank':
+        blankCount++;
+        break;
+      case 'double':
+        doubleCount++;
+        break;
+      case 'doubtful':
+        doubtfulCount++;
+        if (ans.selectedLabel === correctLabel) {
+          isCorrect = true;
+          earnedScore = score;
+          totalScore += score;
+        } else {
+          wrongCount++;
+        }
+        break;
+    }
+
+    return {
+      questionNumber: ans.questionNumber,
+      selectedLabel: ans.selectedLabel,
+      correctLabel,
+      status: ans.status,
+      isCorrect,
+      score,
+      earnedScore,
+      confidence: ans.confidence,
+    };
+  });
+
+  return {
+    answers,
+    correctCount,
+    wrongCount,
+    blankCount,
+    doubleCount,
+    doubtfulCount,
+    totalScore,
+    maxScore,
+  };
+}

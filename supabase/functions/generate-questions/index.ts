@@ -1,0 +1,330 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+import type { User } from "npm:@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
+};
+
+interface QuestionItemConfig {
+  index: number;
+  type: "objetiva" | "discursiva";
+  score: string;
+  difficulty: "facil" | "intermediaria" | "avancada";
+}
+
+interface GenerateRequest {
+  examId: string;
+  examName: string;
+  disciplineName: string;
+  contents: string[];
+  questionItems: QuestionItemConfig[];
+  existingQuestions: string[];
+  provider?: "gemini" | "groq";
+}
+
+interface GeneratedObjective {
+  index: number;
+  type: "objetiva";
+  content: string;
+  alternatives: { label: string; text: string; is_correct: boolean }[];
+  justification: string;
+  difficulty: string;
+  score: string;
+}
+
+interface GeneratedDiscursive {
+  index: number;
+  type: "discursiva";
+  content: string;
+  expected_answer: string;
+  correction_criteria: string;
+  difficulty: string;
+  score: string;
+}
+
+type GeneratedQuestion = GeneratedObjective | GeneratedDiscursive;
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function errorResponse(message: string, status: number): Response {
+  return jsonResponse({ error: message }, status);
+}
+
+function buildPrompt(req: GenerateRequest): string {
+  const difficultyMap: Record<string, string> = {
+    facil: "Fácil",
+    intermediaria: "Média",
+    avancada: "Difícil",
+  };
+
+  const questionList = req.questionItems
+    .map((q) => {
+      const diff = difficultyMap[q.difficulty] ?? q.difficulty;
+      if (q.type === "objetiva") {
+        return `- Questão ${q.index}: Objetiva (5 alternativas A–E), dificuldade ${diff}, valendo ${q.score} pontos`;
+      }
+      return `- Questão ${q.index}: Discursiva, dificuldade ${diff}, valendo ${q.score} pontos`;
+    })
+    .join("\n");
+
+  const contentsText =
+    req.contents.length > 0
+      ? `Conteúdos a serem abordados: ${req.contents.join(", ")}`
+      : "Conteúdos: geral da disciplina";
+
+  const avoidText =
+    req.existingQuestions.length > 0
+      ? `\nEvite duplicar ou parafrasear estas questões já existentes:\n${req.existingQuestions.map((q) => `- ${q}`).join("\n")}`
+      : "";
+
+  return `Você é um professor de Odontologia criando questões para uma prova acadêmica.
+
+Disciplina: ${req.disciplineName}
+Avaliação: ${req.examName}
+${contentsText}
+
+Gere exatamente as seguintes questões:
+${questionList}
+${avoidText}
+
+Regras:
+- Cada questão objetiva deve ter exatamente 5 alternativas (A, B, C, D, E), com apenas uma correta.
+- O enunciado deve ser claro, clinicamente relevante e no nível de dificuldade especificado.
+- Para objetivas, inclua uma justificativa explicando por que a alternativa correta está certa.
+- Para discursivas, inclua uma resposta esperada e critérios de correção.
+- Não altere a quantidade, dificuldade ou pontuação das questões.
+- Todo o conteúdo deve ser em português brasileiro.
+
+Retorne um JSON válido no seguinte formato:
+{
+  "questions": [
+    {
+      "index": <número>,
+      "type": "objetiva",
+      "content": "<enunciado>",
+      "alternatives": [
+        {"label": "A", "text": "...", "is_correct": false},
+        {"label": "B", "text": "...", "is_correct": true},
+        {"label": "C", "text": "...", "is_correct": false},
+        {"label": "D", "text": "...", "is_correct": false},
+        {"label": "E", "text": "...", "is_correct": false}
+      ],
+      "justification": "<justificativa da resposta correta>",
+      "difficulty": "<facil|intermediaria|avancada>",
+      "score": "<pontuação>"
+    },
+    {
+      "index": <número>,
+      "type": "discursiva",
+      "content": "<enunciado>",
+      "expected_answer": "<resposta esperada>",
+      "correction_criteria": "<critérios de correção>",
+      "difficulty": "<facil|intermediaria|avancada>",
+      "score": "<pontuação>"
+    }
+  ]
+}
+
+Retorne apenas o JSON, sem texto adicional.`;
+}
+
+async function callGemini(prompt: string): Promise<{ questions: GeneratedQuestion[] }> {
+  const apiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um gerador de questões acadêmicas de Odontologia que retorna apenas JSON válido.";
+
+  const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+  let lastError = "";
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const model of models) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: {
+            parts: [{ text: systemInstruction }],
+          },
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: prompt }],
+            },
+          ],
+          generation_config: {
+            temperature: 0.7,
+            response_mime_type: "application/json",
+          },
+        }),
+      });
+
+      if (response.status === 503) {
+        lastError = `Modelo ${model} sobrecarregado (503), tentativa ${attempt + 1}`;
+        continue;
+      }
+
+      if (!response.ok) {
+        const errText = await response.text();
+        lastError = `Gemini API error ${response.status}: ${errText}`;
+        continue;
+      }
+
+      const data = await response.json();
+      const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!content) {
+        lastError = "Resposta vazia do Gemini";
+        continue;
+      }
+
+      const parsed = JSON.parse(content);
+      if (!parsed.questions || !Array.isArray(parsed.questions)) {
+        lastError = "Formato de resposta inválido do Gemini";
+        continue;
+      }
+
+      return { questions: parsed.questions as GeneratedQuestion[] };
+    }
+
+    if (attempt < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+
+  throw new Error(lastError || "Nenhum modelo Gemini disponível");
+}
+
+async function callGroq(prompt: string, model: string): Promise<{ questions: GeneratedQuestion[] }> {
+  const apiKey = Deno.env.get("GROQ_API_KEY");
+  if (!apiKey) {
+    throw new Error("GROQ_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um gerador de questões acadêmicas de Odontologia que retorna apenas JSON válido.";
+
+  const url = "https://api.groq.com/openai/v1/chat/completions";
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.7,
+      max_tokens: 8192,
+      response_format: { type: "json_object" },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`Groq API error ${response.status}: ${errText}`);
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("Resposta vazia do Groq");
+  }
+
+  const parsed = JSON.parse(content);
+  if (!parsed.questions || !Array.isArray(parsed.questions)) {
+    throw new Error("Formato de resposta inválido do Groq");
+  }
+
+  return { questions: parsed.questions as GeneratedQuestion[] };
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 200, headers: corsHeaders });
+  }
+
+  if (req.method !== "POST") {
+    return errorResponse("Método não permitido", 405);
+  }
+
+  try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!supabaseUrl || !serviceRoleKey) {
+      return errorResponse("Configuração do servidor incompleta", 500);
+    }
+
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader) {
+      return errorResponse("Token de autenticação ausente", 401);
+    }
+
+    const supabase = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+    const { data: userData, error: userError } = await supabase.auth.getUser(
+      authHeader.replace("Bearer ", ""),
+    );
+
+    if (userError || !userData.user) {
+      return errorResponse("Usuário não autenticado", 401);
+    }
+
+    const user: User = userData.user;
+
+    const body: GenerateRequest = await req.json();
+
+    if (!body.examId || !body.questionItems || body.questionItems.length === 0) {
+      return errorResponse("Parâmetros inválidos: examId e questionItems são obrigatórios", 400);
+    }
+
+    const { data: exam, error: examError } = await supabase
+      .from("exams")
+      .select("id, name, user_id")
+      .eq("id", body.examId)
+      .maybeSingle();
+
+    if (examError || !exam) {
+      return errorResponse("Avaliação não encontrada", 404);
+    }
+
+    if (exam.user_id !== user.id) {
+      return errorResponse("Acesso negado", 403);
+    }
+
+    const provider = body.provider ?? "gemini";
+    const prompt = buildPrompt(body);
+
+    let result: { questions: GeneratedQuestion[] };
+
+    if (provider === "groq") {
+      const groqModel = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+      result = await callGroq(prompt, groqModel);
+    } else {
+      result = await callGemini(prompt);
+    }
+
+    return jsonResponse({ questions: result.questions, provider });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Erro desconhecido";
+    console.error("[generate-questions]", message);
+    return errorResponse(message, 500);
+  }
+});

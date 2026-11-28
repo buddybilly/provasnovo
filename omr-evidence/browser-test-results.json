@@ -1,0 +1,70 @@
+{
+  "passed": 8,
+  "failed": 0,
+  "skipped": 0,
+  "total": 8,
+  "totalDuration": 20791,
+  "results": [
+    {
+      "id": "T1",
+      "name": "1. Worker initialization",
+      "status": "PASS",
+      "detail": "Worker object created successfully",
+      "durationMs": 1
+    },
+    {
+      "id": "T2",
+      "name": "2. OpenCV.js + WASM loading",
+      "status": "PASS",
+      "detail": "OpenCV loaded via split-worker. Corners: detected",
+      "durationMs": 2545
+    },
+    {
+      "id": "T3",
+      "name": "3. Image transfer to worker",
+      "status": "PASS",
+      "detail": "ImageData transferred. 10 answers returned.",
+      "durationMs": 2388
+    },
+    {
+      "id": "T4",
+      "name": "4. Processing + accuracy",
+      "status": "PASS",
+      "detail": "Accuracy: 80.0% (8/10). QR: no",
+      "durationMs": 2354
+    },
+    {
+      "id": "T5",
+      "name": "5. Cancel + worker termination",
+      "status": "PASS",
+      "detail": "Worker terminated cleanly. Cancelled: true",
+      "durationMs": 3316
+    },
+    {
+      "id": "T6",
+      "name": "6. Timeout + recovery",
+      "status": "PASS",
+      "detail": "Timeout handled, recovery succeeded",
+      "durationMs": 2814
+    },
+    {
+      "id": "T7",
+      "name": "7. Retry after failure",
+      "status": "PASS",
+      "detail": "Failure handled, retry succeeded",
+      "durationMs": 3999
+    },
+    {
+      "id": "T8",
+      "name": "8. Consecutive image processing",
+      "status": "PASS",
+      "detail": "3 runs succeeded. Avg: 1093ms",
+      "durationMs": 3295
+    }
+  ],
+  "logs": [
+    "=== OMR Browser Tests Starting ===",
+    "Card generated: 1240x1754 px",
+    "=== Tests Complete: 8 passed, 0 failed ==="
+  ]
+}

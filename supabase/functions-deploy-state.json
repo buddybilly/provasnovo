@@ -1,0 +1,13 @@
+{
+  "projectId": "73271949",
+  "functions": {
+    "generate-questions": {
+      "hasChanged": false,
+      "hash": "75df70337d951b8b7b6b3a25b7dd0424b041e8f0c532516103fdb39bc185178c"
+    },
+    "test-ui-assembly": {
+      "hasChanged": false,
+      "hash": "18be0863bffc818a608d8ae31255e79e6c472eb7dbf6ef60cd0ab16c370622f1"
+    }
+  }
+}

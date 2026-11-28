@@ -1,0 +1,1136 @@
+/**
+ * CameraCorrectionPage — OMR cartão-resposta reader
+ *
+ * Full flow:
+ * 1. Select exam (with objective questions + gabarito)
+ * 2. Select student (optional but recommended)
+ * 3. Upload photo/PDF or capture with camera
+ * 4. Preview image
+ * 5. Process → OMR pipeline (QR detect, perspective correct, bubble detection)
+ * 6. Teacher review (OmrReviewPanel)
+ * 7. Confirm → save answer_card + responses to DB
+ */
+
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { supabase } from '@/lib/supabase';
+import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
+import { correctAnswers, type OmrAnswer, type OmrResult, type CorrectionResult, type GabaritoAnswer, type ProcessingStep, type ProgressUpdate } from '@/lib/omr-processor';
+import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
+import { OmrReviewPanel } from '@/components/OmrReviewPanel';
+import { OmrValidationPanel } from '@/components/OmrValidationPanel';
+import { OmrPhysicalTestPanel } from '@/components/OmrPhysicalTestPanel';
+// OmrLiveReader temporarily disabled — live camera reading is in maintenance
+// to fix interface stability issues. Upload path remains fully functional.
+// import { OmrLiveReader } from '@/components/OmrLiveReader';
+import type { Exam, Student, AnswerCard } from '@/types/database';
+import {
+  Camera,
+  Upload,
+  Loader2,
+  AlertCircle,
+  ScanLine,
+  FileImage,
+  CheckCircle2,
+  RefreshCw,
+  Cpu,
+  Info,
+  AlertTriangle,
+  FlaskConical,
+  Video,
+  XCircle,
+} from 'lucide-react';
+
+type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
+
+export function CameraCorrectionPage() {
+  const [validationMode, setValidationMode] = useState(false);
+  const [physicalTestMode, setPhysicalTestMode] = useState(false);
+  const [liveReaderMode, setLiveReaderMode] = useState(false);
+  const [phase, setPhase] = useState<Phase>('select');
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
+  const [loadingExams, setLoadingExams] = useState(true);
+  const [selectedExamId, setSelectedExamId] = useState<string | null>(null);
+  const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+  const [pdfData, setPdfData] = useState<PdfExamData | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [imageElement, setImageElement] = useState<HTMLImageElement | null>(null);
+  const [omrResult, setOmrResult] = useState<OmrResult | null>(null);
+  const [correction, setCorrection] = useState<CorrectionResult | null>(null);
+  const [manualAnswers, setManualAnswers] = useState<OmrAnswer[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [progressLabel, setProgressLabel] = useState<string | null>(null);
+  const [progressStep, setProgressStep] = useState<ProcessingStep | null>(null);
+  const [stageTimes, setStageTimes] = useState<Record<string, number>>({});
+  const [totalTime, setTotalTime] = useState<number | null>(null);
+  const [opencvError, setOpencvError] = useState<string | null>(null);
+  const cancelRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Load exams
+  useEffect(() => {
+    supabase
+      .from('exams')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .then(({ data }) => {
+        setExams((data as Exam[]) ?? []);
+        setLoadingExams(false);
+      });
+  }, []);
+
+  // Load students when exam selected (filter by exam's class if available)
+  useEffect(() => {
+    if (!selectedExamId) return;
+    loadExamForPdf(selectedExamId).then((data) => {
+      setPdfData(data);
+    });
+    supabase
+      .from('students')
+      .select('*')
+      .order('name')
+      .then(({ data }) => {
+        setStudents((data as Student[]) ?? []);
+      });
+  }, [selectedExamId]);
+
+  // Cleanup camera + worker on unmount
+  useEffect(() => {
+    return () => {
+      cameraStream?.getTracks().forEach((t) => t.stop());
+      terminateWorker();
+    };
+  }, [cameraStream]);
+
+  const objectiveQuestions = useMemo(
+    () => pdfData?.questions.filter((q) => q.question_type === 'objetiva') ?? [],
+    [pdfData],
+  );
+  const objectiveCount = objectiveQuestions.length;
+
+  // Build gabarito from pdfData — memoized so it keeps a stable identity
+  // across re-renders. Without this, the gabarito array gets a new reference
+  // every render, which cascades into OmrLiveReader's useCallback deps and
+  // tears down/recreates the setInterval on every state update.
+  const gabarito: GabaritoAnswer[] = useMemo(
+    () => objectiveQuestions.map((q, i) => ({
+      questionNumber: i + 1,
+      correctLabel: q.answer_key?.correct_label ?? '?',
+      score: q.exam_score,
+    })),
+    [objectiveQuestions],
+  );
+
+  const handleSelectExam = useCallback((examId: string) => {
+    setSelectedExamId(examId);
+    setImagePreview(null);
+    setImageElement(null);
+    setOmrResult(null);
+    setCorrection(null);
+    setError(null);
+    setPhase('upload');
+  }, []);
+
+  const handleFileUpload = useCallback((file: File) => {
+    setError(null);
+    setOpencvError(null);
+    if (file.type === 'application/pdf') {
+      renderPdfFirstPage(file).then((img) => {
+        if (img) {
+          setImageElement(img);
+          setImagePreview(img.src);
+        } else {
+          setError('Não foi possível renderizar o PDF. Tente exportar como imagem (JPG/PNG) e enviar novamente.');
+        }
+      });
+    } else if (file.type.startsWith('image/')) {
+      // Use createImageBitmap with imageOrientation: 'from-image' to respect EXIF
+      // orientation tags from phone cameras. This prevents the card appearing
+      // rotated 90° when drawn to canvas. Fallback to plain Image for browsers
+      // that don't support createImageBitmap.
+      if (typeof createImageBitmap === 'function') {
+        createImageBitmap(file, { imageOrientation: 'from-image' })
+          .then((bitmap) => {
+            const canvas = document.createElement('canvas');
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('Sem contexto de canvas');
+            ctx.drawImage(bitmap, 0, 0);
+            bitmap.close();
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+            const img = new Image();
+            img.onload = () => {
+              setImageElement(img);
+              setImagePreview(img.src);
+            };
+            img.src = dataUrl;
+          })
+          .catch(() => {
+            // Fallback: load without EXIF correction
+            const img = new Image();
+            img.onload = () => {
+              setImageElement(img);
+              setImagePreview(img.src);
+            };
+            img.onerror = () => setError('Não foi possível carregar a imagem.');
+            img.src = URL.createObjectURL(file);
+          });
+      } else {
+        const img = new Image();
+        img.onload = () => {
+          setImageElement(img);
+          setImagePreview(img.src);
+        };
+        img.onerror = () => setError('Não foi possível carregar a imagem.');
+        img.src = URL.createObjectURL(file);
+      }
+    } else {
+      setError('Formato não suportado. Envie uma imagem (JPG, PNG) ou arquivo PDF.');
+    }
+  }, []);
+
+  const handleProcess = useCallback(async () => {
+    if (!imageElement || objectiveCount === 0) return;
+    if (phase === 'processing') return; // prevent double-click during processing
+    setPhase('processing');
+    setError(null);
+    setOpencvError(null);
+    setProgressLabel('Iniciando...');
+    setProgressStep('loading');
+    setStageTimes({});
+    setTotalTime(null);
+    cancelRef.current = false;
+
+    try {
+      // Route through Web Worker — all OpenCV/jsQR processing runs off the
+      // main thread so the UI stays responsive. No main-thread fallback.
+      const result = await processUploadViaWorker(
+        imageElement,
+        objectiveCount,
+        (update: ProgressUpdate) => {
+          setProgressStep(update.step);
+          setProgressLabel(update.label);
+          if (update.elapsedMs > 0) {
+            setStageTimes((prev) => ({ ...prev, [update.step]: update.elapsedMs }));
+          }
+          if (update.step === 'done') {
+            setTotalTime(update.elapsedMs);
+          }
+        },
+        () => cancelRef.current,
+      );
+      setOmrResult(result);
+
+      if (!result.success) {
+        setError(result.error ?? 'Falha no processamento do cartão.');
+        setPhase('upload');
+        return;
+      }
+
+      // Check if OpenCV fell back to simplified mode
+      const opencvWarning = result.warnings.find((w) => w.includes('OpenCV'));
+      if (opencvWarning && !result.cornerMarkers) {
+        setOpencvError(opencvWarning);
+      }
+
+      // Initialize manual answers from OMR result
+      setManualAnswers([...result.answers]);
+
+      // Compute correction
+      const corr = correctAnswers(result.answers, gabarito);
+      setCorrection(corr);
+
+      setPhase('review');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Erro inesperado durante processamento.';
+      if (msg.includes('cancelado')) {
+        setPhase('upload');
+      } else if (msg.includes('Já existe um processamento')) {
+        // Concurrent guard — shouldn't happen due to UI guard, but handle gracefully
+        setError(msg);
+        setPhase('upload');
+      } else if (
+        msg.includes('não suporta Web Worker') ||
+        msg.includes('Web Worker não disponível') ||
+        msg.includes('não foi possível iniciar o processamento')
+      ) {
+        setError(msg);
+        setPhase('upload');
+      } else if (msg.includes('OpenCV') || msg.includes('Timeout') || msg.includes('timeout')) {
+        setOpencvError(msg);
+        setPhase('upload');
+      } else {
+        setError(msg);
+        setPhase('upload');
+      }
+    } finally {
+      setProgressLabel(null);
+      setProgressStep(null);
+    }
+  }, [imageElement, objectiveCount, gabarito, phase]);
+
+  const handleAnswerChange = useCallback((questionNumber: number, newLabel: string | null) => {
+    setManualAnswers((prev) =>
+      prev.map((ans) => {
+        if (ans.questionNumber !== questionNumber) return ans;
+
+        let status: OmrAnswer['status'] = 'blank';
+        if (newLabel) {
+          status = 'filled';
+          ans.fillRatios = { ...ans.fillRatios };
+          // Mark only selected as filled
+          for (const label of ['A', 'B', 'C', 'D', 'E']) {
+            ans.fillRatios[label] = label === newLabel ? 0.9 : 0;
+          }
+        }
+
+        return {
+          ...ans,
+          selectedLabel: newLabel,
+          status,
+          confidence: newLabel ? 1.0 : 0.9,
+        };
+      }),
+    );
+
+    // Recompute correction
+    const updated = manualAnswers.map((ans) =>
+      ans.questionNumber === questionNumber
+        ? { ...ans, selectedLabel: newLabel, status: (newLabel ? 'filled' : 'blank') as OmrAnswer['status'] }
+        : ans,
+    );
+    const corr = correctAnswers(updated, gabarito);
+    setCorrection(corr);
+  }, [manualAnswers, gabarito]);
+
+  const handleConfirm = useCallback(async (notes: string) => {
+    if (!selectedExamId || !correction) return;
+    setIsSaving(true);
+    setError(null);
+
+    try {
+      // Check for duplicate processing
+      const { data: existing } = await supabase
+        .from('answer_cards')
+        .select('id, scan_status')
+        .eq('exam_id', selectedExamId)
+        .eq('student_id', selectedStudentId ?? '')
+        .neq('scan_status', 'descartado')
+        .maybeSingle();
+
+      if (existing) {
+        setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
+        setIsSaving(false);
+        return;
+      }
+
+      // Prepare marked answers
+      const markedAnswers: Record<string, string | null> = {};
+      for (const ans of manualAnswers) {
+        markedAnswers[String(ans.questionNumber)] = ans.selectedLabel;
+      }
+
+      const hasReviewNeeded = manualAnswers.some((a) => a.status === 'doubtful' || a.status === 'double');
+
+      // Insert answer_card
+      const { data: cardData, error: cardError } = await supabase
+        .from('answer_cards')
+        .insert({
+          exam_id: selectedExamId,
+          student_id: selectedStudentId || null,
+          marked_answers: markedAnswers,
+          scan_status: 'corrigido',
+          review_needed: hasReviewNeeded,
+          card_version: omrResult?.cardVersion ?? null,
+          detected_qr_payload: omrResult?.qrPayload ?? null,
+          omr_confidence: manualAnswers.reduce((sum, a) => sum + a.confidence, 0) / (manualAnswers.length || 1),
+          final_score: correction.totalScore,
+          confirmed_at: new Date().toISOString(),
+          notes: notes || null,
+          processed_at: new Date().toISOString(),
+        })
+        .select()
+        .maybeSingle();
+
+      if (cardError) throw cardError;
+
+      // Insert responses for each objective question
+      const cardRow = cardData as AnswerCard | null;
+      if (cardRow) {
+        const responseRows = manualAnswers.map((ans) => {
+          const q = objectiveQuestions[ans.questionNumber - 1];
+          return {
+            exam_id: selectedExamId,
+            student_id: selectedStudentId || null,
+            question_id: q?.id ?? '',
+            selected_label: ans.selectedLabel,
+            score: correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
+            approved: true,
+          };
+        });
+
+        await supabase.from('responses').insert(responseRows);
+      }
+
+      setPhase('saved');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
+    } finally {
+      setIsSaving(false);
+    }
+  }, [selectedExamId, selectedStudentId, correction, manualAnswers, omrResult, objectiveQuestions]);
+
+  // Confirm handler for live reader — receives processed data from the live component
+  const handleLiveConfirm = useCallback(async (data: {
+    answers: OmrAnswer[];
+    correction: CorrectionResult;
+    omrResult: OmrResult;
+    notes: string;
+  }) => {
+    if (!selectedExamId) return;
+    setIsSaving(true);
+    setError(null);
+
+    try {
+      const { data: existing } = await supabase
+        .from('answer_cards')
+        .select('id, scan_status')
+        .eq('exam_id', selectedExamId)
+        .eq('student_id', selectedStudentId ?? '')
+        .neq('scan_status', 'descartado')
+        .maybeSingle();
+
+      if (existing) {
+        setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
+        setIsSaving(false);
+        return;
+      }
+
+      const markedAnswers: Record<string, string | null> = {};
+      for (const ans of data.answers) {
+        markedAnswers[String(ans.questionNumber)] = ans.selectedLabel;
+      }
+
+      const hasReviewNeeded = data.answers.some((a) => a.status === 'doubtful' || a.status === 'double');
+
+      const { data: cardData, error: cardError } = await supabase
+        .from('answer_cards')
+        .insert({
+          exam_id: selectedExamId,
+          student_id: selectedStudentId || null,
+          marked_answers: markedAnswers,
+          scan_status: 'corrigido',
+          review_needed: hasReviewNeeded,
+          card_version: data.omrResult.cardVersion ?? null,
+          detected_qr_payload: data.omrResult.qrPayload ?? null,
+          omr_confidence: data.answers.reduce((sum, a) => sum + a.confidence, 0) / (data.answers.length || 1),
+          final_score: data.correction.totalScore,
+          confirmed_at: new Date().toISOString(),
+          notes: data.notes || null,
+          processed_at: new Date().toISOString(),
+        })
+        .select()
+        .maybeSingle();
+
+      if (cardError) throw cardError;
+
+      const cardRow = cardData as AnswerCard | null;
+      if (cardRow) {
+        const responseRows = data.answers.map((ans) => {
+          const q = objectiveQuestions[ans.questionNumber - 1];
+          return {
+            exam_id: selectedExamId,
+            student_id: selectedStudentId || null,
+            question_id: q?.id ?? '',
+            selected_label: ans.selectedLabel,
+            score: data.correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
+            approved: true,
+          };
+        });
+        await supabase.from('responses').insert(responseRows);
+      }
+
+      setLiveReaderMode(false);
+      setPhase('saved');
+      setCorrection(data.correction);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
+    } finally {
+      setIsSaving(false);
+    }
+  }, [selectedExamId, selectedStudentId, objectiveQuestions]);
+
+  const handleReset = useCallback(() => {
+    setOmrResult(null);
+    setCorrection(null);
+    setManualAnswers([]);
+    setImagePreview(null);
+    setImageElement(null);
+    setPhase('upload');
+    setError(null);
+    setOpencvError(null);
+  }, []);
+
+  const handleCancelProcess = useCallback(() => {
+    cancelRef.current = true;
+    cancelWorkerProcessing();
+    // Ensure we exit the processing phase immediately — the promise rejection
+    // from cancelWorkerProcessing will also route through the catch block,
+    // but this prevents any flicker.
+    setPhase('upload');
+    setProgressLabel(null);
+    setProgressStep(null);
+  }, []);
+
+  const startCamera = useCallback(async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } },
+      });
+      setCameraStream(stream);
+      setCameraActive(true);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play();
+      }
+    } catch {
+      setError('Não foi possível acessar a câmera. Verifique as permissões do navegador.');
+    }
+  }, []);
+
+  const capturePhoto = useCallback(() => {
+    if (!videoRef.current || !canvasRef.current) return;
+    const video = videoRef.current;
+    const canvas = canvasRef.current;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0);
+
+    const img = new Image();
+    img.onload = () => {
+      setImageElement(img);
+      setImagePreview(img.src);
+    };
+    img.src = canvas.toDataURL('image/jpeg', 0.92);
+
+    // Stop camera
+    cameraStream?.getTracks().forEach((t) => t.stop());
+    setCameraStream(null);
+    setCameraActive(false);
+  }, [cameraStream]);
+
+  const stopCamera = useCallback(() => {
+    cameraStream?.getTracks().forEach((t) => t.stop());
+    setCameraStream(null);
+    setCameraActive(false);
+  }, [cameraStream]);
+
+  // ─── Render ─────────────────────────────────────────────────────────────
+
+  if (loadingExams) {
+    return (
+      <div className="flex justify-center py-12">
+        <Loader2 size={28} className="animate-spin text-teal-600" />
+      </div>
+    );
+  }
+
+  if (liveReaderMode) {
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <div className="card p-8 text-center">
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-amber-50 text-amber-600">
+            <AlertTriangle size={32} />
+          </div>
+          <h3 className="font-display text-lg font-bold text-navy-900">Leitura ao vivo temporariamente indisponível</h3>
+          <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
+            O modo de leitura ao vivo pela câmera está em manutenção para corrigir problemas
+            de estabilidade da interface. Use o upload de imagem para processar cartões-resposta
+            enquanto isso.
+          </p>
+          <div className="mt-6 flex justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setLiveReaderMode(false)}
+              className="btn-primary"
+            >
+              Voltar para Correção de Provas
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (validationMode) {
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setValidationMode(false)}
+            className="btn-secondary"
+          >
+            Voltar para Correção de Provas
+          </button>
+        </div>
+        <OmrValidationPanel
+          objectiveCount={objectiveCount || 8}
+          onClose={() => setValidationMode(false)}
+        />
+      </div>
+    );
+  }
+
+  if (physicalTestMode) {
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setPhysicalTestMode(false)}
+            className="btn-secondary"
+          >
+            Voltar para Correção de Provas
+          </button>
+        </div>
+        <OmrPhysicalTestPanel />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6 animate-fade-in">
+      {/* Header */}
+      <div className="flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
+            <Camera size={24} />
+          </div>
+          <div>
+            <h1 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">Correção de Provas</h1>
+            <p className="text-sm text-navy-500">Leitura óptica de cartões-resposta via smartphone ou scanner.</p>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setLiveReaderMode(true)}
+            disabled={true}
+            className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
+            title="Leitura ao vivo temporariamente indisponível — use o upload de imagem"
+          >
+            <Video size={16} />
+            Leitura ao vivo (indisponível)
+          </button>
+          <button
+            type="button"
+            onClick={() => setPhysicalTestMode(true)}
+            className="btn-secondary"
+          >
+            <Camera size={16} />
+            Teste Físico
+          </button>
+          <button
+            type="button"
+            onClick={() => setValidationMode(true)}
+            className="btn-secondary"
+          >
+            <FlaskConical size={16} />
+            Validação OMR
+          </button>
+        </div>
+      </div>
+
+      {/* MVP notice */}
+      <div className="flex items-start gap-2.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">
+        <Info size={18} className="mt-0.5 shrink-0" />
+        <span>
+          <strong>MVP em validação.</strong> O reconhecimento óptico funciona com fotografias de cartões impressos,
+          mas ainda não foi testado com fotos reais de cartões preenchidos por alunos.
+          Toda correção pode ser revisada manualmente antes de ser registrada.
+        </span>
+      </div>
+
+      {error && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <AlertCircle size={18} className="mt-0.5 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {opencvError && (
+        <div className="card border-amber-300 p-5">
+          <div className="flex items-start gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-100 text-amber-600">
+              <AlertTriangle size={20} />
+            </div>
+            <div className="flex-1">
+              <h4 className="text-sm font-bold text-navy-900">Biblioteca de reconhecimento indisponível</h4>
+              <p className="mt-1 text-sm text-navy-600">
+                A biblioteca OpenCV.js não pôde ser carregada. A leitura foi feita sem correção de perspectiva, o que reduz a precisão.
+              </p>
+              <p className="mt-2 text-xs text-navy-400">Detalhe técnico: {opencvError}</p>
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => { setOpencvError(null); handleProcess(); }}
+                  className="btn-primary"
+                >
+                  <RefreshCw size={16} />
+                  Tentar novamente
+                </button>
+                {imageElement && (
+                  <button
+                    type="button"
+                    onClick={() => { setOpencvError(null); setPhase('upload'); }}
+                    className="btn-secondary"
+                  >
+                    Manter imagem e voltar
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase: Select exam */}
+      {phase === 'select' && (
+        <div className="card p-5">
+          <h3 className="mb-1 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+            <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">1</span>
+            Selecione a avaliação
+          </h3>
+          <p className="mb-4 text-sm text-navy-500">
+            Apenas avaliações com questões objetivas e gabarito cadastrado podem ser corrigidas por leitura óptica.
+          </p>
+          {exams.length === 0 ? (
+            <div className="py-8 text-center">
+              <FileImage size={36} className="mx-auto text-navy-200" />
+              <p className="mt-2 text-sm text-navy-500">Nenhuma avaliação cadastrada.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {exams.map((exam) => (
+                <button
+                  key={exam.id}
+                  type="button"
+                  onClick={() => handleSelectExam(exam.id)}
+                  className={`rounded-xl border-2 p-4 text-left transition-all ${
+                    selectedExamId === exam.id
+                      ? 'border-teal-500 bg-teal-50/50 ring-2 ring-teal-500/20'
+                      : 'border-navy-100 hover:border-teal-300'
+                  }`}
+                >
+                  <h4 className="text-sm font-semibold text-navy-900 line-clamp-2">{exam.name}</h4>
+                  <p className="mt-1 text-xs text-navy-500">
+                    Nota máxima: {Number(exam.max_score).toFixed(2).replace('.', ',')}
+                  </p>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Phase: Upload + student selection */}
+      {(phase === 'upload' || phase === 'processing') && selectedExamId && (
+        <>
+          {/* Step 1: Exam confirmed + student selection */}
+          <div className="card p-5">
+            <h3 className="mb-3 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-600 text-xs font-bold text-white">✓</span>
+              Avaliação selecionada
+            </h3>
+            <div className="mb-4 rounded-lg bg-teal-50 px-4 py-3">
+              <p className="text-sm font-semibold text-teal-800">
+                {exams.find((e) => e.id === selectedExamId)?.name}
+              </p>
+              <p className="text-xs text-teal-600">
+                {pdfData ? `${objectiveCount} questões objetivas · ${pdfData.discursiveCount} discursivas` : 'Carregando...'}
+              </p>
+            </div>
+
+            <label className="label-field">Aluno (opcional mas recomendado)</label>
+            <select
+              value={selectedStudentId ?? ''}
+              onChange={(e) => setSelectedStudentId(e.target.value || null)}
+              className="input-field"
+            >
+              <option value="">Selecione o aluno...</option>
+              {students.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}{s.registration ? ` — Mat. ${s.registration}` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Step 2: Upload or camera */}
+          <div className="card p-5">
+            <h3 className="mb-1 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">2</span>
+              Envie a foto do cartão-resposta
+            </h3>
+            <p className="mb-4 text-sm text-navy-500">
+              Tire uma foto nítida do cartão-resposta preenchido. Para melhores resultados, mantenha o cartão sobre uma superfície plana com iluminação uniforme.
+            </p>
+
+            {/* Upload zone */}
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-navy-200 p-8 text-center transition-all hover:border-teal-400 hover:bg-teal-50/30"
+              >
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-teal-50 text-teal-600">
+                  <Upload size={24} />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-navy-700">Enviar arquivo</p>
+                  <p className="text-xs text-navy-400">JPG, PNG ou PDF</p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={startCamera}
+                className="flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-navy-200 p-8 text-center transition-all hover:border-teal-400 hover:bg-teal-50/30"
+              >
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-teal-50 text-teal-600">
+                  <Camera size={24} />
+                </div>
+                <div>
+                  <p className="text-sm font-semibold text-navy-700">Usar câmera</p>
+                  <p className="text-xs text-navy-400">Tire a foto agora</p>
+                </div>
+              </button>
+            </div>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) handleFileUpload(file);
+              }}
+            />
+          </div>
+
+          {/* Camera modal */}
+          {cameraActive && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-950/80 p-4">
+              <div className="w-full max-w-2xl rounded-xl bg-white p-4">
+                <div className="mb-3 flex items-center justify-between">
+                  <h3 className="font-display text-base font-semibold text-navy-900">Câmera</h3>
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="rounded-lg px-3 py-1.5 text-sm text-navy-600 hover:bg-navy-100"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+                <div className="relative overflow-hidden rounded-lg bg-black">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    className="w-full"
+                  />
+                </div>
+                <div className="mt-3 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={capturePhoto}
+                    className="btn-primary"
+                  >
+                    <ScanLine size={18} />
+                    Capturar foto
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Hidden canvas for camera capture */}
+          <canvas ref={canvasRef} className="hidden" />
+
+          {/* Step 3: Preview + process */}
+          {imagePreview && (
+            <div className="card p-5">
+              <h3 className="mb-3 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">3</span>
+                Pré-visualização
+              </h3>
+              <div className="mb-4 overflow-auto rounded-lg bg-navy-50 p-2">
+                <img
+                  src={imagePreview}
+                  alt="Cartão-resposta"
+                  className="mx-auto max-h-[400px] rounded object-contain"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className="btn-secondary"
+                >
+                  <RefreshCw size={16} />
+                  Trocar imagem
+                </button>
+                <button
+                  type="button"
+                  onClick={handleProcess}
+                  disabled={phase === 'processing' || objectiveCount === 0 || !isWorkerAvailable()}
+                  className="btn-primary"
+                >
+                  {phase === 'processing' ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" />
+                      Processando...
+                    </>
+                  ) : (
+                    <>
+                      <Cpu size={16} />
+                      Processar cartão-resposta
+                    </>
+                  )}
+                </button>
+              </div>
+              {objectiveCount === 0 && (
+                <p className="mt-3 text-sm text-amber-600">
+                  Esta avaliação não possui questões objetivas. A leitura óptica só funciona com cartões-resposta de questões objetivas.
+                </p>
+              )}
+              {!isWorkerAvailable() && objectiveCount > 0 && (
+                <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                  <AlertCircle size={18} className="mt-0.5 shrink-0" />
+                  <span>
+                    Este navegador não suporta processamento em segundo plano (Web Workers), que é necessário para a leitura óptica sem travar a interface. Tente um navegador moderno como Chrome, Firefox, Safari ou Edge.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Processing progress panel */}
+          {phase === 'processing' && progressLabel && (
+            <div className="card p-6">
+              <div className="flex items-center justify-between gap-3 mb-4">
+                <div className="flex items-center gap-3">
+                  <Loader2 size={20} className="animate-spin text-teal-600" />
+                  <div>
+                    <p className="text-sm font-semibold text-navy-900">{progressLabel}</p>
+                    <p className="text-xs text-navy-400">Reconhecimento óptico em andamento</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelProcess}
+                  className="flex items-center gap-1.5 rounded-lg border border-red-200 px-3 py-1.5 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
+                >
+                  <XCircle size={16} />
+                  Cancelar
+                </button>
+              </div>
+              <div className="space-y-2">
+                {[
+                  { step: 'loading' as ProcessingStep, label: '1. Carregando imagem' },
+                  { step: 'qr' as ProcessingStep, label: '2. Detectando QR Code' },
+                  { step: 'opencv_load' as ProcessingStep, label: '3. Carregando biblioteca OpenCV' },
+                  { step: 'corners' as ProcessingStep, label: '4. Identificando marcadores' },
+                  { step: 'perspective' as ProcessingStep, label: '5. Corrigindo perspectiva' },
+                  { step: 'bubbles' as ProcessingStep, label: '6. Lendo bolhas' },
+                  { step: 'annotation' as ProcessingStep, label: '7. Gerando visualização' },
+                ].map(({ step, label }) => {
+                  const time = stageTimes[step];
+                  const isCurrent = progressStep === step;
+                  const isDone = time !== undefined;
+                  return (
+                    <div
+                      key={step}
+                      className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm transition-colors ${
+                        isCurrent
+                          ? 'bg-teal-50 text-teal-800'
+                          : isDone
+                            ? 'text-navy-500'
+                            : 'text-navy-300'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        {isDone && !isCurrent ? (
+                          <CheckCircle2 size={14} className="text-teal-500" />
+                        ) : isCurrent ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : (
+                          <span className="h-3.5 w-3.5 rounded-full border border-current" />
+                        )}
+                        {label}
+                      </span>
+                      {isDone && (
+                        <span className="font-mono text-xs">
+                          {time >= 1000 ? `${(time / 1000).toFixed(1)}s` : `${Math.round(time)}ms`}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+              {totalTime !== null && (
+                <div className="mt-4 flex items-center justify-between border-t border-navy-100 pt-3">
+                  <span className="text-sm font-semibold text-navy-900">Tempo total de processamento</span>
+                  <span className="font-mono text-sm font-bold text-teal-700">
+                    {totalTime >= 1000 ? `${(totalTime / 1000).toFixed(2)}s` : `${Math.round(totalTime)}ms`}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* Phase: Review */}
+      {phase === 'review' && omrResult && (
+        <>
+          {/* Warnings from OMR */}
+          {omrResult.warnings.length > 0 && (
+            <div className="card border-amber-200 p-4">
+              <h4 className="mb-2 flex items-center gap-2 text-sm font-semibold text-amber-700">
+                <AlertTriangle size={16} />
+                Avisos do processamento
+              </h4>
+              <ul className="space-y-1 text-sm text-amber-600">
+                {omrResult.warnings.map((w, i) => (
+                  <li key={i}>• {w}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* QR info */}
+          {omrResult.qrPayload && (
+            <div className="card border-teal-200 p-4">
+              <div className="flex flex-wrap items-center gap-4 text-sm">
+                <div className="flex items-center gap-2 text-teal-700">
+                  <CheckCircle2 size={16} />
+                  <strong>QR detectado:</strong>
+                </div>
+                <span className="font-mono text-xs text-navy-600">{omrResult.qrPayload}</span>
+                {omrResult.examId && (
+                  <span className="text-xs text-navy-500">
+                    Avaliação: {omrResult.examId.slice(0, 8)}...
+                  </span>
+                )}
+                {omrResult.cardVersion && (
+                  <span className="text-xs text-navy-500">
+                    Modelo: v{omrResult.cardVersion}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          <OmrReviewPanel
+            annotatedCanvas={omrResult.annotatedCanvas}
+            answers={manualAnswers}
+            correction={correction}
+            onAnswerChange={handleAnswerChange}
+            onConfirm={handleConfirm}
+            onReset={handleReset}
+            isSaving={isSaving}
+          />
+        </>
+      )}
+
+      {/* Phase: Saved */}
+      {phase === 'saved' && (
+        <div className="card p-12 text-center">
+          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-green-50 text-green-600">
+            <CheckCircle2 size={32} />
+          </div>
+          <h3 className="font-display text-lg font-semibold text-navy-900">Correção registrada</h3>
+          <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
+            A nota <strong>{correction?.totalScore.toFixed(2).replace('.', ',')}</strong> foi registrada
+            para esta avaliação. As respostas foram salvas no banco de dados.
+          </p>
+          <div className="mt-6 flex justify-center gap-3">
+            <button
+              type="button"
+              onClick={handleReset}
+              className="btn-secondary"
+            >
+              <RefreshCw size={16} />
+              Corrigir outro cartão
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPhase('select');
+                setSelectedExamId(null);
+                setSelectedStudentId(null);
+                setPdfData(null);
+              }}
+              className="btn-primary"
+            >
+              Trocar avaliação
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── PDF first page renderer ──────────────────────────────────────────────────
+
+async function renderPdfFirstPage(file: File): Promise<HTMLImageElement | null> {
+  try {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdfjs = await import('pdfjs-dist');
+    const pdfjsLib = pdfjs as unknown as {
+      getDocument: (args: { data: ArrayBuffer }) => PdfLoadingTask;
+      GlobalWorkerOptions: { workerSrc: string };
+    };
+    pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${(pdfjs as unknown as { version: string }).version}/build/pdf.worker.min.mjs`;
+
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    const page = await pdf.getPage(1);
+    const viewport = page.getViewport({ scale: 2 });
+    const canvas = document.createElement('canvas');
+    canvas.width = viewport.width;
+    canvas.height = viewport.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    await page.render({ canvasContext: ctx, viewport }).promise;
+
+    const img = new Image();
+    img.src = canvas.toDataURL('image/png');
+    await new Promise((resolve) => { img.onload = resolve; });
+    return img;
+  } catch {
+    return null;
+  }
+}
+
+type PdfViewport = { width: number; height: number };
+type PdfRenderTask = { promise: Promise<void> };
+type PdfPage = {
+  getViewport: (args: { scale: number }) => PdfViewport;
+  render: (args: { canvasContext: CanvasRenderingContext2D; viewport: PdfViewport }) => PdfRenderTask;
+};
+type PdfDocument = {
+  getPage: (n: number) => Promise<PdfPage>;
+};
+type PdfLoadingTask = { promise: Promise<PdfDocument> };

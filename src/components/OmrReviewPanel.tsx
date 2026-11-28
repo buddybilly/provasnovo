@@ -1,0 +1,291 @@
+/**
+ * OmrReviewPanel — Phase 4: Teacher review of OMR results
+ *
+ * Shows the annotated image alongside recognized answers, allows manual
+ * correction of any answer, highlights doubtful/double markings, and
+ * requires explicit confirmation before saving.
+ */
+
+import { useState, useRef, useEffect } from 'react';
+import {
+  CheckCircle2,
+  XCircle,
+  Circle,
+  AlertTriangle,
+  Copy,
+  Eye,
+  Save,
+  RotateCcw,
+} from 'lucide-react';
+import type { OmrAnswer, BubbleStatus, CorrectionResult } from '@/lib/omr-processor';
+
+type Props = {
+  annotatedCanvas: HTMLCanvasElement | null;
+  answers: OmrAnswer[];
+  correction: CorrectionResult | null;
+  onAnswerChange: (questionNumber: number, newLabel: string | null) => void;
+  onConfirm: (notes: string) => void;
+  onReset: () => void;
+  isSaving: boolean;
+};
+
+const statusConfig: Record<BubbleStatus, { label: string; color: string; bg: string; icon: typeof CheckCircle2 }> = {
+  filled: { label: 'Preenchida', color: 'text-green-700', bg: 'bg-green-50 border-green-300', icon: CheckCircle2 },
+  blank: { label: 'Em branco', color: 'text-navy-600', bg: 'bg-navy-50 border-navy-200', icon: Circle },
+  double: { label: 'Marcação dupla', color: 'text-red-700', bg: 'bg-red-50 border-red-300', icon: Copy },
+  doubtful: { label: 'Duvidosa', color: 'text-amber-700', bg: 'bg-amber-50 border-amber-300', icon: AlertTriangle },
+};
+
+const LABELS = ['A', 'B', 'C', 'D', 'E'];
+
+export function OmrReviewPanel({
+  annotatedCanvas,
+  answers,
+  correction,
+  onAnswerChange,
+  onConfirm,
+  onReset,
+  isSaving,
+}: Props) {
+  const [notes, setNotes] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (annotatedCanvas && canvasContainerRef.current) {
+      canvasContainerRef.current.innerHTML = '';
+      const wrapper = document.createElement('div');
+      wrapper.className = 'flex justify-center';
+      wrapper.appendChild(annotatedCanvas);
+      canvasContainerRef.current.appendChild(wrapper);
+    }
+  }, [annotatedCanvas]);
+
+  const doubtfulCount = answers.filter((a) => a.status === 'doubtful' || a.status === 'double').length;
+  const canConfirm = correction !== null;
+
+  const handleConfirm = () => {
+    setConfirmed(true);
+    onConfirm(notes);
+  };
+
+  return (
+    <div className="space-y-5 animate-fade-in">
+      {/* Summary */}
+      {correction && (
+        <div className="card p-5">
+          <h3 className="mb-3 font-display text-base font-semibold text-navy-900">
+            Resumo da correção
+          </h3>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <SummaryStat label="Acertos" value={correction.correctCount} color="text-green-600" />
+            <SummaryStat label="Erros" value={correction.wrongCount} color="text-red-600" />
+            <SummaryStat label="Em branco" value={correction.blankCount} color="text-navy-500" />
+            <SummaryStat label="Duplas" value={correction.doubleCount} color="text-red-600" />
+            <SummaryStat label="Duvidosas" value={correction.doubtfulCount} color="text-amber-600" />
+            <SummaryStat
+              label="Nota"
+              value={`${correction.totalScore.toFixed(2).replace('.', ',')} / ${correction.maxScore.toFixed(2).replace('.', ',')}`}
+              color="text-teal-600"
+              big
+            />
+          </div>
+          {doubtfulCount > 0 && (
+            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+              <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+              <span>
+                {doubtfulCount} {doubtfulCount === 1 ? 'questão exige' : 'questões exigem'} revisão.
+                Confirme ou corrija as respostas destacadas antes de registrar a nota.
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        {/* Annotated image */}
+        <div className="card p-4">
+          <h3 className="mb-3 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
+            <Eye size={18} />
+            Imagem processada
+          </h3>
+          <div
+            ref={canvasContainerRef}
+            className="max-h-[500px] overflow-auto rounded-lg bg-navy-50 p-2"
+          >
+            {!annotatedCanvas && (
+              <p className="py-8 text-center text-sm text-navy-400">
+                Imagem processada não disponível.
+              </p>
+            )}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-3 text-xs">
+            <LegendItem color="bg-green-500" label="Correta" />
+            <LegendItem color="bg-amber-500" label="Duvidosa" />
+            <LegendItem color="bg-red-500" label="Dupla/Erro" />
+            <LegendItem color="bg-navy-300" label="Não marcada" />
+          </div>
+        </div>
+
+        {/* Answer list */}
+        <div className="card p-4">
+          <h3 className="mb-3 font-display text-base font-semibold text-navy-900">
+            Respostas reconhecidas
+          </h3>
+          <div className="max-h-[500px] space-y-2 overflow-auto">
+            {answers.map((ans) => {
+              const cfg = statusConfig[ans.status];
+              const StatusIcon = cfg.icon;
+              const corr = correction?.answers.find((c) => c.questionNumber === ans.questionNumber);
+              const isDoubtful = ans.status === 'doubtful' || ans.status === 'double';
+
+              return (
+                <div
+                  key={ans.questionNumber}
+                  className={`rounded-lg border p-3 ${cfg.bg} ${isDoubtful ? 'ring-1 ring-amber-300' : ''}`}
+                >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-sm font-bold text-navy-900">
+                        Q{ans.questionNumber.toString().padStart(2, '0')}
+                      </span>
+                      <span className={`badge ${cfg.color} ${cfg.bg.replace('border-', 'bg-').replace('-300', '-100')}`}>
+                        <StatusIcon size={12} />
+                        {cfg.label}
+                      </span>
+                      {corr && (
+                        <span className={`text-xs font-medium ${corr.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
+                          {corr.isCorrect ? '✓ Correta' : `✗ Gabarito: ${corr.correctLabel}`}
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-xs text-navy-400">
+                      {(ans.confidence * 100).toFixed(0)}%
+                    </span>
+                  </div>
+
+                  {/* Bubble selector */}
+                  <div className="mt-2 flex gap-1.5">
+                    {LABELS.map((label) => {
+                      const isSelected = ans.selectedLabel === label;
+                      const isCorrect = corr?.correctLabel === label;
+                      return (
+                        <button
+                          key={label}
+                          type="button"
+                          onClick={() => {
+                            const newVal = isSelected ? null : label;
+                            onAnswerChange(ans.questionNumber, newVal);
+                          }}
+                          className={`flex h-8 w-8 items-center justify-center rounded-full border-2 text-xs font-bold transition-all ${
+                            isSelected
+                              ? isCorrect
+                                ? 'border-green-600 bg-green-100 text-green-700'
+                                : 'border-teal-600 bg-teal-100 text-teal-700'
+                              : isCorrect && correction
+                                ? 'border-green-400 bg-green-50 text-green-600'
+                                : 'border-navy-200 text-navy-500 hover:border-teal-400'
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Confirmation area */}
+      <div className="card border-2 border-teal-200 p-5">
+        <h3 className="mb-2 font-display text-base font-semibold text-navy-900">
+          Confirmação do professor
+        </h3>
+        <p className="mb-4 text-sm text-navy-500">
+          Revise as respostas reconhecidas acima. A nota só será registrada após sua confirmação.
+          Você pode corrigir qualquer resposta clicando nas alternativas.
+        </p>
+
+        <label className="label-field">Observações (opcional)</label>
+        <textarea
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          rows={2}
+          placeholder="Anote qualquer observação sobre a correção deste cartão..."
+          className="input-field resize-none"
+        />
+
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onReset}
+            className="btn-secondary"
+            disabled={isSaving}
+          >
+            <RotateCcw size={16} />
+            Descartar e recomeçar
+          </button>
+
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-sm text-navy-600">
+              <input
+                type="checkbox"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+                className="h-4 w-4 rounded border-navy-300 text-teal-600 focus:ring-teal-500"
+              />
+              Confirmo que revisei as respostas
+            </label>
+            <button
+              type="button"
+              onClick={handleConfirm}
+              disabled={!canConfirm || !confirmed || isSaving}
+              className="btn-primary"
+            >
+              {isSaving ? (
+                <>
+                  <span className="h-4 w-4 animate-spin rounded-full border-2 border-white border-t-transparent" />
+                  Salvando...
+                </>
+              ) : (
+                <>
+                  <Save size={16} />
+                  Registrar nota
+                </>
+              )}
+            </button>
+          </div>
+        </div>
+
+        {confirmed && correction && (
+          <div className="mt-3 flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-4 py-2.5 text-sm text-green-700">
+            <CheckCircle2 size={16} />
+            Nota a ser registrada: <strong>{correction.totalScore.toFixed(2).replace('.', ',')}</strong>
+            {' / '}{correction.maxScore.toFixed(2).replace('.', ',')}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SummaryStat({ label, value, color, big }: { label: string; value: string | number; color: string; big?: boolean }) {
+  return (
+    <div className="rounded-lg border border-navy-100 bg-navy-50/50 p-3 text-center">
+      <p className="text-xs font-medium text-navy-500">{label}</p>
+      <p className={`mt-1 font-bold ${color} ${big ? 'text-base' : 'text-lg'}`}>{value}</p>
+    </div>
+  );
+}
+
+function LegendItem({ color, label }: { color: string; label: string }) {
+  return (
+    <div className="flex items-center gap-1.5">
+      <div className={`h-3 w-3 rounded-full ${color}`} />
+      <span className="text-navy-600">{label}</span>
+    </div>
+  );
+}

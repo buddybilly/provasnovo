@@ -1,0 +1,721 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap');
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  body {
+    @apply bg-navy-50 text-navy-900 font-sans;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #bcccdc transparent;
+  }
+  *::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  *::-webkit-scrollbar-thumb {
+    @apply bg-navy-200 rounded-full;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg bg-teal-600 px-4 py-2.5 text-sm font-semibold text-white shadow-sm transition-all hover:bg-teal-700 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+  .btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border border-navy-200 bg-white px-4 py-2.5 text-sm font-semibold text-navy-700 shadow-sm transition-all hover:bg-navy-50 active:scale-[0.98] disabled:opacity-50;
+  }
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium text-navy-600 transition-colors hover:bg-navy-100 hover:text-navy-900;
+  }
+  .input-field {
+    @apply w-full rounded-lg border border-navy-200 bg-white px-3.5 py-2.5 text-sm text-navy-900 placeholder:text-navy-300 transition-all focus:border-teal-500 focus:ring-2 focus:ring-teal-500/20 focus:outline-none;
+  }
+  .card {
+    @apply rounded-xl border border-navy-100 bg-white shadow-card;
+  }
+  .card-hover {
+    @apply rounded-xl border border-navy-100 bg-white shadow-card transition-all hover:shadow-card-hover hover:border-teal-200;
+  }
+  .label-field {
+    @apply mb-1.5 block text-sm font-medium text-navy-700;
+  }
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.animate-fade-in {
+  animation: fade-in 0.3s ease-out;
+}
+@keyframes slide-in {
+  from { opacity: 0; transform: translateX(-12px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.animate-slide-in {
+  animation: slide-in 0.25s ease-out;
+}
+
+/* ==================== PDF PRINT STYLES ==================== */
+
+.pdf-preview-container {
+  background: #e8ecf1;
+  padding: 24px;
+  border-radius: 8px;
+  overflow: auto;
+}
+
+.pdf-print-root {
+  font-family: 'Times New Roman', Georgia, serif;
+  color: #1a1a1a;
+  line-height: 1.6;
+}
+
+.pdf-document {
+  background: white;
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto 24px;
+  padding: 18mm 16mm 20mm;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.12);
+  box-sizing: border-box;
+  position: relative;
+}
+
+.pdf-page {
+  page-break-after: always;
+}
+
+.pdf-gabarito {
+  /* Gabarito do Professor: flui naturalmente por múltiplas páginas A4 — sem quebra forçada */
+}
+
+.pdf-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  border-bottom: 2px solid #1a1a1a;
+  padding-bottom: 10px;
+  margin-bottom: 14px;
+}
+
+.pdf-institution-box {
+  flex-shrink: 0;
+}
+
+.pdf-institution-name {
+  font-size: 14px;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.pdf-institution-sub {
+  font-size: 11px;
+  color: #555;
+  margin-top: 2px;
+}
+
+.pdf-exam-title {
+  text-align: right;
+}
+
+.pdf-exam-title h1 {
+  font-size: 15px;
+  font-weight: bold;
+  margin: 0 0 4px;
+  text-transform: uppercase;
+}
+
+.pdf-exam-title p {
+  font-size: 11px;
+  margin: 1px 0;
+  color: #333;
+}
+
+.pdf-student-info {
+  margin-bottom: 16px;
+}
+
+.pdf-field-line {
+  display: flex;
+  align-items: baseline;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.pdf-field-label {
+  font-weight: 600;
+  white-space: nowrap;
+  color: #333;
+}
+
+.pdf-field-fill {
+  flex: 1;
+  border-bottom: 1px solid #999;
+  margin-left: 6px;
+  height: 14px;
+}
+
+.pdf-field-row {
+  display: flex;
+  gap: 16px;
+}
+
+.pdf-field-flex1 { flex: 1; }
+.pdf-field-flex2 { flex: 2; }
+
+.pdf-instructions {
+  background: #f5f5f0;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  padding: 10px 12px;
+  margin-bottom: 18px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pdf-instructions p { margin: 0; }
+
+.pdf-questions-list {
+  font-size: 12px;
+}
+
+.pdf-question {
+  margin-bottom: 20px;
+  page-break-inside: avoid;
+}
+
+.pdf-question-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.pdf-q-number {
+  font-weight: bold;
+  font-size: 12px;
+}
+
+.pdf-q-score {
+  font-size: 10px;
+  color: #666;
+  font-weight: 600;
+}
+
+.pdf-q-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pdf-q-difficulty {
+  font-size: 9px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  padding: 2px 7px;
+  border-radius: 3px;
+  background: #f0f0e8;
+  color: #555;
+}
+
+.pdf-q-content {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  text-align: justify;
+}
+
+.pdf-alternatives {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 16px;
+}
+
+.pdf-alt {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.pdf-alt-label {
+  font-weight: bold;
+  min-width: 18px;
+}
+
+.pdf-alt-text {
+  flex: 1;
+}
+
+.pdf-alt-correct {
+  background: #e0f2f1;
+  border-radius: 3px;
+  padding: 3px 6px;
+  margin-left: -6px;
+}
+
+.pdf-alt-marker {
+  color: #00695c;
+  font-weight: bold;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.pdf-justification {
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: #e8f5e9;
+  border-left: 3px solid #2e7d32;
+  border-radius: 3px;
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.pdf-answer-lines {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.pdf-answer-line {
+  border-bottom: 1px solid #bbb;
+  height: 1px;
+}
+
+.pdf-expected-answer {
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: #e3f2fd;
+  border-left: 3px solid #1565c0;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pdf-expected-answer p { margin: 4px 0 0; }
+
+.pdf-correction-criteria {
+  margin-top: 6px;
+  padding: 8px 10px;
+  background: #fff3e0;
+  border-left: 3px solid #e65100;
+  border-radius: 3px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pdf-correction-criteria p { margin: 4px 0 0; }
+
+.pdf-gabarito-banner {
+  background: #b71c1c;
+  color: white;
+  padding: 10px 16px;
+  border-radius: 4px;
+  margin-bottom: 16px;
+  text-align: center;
+}
+
+.pdf-gabarito-banner h2 {
+  font-size: 13px;
+  font-weight: bold;
+  margin: 0 0 2px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+}
+
+.pdf-gabarito-banner p {
+  font-size: 10px;
+  margin: 0;
+  opacity: 0.9;
+}
+
+.pdf-gabarito-summary {
+  margin-bottom: 20px;
+}
+
+.pdf-summary-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.pdf-summary-table thead th {
+  background: #1a1a1a;
+  color: white;
+  padding: 6px 8px;
+  text-align: left;
+  font-weight: 600;
+  font-size: 10px;
+  text-transform: uppercase;
+}
+
+.pdf-summary-table tbody td {
+  padding: 5px 8px;
+  border-bottom: 1px solid #ddd;
+}
+
+.pdf-summary-table tbody tr:nth-child(even) {
+  background: #f9f9f7;
+}
+
+.pdf-summary-answer {
+  font-weight: bold;
+  text-align: center;
+}
+
+.pdf-summary-total td {
+  background: #1a1a1a;
+  color: white;
+  font-weight: bold;
+  padding: 8px;
+  font-size: 11px;
+}
+
+/* ==================== OMR CARTÃO-RESPOSTA ==================== */
+
+.omr-page {
+  position: relative;
+  padding: 16mm 14mm 14mm;
+}
+
+.omr-corner {
+  position: absolute;
+  width: 16mm;
+  height: 16mm;
+  z-index: 5;
+}
+.omr-corner-tl { top: 6mm; left: 5mm; }
+.omr-corner-tr { top: 6mm; right: 5mm; }
+.omr-corner-bl { bottom: 6mm; left: 5mm; }
+.omr-corner-br { bottom: 6mm; right: 5mm; }
+
+.omr-corner-inner {
+  position: absolute;
+  top: 3mm;
+  left: 3mm;
+  width: 10mm;
+  height: 10mm;
+  border: 1.5px solid #000;
+  background: white;
+}
+.omr-corner-tl .omr-corner-inner { border-right: none; border-bottom: none; }
+.omr-corner-tr .omr-corner-inner { border-left: none; border-bottom: none; }
+.omr-corner-bl .omr-corner-inner { border-right: none; border-top: none; }
+.omr-corner-br .omr-corner-inner { border-left: none; border-top: none; }
+
+.omr-top-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 10px;
+}
+
+.omr-top-left { flex: 1; }
+
+.omr-doc-title {
+  font-size: 18px;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  margin: 0;
+}
+
+.omr-doc-subtitle {
+  font-size: 10px;
+  color: #555;
+  margin: 2px 0 0;
+}
+
+.omr-qr-block {
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.omr-qr-frame {
+  width: 28mm;
+  height: 28mm;
+  border: 2px solid #000;
+  padding: 4mm;
+  background: white;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.omr-qr-label {
+  font-size: 8px;
+  color: #444;
+  margin-top: 2px;
+  font-family: 'Courier New', monospace;
+}
+
+.omr-exam-id-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  border: 1.5px solid #000;
+  border-radius: 3px;
+  padding: 5px 8px;
+  margin-bottom: 12px;
+  font-size: 9px;
+}
+
+.omr-id-label { color: #555; font-weight: 600; }
+.omr-id-value { font-weight: bold; font-family: 'Courier New', monospace; }
+.omr-id-sep { color: #aaa; margin: 0 2px; }
+
+.omr-student-info {
+  margin-bottom: 12px;
+}
+
+.omr-field-line {
+  display: flex;
+  align-items: baseline;
+  margin-bottom: 7px;
+  font-size: 11px;
+}
+.omr-field-label { font-weight: 600; white-space: nowrap; color: #333; }
+.omr-field-fill {
+  flex: 1;
+  border-bottom: 1px solid #000;
+  margin-left: 5px;
+  height: 13px;
+}
+.omr-field-matricula { max-width: 60mm; }
+.omr-field-row { display: flex; gap: 14px; }
+.omr-field-flex1 { flex: 1; }
+
+.omr-instructions {
+  border: 1.5px solid #000;
+  border-radius: 3px;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  font-size: 9px;
+  line-height: 1.5;
+}
+
+.omr-instructions-title {
+  font-weight: bold;
+  font-size: 10px;
+  margin: 0 0 4px;
+  text-transform: uppercase;
+}
+
+.omr-instructions ul {
+  margin: 0;
+  padding-left: 14px;
+}
+.omr-instructions li { margin-bottom: 2px; }
+
+.omr-example-row {
+  display: flex;
+  gap: 16px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed #999;
+}
+
+.omr-example-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.omr-example-label { font-size: 8px; color: #555; }
+
+.omr-bubble {
+  width: 7mm;
+  height: 7mm;
+  border: 1.5px solid #000;
+  border-radius: 50%;
+  background: white;
+  flex-shrink: 0;
+  box-sizing: border-box;
+}
+.omr-bubble-filled { background: #000; }
+.omr-bubble-partial { background: radial-gradient(circle, #000 40%, white 41%); }
+.omr-bubble-crossed {
+  background: white;
+  position: relative;
+}
+.omr-bubble-crossed::after {
+  content: '✕';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 8px;
+  color: #000;
+}
+
+.omr-grid {
+  display: flex;
+  gap: 20mm;
+  margin-top: 6px;
+}
+
+.omr-column { flex: 1; }
+
+.omr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  page-break-inside: avoid;
+}
+
+.omr-qnum {
+  font-size: 12px;
+  font-weight: bold;
+  font-family: 'Courier New', monospace;
+  min-width: 10mm;
+  text-align: right;
+  color: #000;
+}
+
+.omr-bubbles {
+  display: flex;
+  gap: 5mm;
+}
+
+.omr-bubble-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+}
+
+.omr-bubble-label {
+  font-size: 8px;
+  font-weight: 600;
+  color: #000;
+  font-family: 'Courier New', monospace;
+}
+
+.omr-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  margin-top: 16px;
+  padding-top: 10px;
+  border-top: 1.5px solid #000;
+  font-size: 9px;
+  color: #333;
+}
+
+.omr-footer-left { flex: 1; }
+.omr-footer-right { text-align: right; }
+.omr-signature-line {
+  display: inline-block;
+  width: 60mm;
+  border-bottom: 1px solid #000;
+  height: 12px;
+}
+
+/* ==================== RESPONSIVE PDF PREVIEW (MOBILE) ==================== */
+
+@media (max-width: 820px) {
+  .pdf-preview-container {
+    padding: 8px;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .pdf-document {
+    transform-origin: top center;
+  }
+}
+
+@media (max-width: 430px) {
+  .pdf-preview-container {
+    padding: 4px;
+  }
+  .pdf-document {
+    width: 210mm;
+    transform: scale(0.42);
+    transform-origin: top left;
+    margin-bottom: 0;
+  }
+  .pdf-preview-container {
+    height: calc(100vw * 1.414 * 0.42 + 20px);
+  }
+}
+
+@media (min-width: 431px) and (max-width: 500px) {
+  .pdf-document {
+    width: 210mm;
+    transform: scale(0.5);
+    transform-origin: top left;
+    margin-bottom: 0;
+  }
+  .pdf-preview-container {
+    height: calc(100vw * 1.414 * 0.5 + 20px);
+  }
+}
+
+@media (min-width: 501px) and (max-width: 640px) {
+  .pdf-document {
+    width: 210mm;
+    transform: scale(0.62);
+    transform-origin: top left;
+    margin-bottom: 0;
+  }
+  .pdf-preview-container {
+    height: calc(100vw * 1.414 * 0.62 + 20px);
+  }
+}
+
+@media (min-width: 641px) and (max-width: 820px) {
+  .pdf-document {
+    width: 210mm;
+    transform: scale(0.8);
+    transform-origin: top left;
+    margin-bottom: 0;
+  }
+  .pdf-preview-container {
+    height: calc(100vw * 1.414 * 0.8 + 20px);
+  }
+}
+
+/* Print-only: show page numbers */
+@media print {
+  body * { visibility: hidden; }
+  .pdf-print-root, .pdf-print-root * { visibility: visible; }
+  .pdf-print-root {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+  }
+  .pdf-document {
+    box-shadow: none;
+    margin: 0;
+    width: 100%;
+    min-height: auto;
+    transform: none !important;
+  }
+  .pdf-preview-container { background: none; padding: 0; border-radius: 0; overflow: visible; }
+  @page {
+    size: A4;
+    margin: 8mm;
+  }
+  html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

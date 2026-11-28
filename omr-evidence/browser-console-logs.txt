@@ -1,0 +1,19 @@
+[log] === OMR Browser Tests Starting ===
+[log] Card generated: 1240x1754 px
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
+[WORKER] Worker created: http://localhost:4173/omr-worker.js
+[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
+[log] === Tests Complete: 8 passed, 0 failed ===
