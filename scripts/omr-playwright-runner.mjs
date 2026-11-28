@@ -4,7 +4,7 @@ import { join } from 'path';
 
 const URL = process.env.OMR_TEST_URL || 'http://localhost:4173/omr-test.html';
 const EVIDENCE_DIR = join(process.cwd(), 'omr-evidence');
-const TIMEOUT_MS = 240000;
+const TIMEOUT_MS = 300000;
 
 mkdirSync(EVIDENCE_DIR, { recursive: true });
 
@@ -18,25 +18,18 @@ function findChromium() {
 }
 
 function formatTable(results) {
-  const header = '+-----+-----------------------------------------------+--------+----------+';
-  const sep    = '+-----+-----------------------------------------------+--------+----------+';
+  const h = '+-----+-----------------------------------------------+--------+----------+';
+  const s = h;
   const lines = [
     '╔═══════════════════════════════════════════════════════════════════════════════╗',
-    '║          OMR PIPELINE BROWSER TEST RESULTS — OdontoProvas IA                  ║',
+    '║     OMR PIPELINE BROWSER TEST RESULTS — OdontoProvas IA (Precision Fix)       ║',
     '╚═══════════════════════════════════════════════════════════════════════════════╝',
-    '',
-    header,
-    '| ID  | Test Name                                     | Status | Duration |',
-    sep,
+    '', h, '| ID  | Test Name                                     | Status | Duration |', s,
   ];
   for (const r of results) {
-    const id = (r.id || '').padEnd(3);
-    const name = (r.name || '').padEnd(45).slice(0, 45);
-    const status = (r.status || '').padEnd(6);
-    const dur = String(r.durationMs + 'ms').padEnd(8);
-    lines.push(`| ${id} | ${name} | ${status} | ${dur} |`);
+    lines.push(`| ${(r.id||'').padEnd(3)} | ${(r.name||'').padEnd(45).slice(0,45)} | ${(r.status||'').padEnd(6)} | ${String(r.durationMs+'ms').padEnd(8)} |`);
   }
-  lines.push(sep);
+  lines.push(s);
   return lines.join('\n');
 }
 
@@ -48,70 +41,47 @@ function formatTable(results) {
     ...(execPath ? { executablePath: execPath } : {}),
     args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--allow-file-access-from-files'],
   });
-
-  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
-  const page = await context.newPage();
-
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 900 } })).newPage();
   const consoleLogs = [];
-  page.on('console', (msg) => consoleLogs.push(`[${msg.type()}] ${msg.text()}`));
-  page.on('pageerror', (err) => consoleLogs.push(`[PAGE_ERROR] ${err.message}`));
-  page.on('worker', (worker) => consoleLogs.push(`[WORKER] Worker created: ${worker.url()}`));
+  page.on('console', m => consoleLogs.push(`[${m.type()}] ${m.text()}`));
+  page.on('pageerror', e => consoleLogs.push(`[PAGE_ERROR] ${e.message}`));
+  page.on('worker', w => consoleLogs.push(`[WORKER] ${w.url()}`));
 
   console.log(`Navigating to ${URL} ...`);
   await page.goto(URL, { waitUntil: 'load', timeout: 30000 });
-
-  console.log('Waiting for tests to complete (timeout: 240s)...');
+  console.log('Waiting for tests (timeout: 300s)...');
   try {
     await page.waitForFunction(() => window.__testComplete === true, { timeout: TIMEOUT_MS });
-    console.log('Tests completed!');
+    console.log('Tests completed!\n');
   } catch (err) {
     console.error('Tests did not complete within timeout!');
     for (const l of consoleLogs) console.error('  ' + l);
-    const partial = await page.evaluate(() => {
-      const results = [];
-      document.querySelectorAll('.test').forEach(el => {
-        const label = el.querySelector('.label')?.textContent || '';
-        const name = el.querySelector('b')?.textContent || '';
-        results.push({ status: label.replace(/[\[\]]/g, ''), name });
-      });
-      return results;
-    }).catch(() => []);
-    console.log('Partial results:', JSON.stringify(partial, null, 2));
     writeFileSync(join(EVIDENCE_DIR, 'browser-console-logs.txt'), consoleLogs.join('\n'));
     await browser.close();
     process.exit(2);
   }
 
-  const testResults = await page.evaluate(() => window.__testResults);
+  const tr = await page.evaluate(() => window.__testResults);
+  console.log(formatTable(tr.results));
+  console.log(`\nPassed: ${tr.passed}  Failed: ${tr.failed}  Skipped: ${tr.skipped}  Total: ${tr.total}  Duration: ${tr.totalDuration}ms\n`);
 
-  console.log();
-  console.log(formatTable(testResults.results));
-  console.log();
-  console.log(`Passed:     ${testResults.passed}`);
-  console.log(`Failed:     ${testResults.failed}`);
-  console.log(`Skipped:    ${testResults.skipped}`);
-  console.log(`Total:      ${testResults.total}`);
-  console.log(`Duration:   ${testResults.totalDuration}ms`);
-  console.log();
-
-  writeFileSync(join(EVIDENCE_DIR, 'browser-test-results.json'), JSON.stringify(testResults, null, 2));
-  writeFileSync(join(EVIDENCE_DIR, 'browser-console-logs.txt'), consoleLogs.join('\n'));
-  writeFileSync(join(EVIDENCE_DIR, 'browser-test-summary.txt'),
-    formatTable(testResults.results) + '\n\n' +
-    `Passed: ${testResults.passed}\nFailed: ${testResults.failed}\nSkipped: ${testResults.skipped}\n` +
-    `Total: ${testResults.total}\nDuration: ${testResults.totalDuration}ms\n`);
-
-  for (const r of testResults.results) {
+  // Print per-test logs for ALL tests (diagnostic)
+  for (const r of tr.results) {
     const icon = r.status === 'PASS' ? '[PASS]' : r.status === 'FAIL' ? '[FAIL]' : '[SKIP]';
     console.log(`  ${icon} ${r.id} ${r.name} (${r.durationMs}ms)`);
     if (r.detail) console.log(`         ${r.detail}`);
+    if (r.logs && r.logs.length) {
+      for (const l of r.logs) console.log(`         LOG: ${l}`);
+    }
   }
-  console.log();
-  console.log(`Evidence files written to ${EVIDENCE_DIR}/`);
 
+  writeFileSync(join(EVIDENCE_DIR, 'browser-test-results.json'), JSON.stringify(tr, null, 2));
+  writeFileSync(join(EVIDENCE_DIR, 'browser-console-logs.txt'), consoleLogs.join('\n'));
+  writeFileSync(join(EVIDENCE_DIR, 'browser-test-summary.txt'),
+    formatTable(tr.results) + '\n\n' +
+    `Passed: ${tr.passed}\nFailed: ${tr.failed}\nSkipped: ${tr.skipped}\nTotal: ${tr.total}\nDuration: ${tr.totalDuration}ms\n`);
+
+  console.log(`\nEvidence files written to ${EVIDENCE_DIR}/`);
   await browser.close();
-  process.exit(testResults.failed > 0 ? 1 : 0);
-})().catch((err) => {
-  console.error('Fatal error:', err);
-  process.exit(3);
-});
+  process.exit(tr.failed > 0 ? 1 : 0);
+})().catch(err => { console.error('Fatal:', err); process.exit(3); });

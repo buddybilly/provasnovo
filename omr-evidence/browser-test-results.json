@@ -1,70 +1,146 @@
 {
-  "passed": 8,
+  "passed": 11,
   "failed": 0,
   "skipped": 0,
-  "total": 8,
-  "totalDuration": 20791,
+  "total": 11,
+  "totalDuration": 24440,
   "results": [
     {
       "id": "T1",
       "name": "1. Worker initialization",
       "status": "PASS",
-      "detail": "Worker object created successfully",
-      "durationMs": 1
+      "detail": "Worker object created",
+      "durationMs": 0,
+      "logs": [
+        "Worker created"
+      ]
     },
     {
       "id": "T2",
       "name": "2. OpenCV.js + WASM loading",
       "status": "PASS",
-      "detail": "OpenCV loaded via split-worker. Corners: detected",
-      "durationMs": 2545
+      "detail": "OpenCV loaded. Corners: detected",
+      "durationMs": 2073,
+      "logs": [
+        "Steps: qr, qr_found, opencv_load, opencv_init, corners, perspective, bubbles, annotation, done",
+        "OpenCV: true, Corners: yes",
+        "Warnings: [\"Bubble detection used: corrected image\"]"
+      ]
     },
     {
       "id": "T3",
       "name": "3. Image transfer to worker",
       "status": "PASS",
-      "detail": "ImageData transferred. 10 answers returned.",
-      "durationMs": 2388
+      "detail": "ImageData transferred. 10 answers.",
+      "durationMs": 2013,
+      "logs": [
+        "ImageData: 1240x1754, len=8699840",
+        "Result: success=true, answers=10"
+      ]
     },
     {
       "id": "T4",
       "name": "4. Processing + accuracy",
       "status": "PASS",
-      "detail": "Accuracy: 80.0% (8/10). QR: no",
-      "durationMs": 2354
+      "detail": "Accuracy: 100.0% (10/10). QR: yes",
+      "durationMs": 1938,
+      "logs": [
+        "success=true, QR=ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0, corners=yes",
+        "Warnings: Bubble detection used: corrected image",
+        "Accuracy: 10/10"
+      ]
     },
     {
       "id": "T5",
       "name": "5. Cancel + worker termination",
       "status": "PASS",
-      "detail": "Worker terminated cleanly. Cancelled: true",
-      "durationMs": 3316
+      "detail": "Worker terminated. Cancelled: true",
+      "durationMs": 3353,
+      "logs": [
+        "Cancel sent",
+        "Terminated",
+        "Cancelled: terminated"
+      ]
     },
     {
       "id": "T6",
       "name": "6. Timeout + recovery",
       "status": "PASS",
       "detail": "Timeout handled, recovery succeeded",
-      "durationMs": 2814
+      "durationMs": 2403,
+      "logs": [
+        "Expected timeout: Worker timeout(50ms)",
+        "Timed-out worker terminated",
+        "Recovery: success=true, answers=10"
+      ]
     },
     {
       "id": "T7",
       "name": "7. Retry after failure",
       "status": "PASS",
       "detail": "Failure handled, retry succeeded",
-      "durationMs": 3999
+      "durationMs": 3798,
+      "logs": [
+        "Bad image returned (unexpected)",
+        "Retry: success=true, answers=10"
+      ]
     },
     {
       "id": "T8",
       "name": "8. Consecutive image processing",
       "status": "PASS",
-      "detail": "3 runs succeeded. Avg: 1093ms",
-      "durationMs": 3295
+      "detail": "3 runs succeeded. Avg: 959ms",
+      "durationMs": 2891,
+      "logs": [
+        "Run 1: 1919ms, ok=true, ans=10",
+        "Run 2: 553ms, ok=true, ans=10",
+        "Run 3: 404ms, ok=true, ans=10",
+        "Total: 2876ms, avg: 959ms"
+      ]
+    },
+    {
+      "id": "S1",
+      "name": "9. Rotação 5°",
+      "status": "PASS",
+      "detail": "Accuracy: 100.0%. QR: yes",
+      "durationMs": 1917,
+      "logs": [
+        "Canvas: 1389x1856 (sent as-is to worker)",
+        "success=true, QR=yes, corners=yes",
+        "Warnings: Bubble detection used: corrected image",
+        "Accuracy: 10/10"
+      ]
+    },
+    {
+      "id": "S2",
+      "name": "10. Rotação -5°",
+      "status": "PASS",
+      "detail": "Accuracy: 100.0%. QR: yes",
+      "durationMs": 2022,
+      "logs": [
+        "Canvas: 1389x1856 (sent as-is to worker)",
+        "success=true, QR=yes, corners=yes",
+        "Warnings: Bubble detection used: corrected image",
+        "Accuracy: 10/10"
+      ]
+    },
+    {
+      "id": "S3",
+      "name": "11. Iluminação irregular",
+      "status": "PASS",
+      "detail": "Accuracy: 100.0%. QR: yes",
+      "durationMs": 1989,
+      "logs": [
+        "Canvas: 1240x1754 (sent as-is to worker)",
+        "success=true, QR=yes, corners=yes",
+        "Warnings: Bubble detection used: corrected image",
+        "Accuracy: 10/10"
+      ]
     }
   ],
   "logs": [
     "=== OMR Browser Tests Starting ===",
-    "Card generated: 1240x1754 px",
-    "=== Tests Complete: 8 passed, 0 failed ==="
+    "Card: 1240x1754px, GRID_TOP_OFFSET=520px (520px=88mm)",
+    "=== Tests Complete: 11 passed, 0 failed ==="
   ]
 }

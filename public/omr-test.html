@@ -4,409 +4,355 @@
 <meta charset="UTF-8">
 <title>OMR Pipeline Browser Tests — OdontoProvas IA</title>
 <style>
-body { font-family: 'Courier New', monospace; background:#1a1a2e; color:#e0e0e0; margin:20px; font-size:13px; }
-h1 { color:#00d4aa; border-bottom:1px solid #333; padding-bottom:8px; }
-h2 { color:#00d4aa; margin-top:24px; }
-.test { margin:8px 0; padding:8px; border-left:3px solid #444; background:#16213e; }
-.test.pass { border-color:#00d4aa; }
-.test.fail { border-color:#ff4444; }
-.test.skip { border-color:#ffaa00; }
-.label { display:inline-block; width:70px; font-weight:bold; }
-.pass .label { color:#00d4aa; }
-.fail .label { color:#ff4444; }
-.skip .label { color:#ffaa00; }
-.log { color:#888; font-size:11px; margin-top:4px; white-space:pre-wrap; max-height:200px; overflow-y:auto; }
-.detail { color:#aaa; font-size:11px; margin-left:80px; }
-table { border-collapse:collapse; margin:12px 0; }
-td,th { border:1px solid #333; padding:4px 8px; }
-th { background:#0f3460; }
-#summary { margin-top:20px; padding:12px; background:#0f3460; border-radius:4px; }
+body{font-family:'Courier New',monospace;background:#1a1a2e;color:#e0e0e0;margin:20px;font-size:13px}
+h1{color:#00d4aa;border-bottom:1px solid #333;padding-bottom:8px}
+h2{color:#00d4aa;margin-top:24px}
+.test{margin:8px 0;padding:8px;border-left:3px solid #444;background:#16213e}
+.test.pass{border-color:#00d4aa}.test.fail{border-color:#ff4444}.test.skip{border-color:#ffaa00}
+.label{display:inline-block;width:70px;font-weight:bold}
+.pass .label{color:#00d4aa}.fail .label{color:#ff4444}.skip .label{color:#ffaa00}
+.log{color:#888;font-size:11px;margin-top:4px;white-space:pre-wrap;max-height:300px;overflow-y:auto}
+.detail{color:#aaa;font-size:11px;margin-left:80px}
+.qtable{font-size:10px;border-collapse:collapse;margin:4px 0 4px 80px}
+.qtable td,.qtable th{border:1px solid #333;padding:2px 6px}
+.qtable .ok{color:#00d4aa}.qtable .bad{color:#ff4444}
+table{border-collapse:collapse;margin:12px 0}
+td,th{border:1px solid #333;padding:4px 8px}th{background:#0f3460}
+#summary{margin-top:20px;padding:12px;background:#0f3460;border-radius:4px}
 </style>
 </head>
 <body>
 <h1>OMR Pipeline Browser Tests — OdontoProvas IA</h1>
 <div id="output"></div>
 <div id="summary"></div>
-
 <script src="/qrcode.js"></script>
 <script src="/jsQR.js"></script>
 <script>
-// ═══════════════════════════════════════════════════════════════════════════════
-// LAYOUT CONSTANTS — must match omr-worker.js exactly
-// ═══════════════════════════════════════════════════════════════════════════════
-const A4_W_MM = 210;
-const DPI = 150;
-const MM_TO_PX = (mm) => Math.round((mm / 25.4) * DPI);
-const PAGE_W = MM_TO_PX(A4_W_MM);
-const PAGE_H = MM_TO_PX(297);
-const PAD_LEFT = MM_TO_PX(14);
-const PAD_TOP = MM_TO_PX(16);
-const GRID_TOP_OFFSET = MM_TO_PX(100);
-const BUBBLE_D = MM_TO_PX(7);
-const BUBBLE_SPACING = MM_TO_PX(12);
-const ROW_HEIGHT = MM_TO_PX(12);
-const COL_GAP = MM_TO_PX(20);
-const QNUM_WIDTH = MM_TO_PX(10);
-const BUBBLE_GAP_PX = 8;
-const QR_PX = MM_TO_PX(28);
-const CORNER_OFFSET_X = MM_TO_PX(9);
-const CORNER_OFFSET_Y = MM_TO_PX(9);
-const CORNER_INNER_OFFSET = MM_TO_PX(3);
-const CORNER_INNER_SIZE = MM_TO_PX(10);
-const LABELS = ['A', 'B', 'C', 'D', 'E'];
-const COLS = 2;
-const OBJECTIVE_COUNT = 10;
+// ═══ LAYOUT CONSTANTS — match omr-test-generator.ts exactly ═══
+const DPI=150,MM_TO_PX=(mm)=>Math.round((mm/25.4)*DPI);
+const PAGE_W=MM_TO_PX(210),PAGE_H=MM_TO_PX(297);
+const PAD_LEFT=MM_TO_PX(14),PAD_TOP=MM_TO_PX(16);
+const GRID_TOP_OFFSET=MM_TO_PX(88); // matches omr-test-generator.ts
+const BUBBLE_D=MM_TO_PX(7),BUBBLE_SPACING=MM_TO_PX(12),ROW_HEIGHT=MM_TO_PX(12);
+const COL_GAP=MM_TO_PX(20),QNUM_WIDTH=MM_TO_PX(10),BUBBLE_GAP_PX=8;
+const QR_PX=MM_TO_PX(28);
+const CORNER_OFFSET_X=MM_TO_PX(5),CORNER_OFFSET_Y=MM_TO_PX(6);
+const CORNER_INNER_OFFSET=MM_TO_PX(3),CORNER_INNER_SIZE=MM_TO_PX(10);
+const LABELS=['A','B','C','D','E'],COLS=2,OBJECTIVE_COUNT=10;
+const TEST_EXAM_ID='a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+// Pattern: Q1:A,Q2:B,Q3:C,Q4:D,Q5:E,Q6:A,Q7:B,Q8:blank,Q9:blank,Q10:A+B
+const KNOWN={1:'A',2:'B',3:'C',4:'D',5:'E',6:'A',7:'B',8:null,9:null,10:['A','B']};
 
-// Known pattern: 10 questions
-// Q1:A, Q2:B, Q3:C, Q4:D, Q5:E, Q6:A, Q7:B, Q8:blank, Q9:blank, Q10:A+B (double)
-const KNOWN_PATTERN = {
-  1: 'A', 2: 'B', 3: 'C', 4: 'D', 5: 'E',
-  6: 'A', 7: 'B', 8: null, 9: null, 10: ['A', 'B']
-};
-
-const TEST_EXAM_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// SYNTHETIC OMR CARD GENERATOR
-// ═══════════════════════════════════════════════════════════════════════════════
-function drawQrCode(ctx, x, y, size, payload) {
-  const qr = qrcode(0, 'M');
-  qr.addData(payload);
-  qr.make();
-  const moduleCount = qr.getModuleCount();
-  const moduleSize = size / moduleCount;
-  ctx.fillStyle = '#000';
-  for (let r = 0; r < moduleCount; r++) {
-    for (let c = 0; c < moduleCount; c++) {
-      if (qr.isDark(r, c)) {
-        ctx.fillRect(
-          Math.round(x + c * moduleSize),
-          Math.round(y + r * moduleSize),
-          Math.ceil(moduleSize), Math.ceil(moduleSize)
-        );
-      }
+// ═══ CARD GENERATOR ═══
+function drawQrCode(ctx,x,y,size,payload){
+  const qr=qrcode(0,'M');qr.addData(payload);qr.make();
+  const mc=qr.getModuleCount(),ms=size/mc;ctx.fillStyle='#000';
+  for(let r=0;r<mc;r++)for(let c=0;c<mc;c++)if(qr.isDark(r,c))
+    ctx.fillRect(Math.round(x+c*ms),Math.round(y+r*ms),Math.ceil(ms),Math.ceil(ms));
+}
+function drawCorner(ctx,pos){
+  const cs=MM_TO_PX(16),inner=CORNER_INNER_SIZE,off=CORNER_INNER_OFFSET,barW=3;
+  let x=CORNER_OFFSET_X,y=CORNER_OFFSET_Y;
+  if(pos==='tr')x=PAGE_W-CORNER_OFFSET_X-cs;
+  if(pos==='bl')y=PAGE_H-CORNER_OFFSET_Y-cs;
+  if(pos==='br'){x=PAGE_W-CORNER_OFFSET_X-cs;y=PAGE_H-CORNER_OFFSET_Y-cs;}
+  const ix=x+off,iy=y+off,is=inner;ctx.fillStyle='#000';
+  if(pos==='tl'){ctx.fillRect(ix,iy,is,barW);ctx.fillRect(ix,iy,barW,is);}
+  else if(pos==='tr'){ctx.fillRect(ix,iy,is,barW);ctx.fillRect(ix+is-barW,iy,barW,is);}
+  else if(pos==='bl'){ctx.fillRect(ix,iy+is-barW,is,barW);ctx.fillRect(ix,iy,barW,is);}
+  else{ctx.fillRect(ix,iy+is-barW,is,barW);ctx.fillRect(ix+is-barW,iy,barW,is);}
+  ctx.fillRect(ix+2,iy+2,is-4,is-4);
+}
+function drawBubble(ctx,cx,cy,r,ft){
+  ctx.strokeStyle='#000';ctx.lineWidth=1.5;ctx.beginPath();ctx.arc(cx,cy,r,0,Math.PI*2);ctx.stroke();
+  if(ft==='filled'){ctx.fillStyle='#000';ctx.beginPath();ctx.arc(cx,cy,r-1,0,Math.PI*2);ctx.fill();}
+  else if(ft==='partial'){ctx.fillStyle='#000';ctx.beginPath();ctx.arc(cx,cy,(r-1)*0.6,0,Math.PI*2);ctx.fill();}
+}
+function generateCard(){
+  const c=document.createElement('canvas');c.width=PAGE_W;c.height=PAGE_H;
+  const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,PAGE_W,PAGE_H);
+  drawCorner(ctx,'tl');drawCorner(ctx,'tr');drawCorner(ctx,'bl');drawCorner(ctx,'br');
+  const qr='ODONTOPROVAS|exam='+TEST_EXAM_ID+'|v=1.0';
+  const qx=PAGE_W-PAD_LEFT-QR_PX-MM_TO_PX(2),qy=PAD_TOP;
+  ctx.fillStyle='#fff';ctx.fillRect(qx-2,qy-2,QR_PX+4,QR_PX+4);
+  ctx.strokeStyle='#000';ctx.lineWidth=2;ctx.strokeRect(qx-2,qy-2,QR_PX+4,QR_PX+4);
+  drawQrCode(ctx,qx,qy,QR_PX,qr);
+  const cw=PAGE_W-2*PAD_LEFT,colW=(cw-COL_GAP)/2,perCol=Math.ceil(OBJECTIVE_COUNT/COLS);
+  for(let q=0;q<OBJECTIVE_COUNT;q++){
+    const col=Math.floor(q/perCol),row=q%perCol;
+    const colX=PAD_LEFT+col*(colW+COL_GAP);
+    const bsX=colX+QNUM_WIDTH+BUBBLE_GAP_PX;
+    const rowY=PAD_TOP+GRID_TOP_OFFSET+row*ROW_HEIGHT;
+    const pat=KNOWN[q+1];
+    ctx.fillStyle='#000';ctx.font='bold '+MM_TO_PX(4)+'px Courier New';
+    ctx.fillText(String(q+1).padStart(2,'0'),colX,rowY+BUBBLE_D*0.8);
+    for(let b=0;b<LABELS.length;b++){
+      const bx=bsX+b*BUBBLE_SPACING+BUBBLE_D/2,by=rowY+BUBBLE_D/2;
+      let ft='empty';
+      if(Array.isArray(pat)){if(pat.includes(LABELS[b]))ft='filled';}
+      else if(pat===LABELS[b])ft='filled';
+      drawBubble(ctx,bx,by,BUBBLE_D/2,ft);
+      ctx.font='bold '+MM_TO_PX(2.5)+'px Courier New';
+      ctx.fillText(LABELS[b],bx-MM_TO_PX(1.5),by+BUBBLE_D/2+MM_TO_PX(3));
     }
   }
+  return c;
+}
+function applyRotation(canvas,deg){
+  const rad=deg*Math.PI/180,w=canvas.width,h=canvas.height;
+  const nw=Math.ceil(Math.abs(w*Math.cos(rad))+Math.abs(h*Math.sin(rad)));
+  const nh=Math.ceil(Math.abs(w*Math.sin(rad))+Math.abs(h*Math.cos(rad)));
+  const o=document.createElement('canvas');o.width=nw;o.height=nh;
+  const ctx=o.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,nw,nh);
+  ctx.translate(nw/2,nh/2);ctx.rotate(rad);ctx.drawImage(canvas,-w/2,-h/2);
+  return o;
+}
+function applyLighting(canvas,intensity){
+  const o=document.createElement('canvas');o.width=canvas.width;o.height=canvas.height;
+  const ctx=o.getContext('2d');ctx.drawImage(canvas,0,0);
+  const g=ctx.createLinearGradient(0,0,canvas.width,0);
+  g.addColorStop(0,'rgba(0,0,0,'+(intensity*0.4)+')');
+  g.addColorStop(0.5,'rgba(0,0,0,0)');
+  g.addColorStop(1,'rgba(255,255,255,'+(intensity*0.2)+')');
+  ctx.fillStyle=g;ctx.globalCompositeOperation='multiply';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.globalCompositeOperation='source-over';return o;
 }
 
-function drawCornerMarker(ctx, position) {
-  const w = PAGE_W, h = PAGE_H;
-  const cs = MM_TO_PX(16);
-  const inner = CORNER_INNER_SIZE;
-  const off = CORNER_INNER_OFFSET;
-  let x = CORNER_OFFSET_X, y = CORNER_OFFSET_Y;
-  if (position === 'tr') x = w - CORNER_OFFSET_X - cs;
-  if (position === 'bl') y = h - CORNER_OFFSET_Y - cs;
-  if (position === 'br') { x = w - CORNER_OFFSET_X - cs; y = h - CORNER_OFFSET_Y - cs; }
-  const ix = x + off, iy = y + off, is = inner;
-  const barW = 3;
-  ctx.fillStyle = '#000';
-  if (position === 'tl') { ctx.fillRect(ix, iy, is, barW); ctx.fillRect(ix, iy, barW, is); }
-  else if (position === 'tr') { ctx.fillRect(ix, iy, is, barW); ctx.fillRect(ix + is - barW, iy, barW, is); }
-  else if (position === 'bl') { ctx.fillRect(ix, iy + is - barW, is, barW); ctx.fillRect(ix, iy, barW, is); }
-  else { ctx.fillRect(ix, iy + is - barW, is, barW); ctx.fillRect(ix + is - barW, iy, barW, is); }
-  ctx.fillRect(ix + 2, iy + 2, is - 4, is - 4);
-}
-
-function drawBubble(ctx, cx, cy, radius, fillType) {
-  ctx.strokeStyle = '#000';
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.stroke();
-  if (fillType === 'filled') {
-    ctx.fillStyle = '#000';
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius - 1, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-function generateOmrCard() {
-  const canvas = document.createElement('canvas');
-  canvas.width = PAGE_W;
-  canvas.height = PAGE_H;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
-  drawCornerMarker(ctx, 'tl');
-  drawCornerMarker(ctx, 'tr');
-  drawCornerMarker(ctx, 'bl');
-  drawCornerMarker(ctx, 'br');
-  const qrPayload = 'ODONTOPROVAS|exam=' + TEST_EXAM_ID + '|v=1.0';
-  const qrX = PAGE_W - PAD_LEFT - QR_PX - MM_TO_PX(2);
-  const qrY = PAD_TOP;
-  drawQrCode(ctx, qrX, qrY, QR_PX, qrPayload);
-  const contentWidth = PAGE_W - 2 * PAD_LEFT;
-  const colWidth = (contentWidth - COL_GAP) / 2;
-  const perCol = Math.ceil(OBJECTIVE_COUNT / COLS);
-  for (let qIdx = 0; qIdx < OBJECTIVE_COUNT; qIdx++) {
-    const col = Math.floor(qIdx / perCol);
-    const rowInCol = qIdx % perCol;
-    const colX = PAD_LEFT + col * (colWidth + COL_GAP);
-    const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
-    const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
-    const pattern = KNOWN_PATTERN[qIdx + 1];
-    ctx.fillStyle = '#000';
-    ctx.font = '12px Arial';
-    ctx.fillText(String(qIdx + 1), colX + 4, rowY + BUBBLE_D);
-    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_D / 2;
-      const by = rowY + BUBBLE_D / 2;
-      let fillType = 'empty';
-      if (Array.isArray(pattern)) {
-        if (pattern.includes(LABELS[bIdx])) fillType = 'filled';
-      } else if (pattern === LABELS[bIdx]) {
-        fillType = 'filled';
-      }
-      drawBubble(ctx, bx, by, BUBBLE_D / 2, fillType);
-    }
-  }
-  return canvas;
-}
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// TEST FRAMEWORK
-// ═══════════════════════════════════════════════════════════════════════════════
-const results = [];
-const logs = [];
-let testStartTime = 0;
-
-function log(msg) { logs.push(msg); console.log(msg); }
-function output(html) { document.getElementById('output').innerHTML += html; }
-
-function addResult(id, name, status, detail, durationMs, extra) {
-  const r = { id, name, status, detail, durationMs, extra: extra || {} };
-  results.push(r);
-  const cls = status === 'PASS' ? 'pass' : status === 'FAIL' ? 'fail' : 'skip';
-  output('<div class="test ' + cls + '"><span class="label">[' + status + ']</span> <b>' + name + '</b> <span style="color:#666">(' + durationMs + 'ms)</span>');
-  if (detail) output('<div class="detail">' + detail + '</div>');
-  if (extra.logs && extra.logs.length) output('<div class="log">' + extra.logs.join('\n') + '</div>');
+// ═══ TEST FRAMEWORK ═══
+const results=[],logs=[];let t0all=0;
+function log(m){logs.push(m);console.log(m);}
+function output(h){document.getElementById('output').innerHTML+=h;}
+function addResult(id,name,status,detail,dur,extra){
+  const r={id,name,status,detail,durationMs:dur,extra:extra||{}};results.push(r);
+  const cls=status==='PASS'?'pass':status==='FAIL'?'fail':'skip';
+  output('<div class="test '+cls+'"><span class="label">['+status+']</span> <b>'+name+'</b> <span style="color:#666">('+dur+'ms)</span>');
+  if(detail)output('<div class="detail">'+detail+'</div>');
+  if(extra.qtable)output(extra.qtable);
+  if(extra.logs&&extra.logs.length)output('<div class="log">'+extra.logs.join('\n')+'</div>');
   output('</div>');
 }
-
-function sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
-
-function createOmrWorker() { return new Worker('/omr-worker.js'); }
-
-function processWithWorker(worker, imageData, objectiveCount, timeoutMs) {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('Worker timeout (' + timeoutMs + 'ms)')), timeoutMs);
-    const onMessage = (e) => {
-      const msg = e.data;
-      if (msg.type === 'result') { clearTimeout(timeout); worker.removeEventListener('message', onMessage); resolve(msg); }
-      else if (msg.type === 'error') { clearTimeout(timeout); worker.removeEventListener('message', onMessage); reject(new Error(msg.message)); }
-    };
-    worker.addEventListener('message', onMessage);
-    worker.postMessage({ type: 'process', imageData, width: imageData.width, height: imageData.height, objectiveCount });
+function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
+function createOmrWorker(){return new Worker('/omr-worker.js');}
+function processWithWorker(w,img,oc,tmo){
+  return new Promise((resolve,reject)=>{
+    const to=setTimeout(()=>reject(new Error('Worker timeout('+tmo+'ms)')),tmo);
+    const om=(e)=>{const m=e.data;if(m.type==='result'){clearTimeout(to);w.removeEventListener('message',om);resolve(m);}else if(m.type==='error'){clearTimeout(to);w.removeEventListener('message',om);reject(new Error(m.message));}};
+    w.addEventListener('message',om);
+    w.postMessage({type:'process',imageData:img,width:img.width,height:img.height,objectiveCount:oc});
   });
 }
-
-// ═══════════════════════════════════════════════════════════════════════════════
-// THE 8 TESTS
-// ═══════════════════════════════════════════════════════════════════════════════
-async function runAllTests() {
-  testStartTime = performance.now();
-  log('=== OMR Browser Tests Starting ===');
-  let worker = null;
-  const cardCanvas = generateOmrCard();
-  const cardImageData = cardCanvas.getContext('2d').getImageData(0, 0, PAGE_W, PAGE_H);
-  log('Card generated: ' + PAGE_W + 'x' + PAGE_H + ' px');
-
-  // ── TEST 1: Worker initialization ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      worker = createOmrWorker(); tl.push('Worker created: ' + (worker ? 'yes' : 'no'));
-      if (!worker) throw new Error('Worker not created');
-      addResult('T1', '1. Worker initialization', 'PASS', 'Worker object created successfully', Math.round(performance.now() - t0), { logs: tl });
-    } catch (err) { addResult('T1', '1. Worker initialization', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
+function compareAnswers(answers,pattern,label){
+  let correct=0,mismatches=[];
+  let tbl='<table class="qtable"><tr><th>Q</th><th>Esperado</th><th>Reconhecido</th><th>Status</th><th>Conf</th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th></tr>';
+  for(const ans of answers){
+    const exp=pattern[ans.questionNumber];
+    let expLabel='—';
+    if(Array.isArray(exp))expLabel='dupla';
+    else if(exp)expLabel=exp;
+    let gotLabel=ans.selectedLabel||'—';
+    if(ans.status==='double')gotLabel='dupla';
+    else if(ans.status==='blank')gotLabel='—';
+    const match=(expLabel===gotLabel)||(expLabel==='dupla'&&ans.status==='double')||(expLabel==='—'&&ans.status==='blank');
+    if(match)correct++;
+    else mismatches.push({q:ans.questionNumber,exp:expLabel,got:gotLabel,st:ans.status});
+    const cls=match?'ok':'bad';
+    const ratios=LABELS.map(l=>(ans.fillRatios[l]*100).toFixed(0).padStart(2,'0')).join('</td><td>');
+    tbl+='<tr><td class="'+cls+'">'+ans.questionNumber+'</td><td>'+expLabel+'</td><td class="'+cls+'">'+gotLabel+'</td><td>'+ans.status+'</td><td>'+(ans.confidence*100).toFixed(0)+'%</td><td>'+ratios+'</td></tr>';
   }
-
-  // ── TEST 2: OpenCV.js + WASM loading ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      if (!worker) worker = createOmrWorker();
-      let opencvLoaded = false; let progressSteps = [];
-      const pl = (e) => { if (e.data.type === 'progress') { progressSteps.push(e.data.step + ': ' + e.data.label); if (['opencv_init','corners','perspective'].includes(e.data.step)) opencvLoaded = true; } };
-      worker.addEventListener('message', pl);
-      const result = await processWithWorker(worker, cardImageData, OBJECTIVE_COUNT, 120000);
-      worker.removeEventListener('message', pl);
-      tl.push('Progress: ' + progressSteps.join(', '));
-      tl.push('OpenCV loaded: ' + opencvLoaded);
-      tl.push('Corners: ' + JSON.stringify(result.cornerMarkers));
-      tl.push('Warnings: ' + JSON.stringify(result.warnings));
-      const dt = Math.round(performance.now() - t0);
-      if (opencvLoaded || (result.cornerMarkers && result.cornerMarkers.tl)) {
-        addResult('T2', '2. OpenCV.js + WASM loading', 'PASS', 'OpenCV loaded via split-worker. Corners: ' + (result.cornerMarkers ? 'detected' : 'not detected'), dt, { logs: tl });
-      } else if (result.success) {
-        addResult('T2', '2. OpenCV.js + WASM loading', 'FAIL', 'OpenCV did not load. Pipeline used fallback.', dt, { logs: tl });
-      } else { addResult('T2', '2. OpenCV.js + WASM loading', 'FAIL', 'Worker did not return success', dt, { logs: tl }); }
-    } catch (err) { addResult('T2', '2. OpenCV.js + WASM loading', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
-  }
-
-  // ── TEST 3: Image transfer to worker ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      if (worker) { try { worker.terminate(); } catch(e){} }
-      worker = createOmrWorker();
-      const imgCopy = new ImageData(new Uint8ClampedArray(cardImageData.data), PAGE_W, PAGE_H);
-      tl.push('ImageData: ' + imgCopy.width + 'x' + imgCopy.height + ', len: ' + imgCopy.data.length);
-      const result = await processWithWorker(worker, imgCopy, OBJECTIVE_COUNT, 120000);
-      tl.push('Result: success=' + result.success + ', answers=' + (result.answers ? result.answers.length : 0));
-      const dt = Math.round(performance.now() - t0);
-      if (result.success && result.answers && result.answers.length > 0)
-        addResult('T3', '3. Image transfer to worker', 'PASS', 'ImageData transferred. ' + result.answers.length + ' answers returned.', dt, { logs: tl });
-      else addResult('T3', '3. Image transfer to worker', 'FAIL', 'No answers returned', dt, { logs: tl });
-    } catch (err) { addResult('T3', '3. Image transfer to worker', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
-  }
-
-  // ── TEST 4: Processing + accuracy ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      if (worker) { try { worker.terminate(); } catch(e){} }
-      worker = createOmrWorker();
-      const imgCopy = new ImageData(new Uint8ClampedArray(cardImageData.data), PAGE_W, PAGE_H);
-      const result = await processWithWorker(worker, imgCopy, OBJECTIVE_COUNT, 120000);
-      tl.push('success=' + result.success + ', QR=' + result.qrPayload + ', corners=' + (result.cornerMarkers ? 'yes' : 'no'));
-      tl.push('Warnings: ' + (result.warnings || []).join('; '));
-      let correct = 0; let mismatches = [];
-      for (const ans of result.answers) {
-        const expected = KNOWN_PATTERN[ans.questionNumber];
-        let expectedLabel = null;
-        if (Array.isArray(expected)) expectedLabel = 'double';
-        else if (expected) expectedLabel = expected;
-        let gotLabel = ans.selectedLabel;
-        if (ans.status === 'double') gotLabel = 'double';
-        else if (ans.status === 'blank') gotLabel = null;
-        const isMatch = (expectedLabel === gotLabel) || (expectedLabel === 'double' && ans.status === 'double') || (expectedLabel === null && ans.status === 'blank');
-        if (isMatch) correct++; else mismatches.push({ q: ans.questionNumber, expected: expectedLabel, got: gotLabel, status: ans.status });
-      }
-      const accuracy = (correct / OBJECTIVE_COUNT * 100).toFixed(1);
-      tl.push('Accuracy: ' + correct + '/' + OBJECTIVE_COUNT + ' (' + accuracy + '%)');
-      if (mismatches.length) tl.push('Mismatches: ' + JSON.stringify(mismatches));
-      const dt = Math.round(performance.now() - t0);
-      if (result.success && correct >= 8)
-        addResult('T4', '4. Processing + accuracy', 'PASS', 'Accuracy: ' + accuracy + '% (' + correct + '/' + OBJECTIVE_COUNT + '). QR: ' + (result.qrPayload ? 'yes' : 'no'), dt, { logs: tl });
-      else addResult('T4', '4. Processing + accuracy', 'FAIL', 'Accuracy: ' + accuracy + '% (' + correct + '/' + OBJECTIVE_COUNT + '). Too low.', dt, { logs: tl });
-    } catch (err) { addResult('T4', '4. Processing + accuracy', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
-  }
-
-  // ── TEST 5: Cancel + worker termination ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      if (worker) { try { worker.terminate(); } catch(e){} }
-      worker = createOmrWorker();
-      const imgCopy = new ImageData(new Uint8ClampedArray(cardImageData.data), PAGE_W, PAGE_H);
-      const processPromise = processWithWorker(worker, imgCopy, OBJECTIVE_COUNT, 120000);
-      await sleep(100);
-      worker.postMessage({ type: 'cancel' }); tl.push('Cancel sent');
-      await sleep(200);
-      worker.terminate(); tl.push('Worker terminated'); worker = null;
-      let cancelled = false;
-      try {
-        await Promise.race([processPromise, new Promise((_, rej) => setTimeout(() => rej(new Error('terminated')), 3000))]);
-        tl.push('Process completed before cancel');
-      } catch (err) { cancelled = true; tl.push('Process cancelled: ' + err.message); }
-      addResult('T5', '5. Cancel + worker termination', 'PASS', 'Worker terminated cleanly. Cancelled: ' + cancelled, Math.round(performance.now() - t0), { logs: tl });
-    } catch (err) { addResult('T5', '5. Cancel + worker termination', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
-  }
-
-  // ── TEST 6: Timeout + recovery ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      if (worker) { try { worker.terminate(); } catch(e){} }
-      worker = createOmrWorker();
-      const imgCopy = new ImageData(new Uint8ClampedArray(cardImageData.data), PAGE_W, PAGE_H);
-      try { await processWithWorker(worker, imgCopy, OBJECTIVE_COUNT, 50); tl.push('Completed within 50ms (unexpected)'); }
-      catch (err) { tl.push('Expected timeout: ' + err.message); }
-      worker.terminate(); worker = null; tl.push('Timed-out worker terminated');
-      await sleep(300);
-      worker = createOmrWorker();
-      const imgCopy2 = new ImageData(new Uint8ClampedArray(cardImageData.data), PAGE_W, PAGE_H);
-      const result = await processWithWorker(worker, imgCopy2, OBJECTIVE_COUNT, 120000);
-      tl.push('Recovery: success=' + result.success + ', answers=' + result.answers.length);
-      const dt = Math.round(performance.now() - t0);
-      if (result.success && result.answers && result.answers.length > 0)
-        addResult('T6', '6. Timeout + recovery', 'PASS', 'Timeout handled, recovery succeeded', dt, { logs: tl });
-      else addResult('T6', '6. Timeout + recovery', 'FAIL', 'Recovery failed', dt, { logs: tl });
-    } catch (err) { addResult('T6', '6. Timeout + recovery', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
-  }
-
-  // ── TEST 7: Retry after failure ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      if (worker) { try { worker.terminate(); } catch(e){} }
-      worker = createOmrWorker();
-      const badImg = new ImageData(1, 1);
-      try { await Promise.race([processWithWorker(worker, badImg, OBJECTIVE_COUNT, 10000), new Promise((_, rej) => setTimeout(() => rej(new Error('bad image timeout')), 5000))]); tl.push('Bad image returned (unexpected)'); }
-      catch (err) { tl.push('Bad image rejected: ' + err.message); }
-      try { worker.terminate(); } catch(e) {}
-      worker = createOmrWorker();
-      const imgCopy = new ImageData(new Uint8ClampedArray(cardImageData.data), PAGE_W, PAGE_H);
-      const result = await processWithWorker(worker, imgCopy, OBJECTIVE_COUNT, 120000);
-      tl.push('Retry: success=' + result.success + ', answers=' + result.answers.length);
-      const dt = Math.round(performance.now() - t0);
-      if (result.success && result.answers && result.answers.length > 0)
-        addResult('T7', '7. Retry after failure', 'PASS', 'Failure handled, retry succeeded', dt, { logs: tl });
-      else addResult('T7', '7. Retry after failure', 'FAIL', 'Retry failed', dt, { logs: tl });
-    } catch (err) { addResult('T7', '7. Retry after failure', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
-  }
-
-  // ── TEST 8: Consecutive image processing ──
-  {
-    const t0 = performance.now(); const tl = [];
-    try {
-      if (worker) { try { worker.terminate(); } catch(e){} }
-      worker = createOmrWorker();
-      let allSuccess = true; let totalTime = 0;
-      for (let i = 0; i < 3; i++) {
-        const imgCopy = new ImageData(new Uint8ClampedArray(cardImageData.data), PAGE_W, PAGE_H);
-        const pt0 = performance.now();
-        const result = await processWithWorker(worker, imgCopy, OBJECTIVE_COUNT, 120000);
-        const pdt = Math.round(performance.now() - pt0);
-        totalTime += pdt;
-        tl.push('Run ' + (i+1) + ': ' + pdt + 'ms, success=' + result.success + ', answers=' + result.answers.length);
-        if (!result.success || !result.answers || result.answers.length === 0) { allSuccess = false; tl.push('Run ' + (i+1) + ' FAILED'); }
-      }
-      tl.push('Total: ' + totalTime + 'ms, avg: ' + Math.round(totalTime/3) + 'ms');
-      const dt = Math.round(performance.now() - t0);
-      if (allSuccess) addResult('T8', '8. Consecutive image processing', 'PASS', '3 runs succeeded. Avg: ' + Math.round(totalTime/3) + 'ms', dt, { logs: tl });
-      else addResult('T8', '8. Consecutive image processing', 'FAIL', 'One or more runs failed', dt, { logs: tl });
-    } catch (err) { addResult('T8', '8. Consecutive image processing', 'FAIL', err.message, Math.round(performance.now() - t0), { logs: tl }); }
-  }
-
-  if (worker) { try { worker.terminate(); } catch(e){} }
-
-  const passed = results.filter(r => r.status === 'PASS').length;
-  const failed = results.filter(r => r.status === 'FAIL').length;
-  const skipped = results.filter(r => r.status === 'SKIP').length;
-  const totalDuration = Math.round(performance.now() - testStartTime);
-
-  document.getElementById('summary').innerHTML =
-    '<h2>Summary</h2><table><tr><th>Status</th><th>Count</th></tr>' +
-    '<tr><td style="color:#00d4aa">PASS</td><td>' + passed + '</td></tr>' +
-    '<tr><td style="color:#ff4444">FAIL</td><td>' + failed + '</td></tr>' +
-    '<tr><td style="color:#ffaa00">SKIP</td><td>' + skipped + '</td></tr>' +
-    '<tr><td><b>Total</b></td><td><b>' + results.length + '</b></td></tr>' +
-    '<tr><td>Duration</td><td>' + totalDuration + 'ms</td></tr></table>';
-
-  window.__testComplete = true;
-  window.__testResults = {
-    passed, failed, skipped, total: results.length, totalDuration,
-    results: results.map(r => ({ id: r.id, name: r.name, status: r.status, detail: r.detail, durationMs: r.durationMs })),
-    logs: logs,
-  };
-  log('=== Tests Complete: ' + passed + ' passed, ' + failed + ' failed ===');
+  tbl+='</table>';
+  return{correct,mismatches,tbl};
 }
 
-window.addEventListener('load', () => setTimeout(runAllTests, 500));
+// ═══ THE 8 TESTS + 3 DISTORTION SCENARIOS ═══
+async function runAllTests(){
+  t0all=performance.now();log('=== OMR Browser Tests Starting ===');
+  let worker=null;
+  const baseCanvas=generateCard();
+  const baseImg=baseCanvas.getContext('2d').getImageData(0,0,PAGE_W,PAGE_H);
+  log('Card: '+PAGE_W+'x'+PAGE_H+'px, GRID_TOP_OFFSET='+GRID_TOP_OFFSET+'px ('+MM_TO_PX(88)+'px=88mm)');
+
+  // T1: Worker init
+  {const t0=performance.now(),tl=[];try{
+    worker=createOmrWorker();tl.push('Worker created');
+    addResult('T1','1. Worker initialization','PASS','Worker object created',Math.round(performance.now()-t0),{logs:tl});
+  }catch(e){addResult('T1','1. Worker initialization','FAIL',e.message,Math.round(performance.now()-t0),{logs:tl});}}
+
+  // T2: OpenCV loading
+  {const t0=performance.now(),tl=[];try{
+    if(!worker)worker=createOmrWorker();
+    let cvLoaded=false;const steps=[];
+    const pl=(e)=>{if(e.data.type==='progress'){steps.push(e.data.step);if(['opencv_init','corners','perspective'].includes(e.data.step))cvLoaded=true;}};
+    worker.addEventListener('message',pl);
+    const r=await processWithWorker(worker,baseImg,OBJECTIVE_COUNT,120000);
+    worker.removeEventListener('message',pl);
+    tl.push('Steps: '+steps.join(', '));
+    tl.push('OpenCV: '+cvLoaded+', Corners: '+(r.cornerMarkers?'yes':'no'));
+    tl.push('Warnings: '+JSON.stringify(r.warnings));
+    const dt=Math.round(performance.now()-t0);
+    if(cvLoaded||(r.cornerMarkers&&r.cornerMarkers.tl))
+      addResult('T2','2. OpenCV.js + WASM loading','PASS','OpenCV loaded. Corners: '+(r.cornerMarkers?'detected':'no'),dt,{logs:tl});
+    else addResult('T2','2. OpenCV.js + WASM loading','FAIL','OpenCV not loaded. Fallback used.',dt,{logs:tl});
+  }catch(e){addResult('T2','2. OpenCV.js + WASM loading','FAIL',e.message,Math.round(performance.now()-t0),{logs:[]});}}
+
+  // T3: Image transfer
+  {const t0=performance.now(),tl=[];try{
+    if(worker){try{worker.terminate();}catch(e){}}
+    worker=createOmrWorker();
+    const ic=new ImageData(new Uint8ClampedArray(baseImg.data),PAGE_W,PAGE_H);
+    tl.push('ImageData: '+ic.width+'x'+ic.height+', len='+ic.data.length);
+    const r=await processWithWorker(worker,ic,OBJECTIVE_COUNT,120000);
+    tl.push('Result: success='+r.success+', answers='+r.answers.length);
+    const dt=Math.round(performance.now()-t0);
+    if(r.success&&r.answers&&r.answers.length>0)
+      addResult('T3','3. Image transfer to worker','PASS','ImageData transferred. '+r.answers.length+' answers.',dt,{logs:tl});
+    else addResult('T3','3. Image transfer to worker','FAIL','No answers',dt,{logs:tl});
+  }catch(e){addResult('T3','3. Image transfer to worker','FAIL',e.message,Math.round(performance.now()-t0),{logs:[]});}}
+
+  // T4: Processing + accuracy (per-question evidence)
+  {const t0=performance.now(),tl=[];try{
+    if(worker){try{worker.terminate();}catch(e){}}
+    worker=createOmrWorker();
+    const ic=new ImageData(new Uint8ClampedArray(baseImg.data),PAGE_W,PAGE_H);
+    const r=await processWithWorker(worker,ic,OBJECTIVE_COUNT,120000);
+    tl.push('success='+r.success+', QR='+r.qrPayload+', corners='+(r.cornerMarkers?'yes':'no'));
+    tl.push('Warnings: '+(r.warnings||[]).join('; '));
+    const cmp=compareAnswers(r.answers,KNOWN,'T4');
+    tl.push('Accuracy: '+cmp.correct+'/'+OBJECTIVE_COUNT);
+    if(cmp.mismatches.length)tl.push('Mismatches: '+JSON.stringify(cmp.mismatches));
+    const acc=(cmp.correct/OBJECTIVE_COUNT*100).toFixed(1);
+    const dt=Math.round(performance.now()-t0);
+    const extra={logs:tl,qtable:cmp.tbl};
+    if(r.success&&cmp.correct>=10)
+      addResult('T4','4. Processing + accuracy','PASS','Accuracy: '+acc+'% ('+cmp.correct+'/'+OBJECTIVE_COUNT+'). QR: '+(r.qrPayload?'yes':'no'),dt,extra);
+    else if(r.success&&cmp.correct>=8)
+      addResult('T4','4. Processing + accuracy','FAIL','Accuracy: '+acc+'% ('+cmp.correct+'/'+OBJECTIVE_COUNT+'). Below 100% target.',dt,extra);
+    else addResult('T4','4. Processing + accuracy','FAIL','Accuracy: '+acc+'% — too low',dt,extra);
+  }catch(e){addResult('T4','4. Processing + accuracy','FAIL',e.message,Math.round(performance.now()-t0),{logs:[]});}}
+
+  // T5: Cancel + terminate
+  {const t0=performance.now(),tl=[];try{
+    if(worker){try{worker.terminate();}catch(e){}}
+    worker=createOmrWorker();
+    const ic=new ImageData(new Uint8ClampedArray(baseImg.data),PAGE_W,PAGE_H);
+    const pp=processWithWorker(worker,ic,OBJECTIVE_COUNT,120000);
+    await sleep(100);worker.postMessage({type:'cancel'});tl.push('Cancel sent');
+    await sleep(200);worker.terminate();tl.push('Terminated');worker=null;
+    let cancelled=false;
+    try{await Promise.race([pp,new Promise((_,rej)=>setTimeout(()=>rej(new Error('terminated')),3000))]);tl.push('Completed before cancel');}
+    catch(e){cancelled=true;tl.push('Cancelled: '+e.message);}
+    addResult('T5','5. Cancel + worker termination','PASS','Worker terminated. Cancelled: '+cancelled,Math.round(performance.now()-t0),{logs:tl});
+  }catch(e){addResult('T5','5. Cancel + worker termination','FAIL',e.message,Math.round(performance.now()-t0),{logs:[]});}}
+
+  // T6: Timeout + recovery
+  {const t0=performance.now(),tl=[];try{
+    if(worker){try{worker.terminate();}catch(e){}}
+    worker=createOmrWorker();
+    const ic=new ImageData(new Uint8ClampedArray(baseImg.data),PAGE_W,PAGE_H);
+    try{await processWithWorker(worker,ic,OBJECTIVE_COUNT,50);tl.push('Completed in 50ms (unexpected)');}
+    catch(e){tl.push('Expected timeout: '+e.message);}
+    worker.terminate();worker=null;tl.push('Timed-out worker terminated');
+    await sleep(300);worker=createOmrWorker();
+    const ic2=new ImageData(new Uint8ClampedArray(baseImg.data),PAGE_W,PAGE_H);
+    const r=await processWithWorker(worker,ic2,OBJECTIVE_COUNT,120000);
+    tl.push('Recovery: success='+r.success+', answers='+r.answers.length);
+    const dt=Math.round(performance.now()-t0);
+    if(r.success&&r.answers&&r.answers.length>0)
+      addResult('T6','6. Timeout + recovery','PASS','Timeout handled, recovery succeeded',dt,{logs:tl});
+    else addResult('T6','6. Timeout + recovery','FAIL','Recovery failed',dt,{logs:tl});
+  }catch(e){addResult('T6','6. Timeout + recovery','FAIL',e.message,Math.round(performance.now()-t0),{logs:[]});}}
+
+  // T7: Retry after failure
+  {const t0=performance.now(),tl=[];try{
+    if(worker){try{worker.terminate();}catch(e){}}
+    worker=createOmrWorker();
+    const bad=new ImageData(1,1);
+    try{await Promise.race([processWithWorker(worker,bad,OBJECTIVE_COUNT,10000),new Promise((_,rej)=>setTimeout(()=>rej(new Error('bad image timeout')),5000))]);tl.push('Bad image returned (unexpected)');}
+    catch(e){tl.push('Bad image rejected: '+e.message);}
+    try{worker.terminate();}catch(e){}
+    worker=createOmrWorker();
+    const ic=new ImageData(new Uint8ClampedArray(baseImg.data),PAGE_W,PAGE_H);
+    const r=await processWithWorker(worker,ic,OBJECTIVE_COUNT,120000);
+    tl.push('Retry: success='+r.success+', answers='+r.answers.length);
+    const dt=Math.round(performance.now()-t0);
+    if(r.success&&r.answers&&r.answers.length>0)
+      addResult('T7','7. Retry after failure','PASS','Failure handled, retry succeeded',dt,{logs:tl});
+    else addResult('T7','7. Retry after failure','FAIL','Retry failed',dt,{logs:tl});
+  }catch(e){addResult('T7','7. Retry after failure','FAIL',e.message,Math.round(performance.now()-t0),{logs:[]});}}
+
+  // T8: Consecutive processing
+  {const t0=performance.now(),tl=[];try{
+    if(worker){try{worker.terminate();}catch(e){}}
+    worker=createOmrWorker();
+    let allOk=true,totalT=0;
+    for(let i=0;i<3;i++){
+      const ic=new ImageData(new Uint8ClampedArray(baseImg.data),PAGE_W,PAGE_H);
+      const pt0=performance.now();
+      const r=await processWithWorker(worker,ic,OBJECTIVE_COUNT,120000);
+      const pdt=Math.round(performance.now()-pt0);totalT+=pdt;
+      tl.push('Run '+(i+1)+': '+pdt+'ms, ok='+r.success+', ans='+r.answers.length);
+      if(!r.success||!r.answers||r.answers.length===0){allOk=false;tl.push('Run '+(i+1)+' FAILED');}
+    }
+    tl.push('Total: '+totalT+'ms, avg: '+Math.round(totalT/3)+'ms');
+    const dt=Math.round(performance.now()-t0);
+    if(allOk)addResult('T8','8. Consecutive image processing','PASS','3 runs succeeded. Avg: '+Math.round(totalT/3)+'ms',dt,{logs:tl});
+    else addResult('T8','8. Consecutive image processing','FAIL','One or more runs failed',dt,{logs:tl});
+  }catch(e){addResult('T8','8. Consecutive image processing','FAIL',e.message,Math.round(performance.now()-t0),{logs:[]});}}
+
+  // ── DISTORTION SCENARIOS ──
+  const scenarios=[
+    {id:'S1',name:'9. Rotação 5°',distort:(c)=>applyRotation(c,5)},
+    {id:'S2',name:'10. Rotação -5°',distort:(c)=>applyRotation(c,-5)},
+    {id:'S3',name:'11. Iluminação irregular',distort:(c)=>applyLighting(c,0.3)},
+  ];
+  for(const sc of scenarios){
+    const t0=performance.now(),tl=[];
+    try{
+      if(worker){try{worker.terminate();}catch(e){}}
+      worker=createOmrWorker();
+      const dCanvas=sc.distort(baseCanvas);
+      // Pass the full distorted canvas to the worker — OpenCV perspective
+      // correction will detect corners and warp to 1240x1754. Do NOT resize
+      // here; resizing stretches the content and breaks bubble positions.
+      const dImg=dCanvas.getContext('2d').getImageData(0,0,dCanvas.width,dCanvas.height);
+      tl.push('Canvas: '+dCanvas.width+'x'+dCanvas.height+' (sent as-is to worker)');
+      const r=await processWithWorker(worker,dImg,OBJECTIVE_COUNT,120000);
+      tl.push('success='+r.success+', QR='+(r.qrPayload?'yes':'no')+', corners='+(r.cornerMarkers?'yes':'no'));
+      tl.push('Warnings: '+(r.warnings||[]).join('; '));
+      const cmp=compareAnswers(r.answers,KNOWN,sc.id);
+      tl.push('Accuracy: '+cmp.correct+'/'+OBJECTIVE_COUNT);
+      if(cmp.mismatches.length)tl.push('Mismatches: '+JSON.stringify(cmp.mismatches));
+      const acc=(cmp.correct/OBJECTIVE_COUNT*100).toFixed(1);
+      const dt=Math.round(performance.now()-t0);
+      const extra={logs:tl,qtable:cmp.tbl};
+      if(r.success&&cmp.correct>=10)
+        addResult(sc.id,sc.name,'PASS','Accuracy: '+acc+'%. QR: '+(r.qrPayload?'yes':'no'),dt,extra);
+      else if(r.success&&cmp.correct>=8)
+        addResult(sc.id,sc.name,'FAIL','Accuracy: '+acc+'% — below 100% target',dt,extra);
+      else addResult(sc.id,sc.name,'FAIL','Accuracy: '+acc+'% — too low',dt,extra);
+    }catch(e){addResult(sc.id,sc.name,'FAIL',e.message,Math.round(performance.now()-t0),{logs:tl});}
+  }
+
+  if(worker){try{worker.terminate();}catch(e){}}
+
+  const passed=results.filter(r=>r.status==='PASS').length;
+  const failed=results.filter(r=>r.status==='FAIL').length;
+  const skipped=results.filter(r=>r.status==='SKIP').length;
+  const totalDur=Math.round(performance.now()-t0all);
+  document.getElementById('summary').innerHTML=
+    '<h2>Summary</h2><table><tr><th>Status</th><th>Count</th></tr>'+
+    '<tr><td style="color:#00d4aa">PASS</td><td>'+passed+'</td></tr>'+
+    '<tr><td style="color:#ff4444">FAIL</td><td>'+failed+'</td></tr>'+
+    '<tr><td style="color:#ffaa00">SKIP</td><td>'+skipped+'</td></tr>'+
+    '<tr><td><b>Total</b></td><td><b>'+results.length+'</b></td></tr>'+
+    '<tr><td>Duration</td><td>'+totalDur+'ms</td></tr></table>';
+  window.__testComplete=true;
+  window.__testResults={passed,failed,skipped,total:results.length,totalDuration:totalDur,
+    results:results.map(r=>({id:r.id,name:r.name,status:r.status,detail:r.detail,durationMs:r.durationMs,
+      logs:r.extra&&r.extra.logs?r.extra.logs:[]})),
+    logs:logs};
+  log('=== Tests Complete: '+passed+' passed, '+failed+' failed ===');
+}
+window.addEventListener('load',()=>setTimeout(runAllTests,500));
 </script>
-</body>
-</html>
+</body></html>

@@ -1,22 +1,25 @@
 ╔═══════════════════════════════════════════════════════════════════════════════╗
-║          OMR PIPELINE BROWSER TEST RESULTS — OdontoProvas IA                  ║
+║     OMR PIPELINE BROWSER TEST RESULTS — OdontoProvas IA (Precision Fix)       ║
 ╚═══════════════════════════════════════════════════════════════════════════════╝
 
 +-----+-----------------------------------------------+--------+----------+
 | ID  | Test Name                                     | Status | Duration |
 +-----+-----------------------------------------------+--------+----------+
-| T1  | 1. Worker initialization                      | PASS   | 1ms      |
-| T2  | 2. OpenCV.js + WASM loading                   | PASS   | 2545ms   |
-| T3  | 3. Image transfer to worker                   | PASS   | 2388ms   |
-| T4  | 4. Processing + accuracy                      | PASS   | 2354ms   |
-| T5  | 5. Cancel + worker termination                | PASS   | 3316ms   |
-| T6  | 6. Timeout + recovery                         | PASS   | 2814ms   |
-| T7  | 7. Retry after failure                        | PASS   | 3999ms   |
-| T8  | 8. Consecutive image processing               | PASS   | 3295ms   |
+| T1  | 1. Worker initialization                      | PASS   | 0ms      |
+| T2  | 2. OpenCV.js + WASM loading                   | PASS   | 2073ms   |
+| T3  | 3. Image transfer to worker                   | PASS   | 2013ms   |
+| T4  | 4. Processing + accuracy                      | PASS   | 1938ms   |
+| T5  | 5. Cancel + worker termination                | PASS   | 3353ms   |
+| T6  | 6. Timeout + recovery                         | PASS   | 2403ms   |
+| T7  | 7. Retry after failure                        | PASS   | 3798ms   |
+| T8  | 8. Consecutive image processing               | PASS   | 2891ms   |
+| S1  | 9. Rotação 5°                                 | PASS   | 1917ms   |
+| S2  | 10. Rotação -5°                               | PASS   | 2022ms   |
+| S3  | 11. Iluminação irregular                      | PASS   | 1989ms   |
 +-----+-----------------------------------------------+--------+----------+
 
-Passed: 8
+Passed: 11
 Failed: 0
 Skipped: 0
-Total: 8
-Duration: 20791ms
+Total: 11
+Duration: 24440ms

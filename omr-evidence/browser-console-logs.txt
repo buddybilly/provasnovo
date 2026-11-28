@@ -1,19 +1,25 @@
 [log] === OMR Browser Tests Starting ===
-[log] Card generated: 1240x1754 px
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
-[WORKER] Worker created: http://localhost:4173/omr-worker.js
-[WORKER] Worker created: http://localhost:4173/opencv-loader-worker.js
-[log] === Tests Complete: 8 passed, 0 failed ===
+[log] Card: 1240x1754px, GRID_TOP_OFFSET=520px (520px=88mm)
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[WORKER] http://localhost:4173/omr-worker.js
+[WORKER] http://localhost:4173/opencv-loader-worker.js
+[log] === Tests Complete: 11 passed, 0 failed ===

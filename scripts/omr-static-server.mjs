@@ -5,7 +5,6 @@ import { join, extname, normalize } from 'path';
 const ROOT = join(process.cwd(), 'dist');
 const PUBLIC_ROOT = join(process.cwd(), 'public');
 const PORT = 4173;
-
 const MIME = { '.html':'text/html','.js':'application/javascript','.css':'text/css','.json':'application/json','.png':'image/png','.svg':'image/svg+xml','.wasm':'application/wasm' };
 
 const server = createServer(async (req, res) => {
