@@ -901,6 +901,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           contents={form.contents}
           questionItems={questionItems}
           onBack={() => setShowGeneration(false)}
+          onComplete={() => onNavigate('avaliacoes')}
         />
       )}
 

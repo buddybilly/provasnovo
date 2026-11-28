@@ -30,6 +30,7 @@ type Props = {
   contents: string[];
   questionItems: QuestionItem[];
   onBack: () => void;
+  onComplete?: () => void;
 };
 
 type BankQuestion = Question & {
@@ -148,6 +149,7 @@ export function QuestionBankAssembly({
   const [genProvider, setGenProvider] = useState<'gemini' | 'groq'>('gemini');
   const [genProgress, setGenProgress] = useState<{ current: number; total: number } | null>(null);
   const [autoReassemble, setAutoReassemble] = useState(false);
+  const [saved, setSaved] = useState(false);
 
   const loadBankQuestions = useCallback(async () => {
     setLoading(true);
@@ -598,7 +600,8 @@ export function QuestionBankAssembly({
       await supabase.from('exams').update({ status: 'aplicada' }).eq('id', examId);
       setSavedCount(saved);
       setSaveProgress({ current: selected.length, total: selected.length });
-      setSuccess(`${saved} questão(ões) vinculada(s) à avaliação com sucesso!`);
+      setSuccess(`${saved} questão(oes) vinculada(s) à avaliação com sucesso!`);
+      setSaved(true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao salvar';
       setError(msg);
@@ -655,6 +658,43 @@ export function QuestionBankAssembly({
     return (
       <div className="flex justify-center py-12">
         <Loader2 size={28} className="animate-spin text-teal-600" />
+      </div>
+    );
+  }
+
+  if (saved) {
+    return (
+      <div className="space-y-6 animate-fade-in">
+        <div className="card p-8 text-center">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-green-100">
+            <CheckCircle2 size={36} className="text-green-600" />
+          </div>
+          <h2 className="mt-4 font-display text-xl font-bold text-navy-900">
+            Montagem concluída com sucesso
+          </h2>
+          <p className="mt-2 text-sm text-navy-500">
+            {savedCount} questão(ões) vinculada(s) à avaliação <strong>{examName}</strong>.
+            O gabarito foi registrado e o status da prova foi atualizado.
+          </p>
+          <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
+            <button
+              type="button"
+              onClick={() => onComplete?.()}
+              className="btn-primary"
+            >
+              <CheckCircle2 size={18} />
+              Concluir e voltar para avaliações
+            </button>
+            <button
+              type="button"
+              onClick={() => { setSaved(false); setSuccess(null); setSelected([]); setUnmatched([]); }}
+              className="btn-secondary"
+            >
+              <RefreshCw size={18} />
+              Montar nova seleção
+            </button>
+          </div>
+        </div>
       </div>
     );
   }
