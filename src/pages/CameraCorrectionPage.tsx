@@ -315,14 +315,20 @@ export function CameraCorrectionPage() {
     setError(null);
 
     try {
-      // Check for duplicate processing
-      const { data: existing } = await supabase
+      // Check for duplicate processing — handle null student_id correctly
+      let dupQuery = supabase
         .from('answer_cards')
         .select('id, scan_status')
         .eq('exam_id', selectedExamId)
-        .eq('student_id', selectedStudentId ?? '')
-        .neq('scan_status', 'descartado')
-        .maybeSingle();
+        .neq('scan_status', 'descartado');
+
+      if (selectedStudentId) {
+        dupQuery = dupQuery.eq('student_id', selectedStudentId);
+      } else {
+        dupQuery = dupQuery.is('student_id', null);
+      }
+
+      const { data: existing } = await dupQuery.maybeSingle();
 
       if (existing) {
         setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
@@ -337,6 +343,33 @@ export function CameraCorrectionPage() {
       }
 
       const hasReviewNeeded = manualAnswers.some((a) => a.status === 'doubtful' || a.status === 'double');
+
+      // Validate all question_ids before inserting anything
+      const responseRows: Array<{
+        exam_id: string;
+        student_id: string | null;
+        question_id: string;
+        selected_label: string | null;
+        score: number;
+        approved: boolean;
+      }> = [];
+
+      for (const ans of manualAnswers) {
+        const q = objectiveQuestions[ans.questionNumber - 1];
+        if (!q?.id) {
+          setError(`Questão ${ans.questionNumber} não possui um ID válido no banco de dados. Não é possível registrar as respostas. Verifique se todas as questões objetivas estão corretamente vinculadas à avaliação.`);
+          setIsSaving(false);
+          return;
+        }
+        responseRows.push({
+          exam_id: selectedExamId,
+          student_id: selectedStudentId || null,
+          question_id: q.id,
+          selected_label: ans.selectedLabel,
+          score: correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
+          approved: true,
+        });
+      }
 
       // Insert answer_card
       const { data: cardData, error: cardError } = await supabase
@@ -360,22 +393,33 @@ export function CameraCorrectionPage() {
 
       if (cardError) throw cardError;
 
-      // Insert responses for each objective question
       const cardRow = cardData as AnswerCard | null;
-      if (cardRow) {
-        const responseRows = manualAnswers.map((ans) => {
-          const q = objectiveQuestions[ans.questionNumber - 1];
-          return {
-            exam_id: selectedExamId,
-            student_id: selectedStudentId || null,
-            question_id: q?.id ?? '',
-            selected_label: ans.selectedLabel,
-            score: correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
-            approved: true,
-          };
-        });
+      if (!cardRow) {
+        setError('Falha ao registrar cartão: nenhum registro foi retornado após a inserção.');
+        setIsSaving(false);
+        return;
+      }
 
-        await supabase.from('responses').insert(responseRows);
+      // Insert responses — if this fails, rollback the answer_card by its exact ID
+      const { error: responsesError } = await supabase.from('responses').insert(responseRows);
+
+      if (responsesError) {
+        const { error: rollbackError } = await supabase
+          .from('answer_cards')
+          .delete()
+          .eq('id', cardRow.id);
+
+        if (rollbackError) {
+          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
+            `Tentativa de remover o cartão criado também falhou (ID: ${cardRow.id}). ` +
+            `FALHA PARCIAL: um cartão sem respostas individuais pode ter permanecido no banco. ` +
+            `Entre em contato com o suporte informando o ID do cartão: ${cardRow.id}.`);
+        } else {
+          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
+            `O cartão foi removido para evitar dados incompletos. Tente novamente.`);
+        }
+        setIsSaving(false);
+        return;
       }
 
       setPhase('saved');
@@ -398,13 +442,20 @@ export function CameraCorrectionPage() {
     setError(null);
 
     try {
-      const { data: existing } = await supabase
+      // Check for duplicate processing — handle null student_id correctly
+      let dupQuery = supabase
         .from('answer_cards')
         .select('id, scan_status')
         .eq('exam_id', selectedExamId)
-        .eq('student_id', selectedStudentId ?? '')
-        .neq('scan_status', 'descartado')
-        .maybeSingle();
+        .neq('scan_status', 'descartado');
+
+      if (selectedStudentId) {
+        dupQuery = dupQuery.eq('student_id', selectedStudentId);
+      } else {
+        dupQuery = dupQuery.is('student_id', null);
+      }
+
+      const { data: existing } = await dupQuery.maybeSingle();
 
       if (existing) {
         setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
@@ -418,6 +469,33 @@ export function CameraCorrectionPage() {
       }
 
       const hasReviewNeeded = data.answers.some((a) => a.status === 'doubtful' || a.status === 'double');
+
+      // Validate all question_ids before inserting anything
+      const responseRows: Array<{
+        exam_id: string;
+        student_id: string | null;
+        question_id: string;
+        selected_label: string | null;
+        score: number;
+        approved: boolean;
+      }> = [];
+
+      for (const ans of data.answers) {
+        const q = objectiveQuestions[ans.questionNumber - 1];
+        if (!q?.id) {
+          setError(`Questão ${ans.questionNumber} não possui um ID válido no banco de dados. Não é possível registrar as respostas.`);
+          setIsSaving(false);
+          return;
+        }
+        responseRows.push({
+          exam_id: selectedExamId,
+          student_id: selectedStudentId || null,
+          question_id: q.id,
+          selected_label: ans.selectedLabel,
+          score: data.correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
+          approved: true,
+        });
+      }
 
       const { data: cardData, error: cardError } = await supabase
         .from('answer_cards')
@@ -441,19 +519,31 @@ export function CameraCorrectionPage() {
       if (cardError) throw cardError;
 
       const cardRow = cardData as AnswerCard | null;
-      if (cardRow) {
-        const responseRows = data.answers.map((ans) => {
-          const q = objectiveQuestions[ans.questionNumber - 1];
-          return {
-            exam_id: selectedExamId,
-            student_id: selectedStudentId || null,
-            question_id: q?.id ?? '',
-            selected_label: ans.selectedLabel,
-            score: data.correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
-            approved: true,
-          };
-        });
-        await supabase.from('responses').insert(responseRows);
+      if (!cardRow) {
+        setError('Falha ao registrar cartão: nenhum registro foi retornado após a inserção.');
+        setIsSaving(false);
+        return;
+      }
+
+      const { error: responsesError } = await supabase.from('responses').insert(responseRows);
+
+      if (responsesError) {
+        const { error: rollbackError } = await supabase
+          .from('answer_cards')
+          .delete()
+          .eq('id', cardRow.id);
+
+        if (rollbackError) {
+          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
+            `Tentativa de remover o cartão criado também falhou (ID: ${cardRow.id}). ` +
+            `FALHA PARCIAL: um cartão sem respostas individuais pode ter permanecido no banco. ` +
+            `Entre em contato com o suporte informando o ID do cartão: ${cardRow.id}.`);
+        } else {
+          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
+            `O cartão foi removido para evitar dados incompletos. Tente novamente.`);
+        }
+        setIsSaving(false);
+        return;
       }
 
       setLiveReaderMode(false);

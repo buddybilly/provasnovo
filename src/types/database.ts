@@ -142,6 +142,14 @@ export type AnswerCard = {
   review_needed: boolean;
   user_id: string;
   created_at: string;
+  card_version: string | null;
+  detected_qr_payload: string | null;
+  processed_image_url: string | null;
+  processed_at: string | null;
+  omr_confidence: number | null;
+  final_score: number | null;
+  confirmed_at: string | null;
+  notes: string | null;
 };
 
 export type Document = {
