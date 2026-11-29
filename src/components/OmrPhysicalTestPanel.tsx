@@ -156,37 +156,80 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 100);
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
     }, 'image/png');
   }, [cardCanvas, cardMode, pdfData]);
 
   const handlePrint = useCallback(() => {
     if (!cardCanvas) return;
     const imgData = cardCanvas.toDataURL('image/png');
+
     const printContainer = document.createElement('div');
     printContainer.id = 'omr-print-container';
-    printContainer.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;z-index:9999;background:white;display:flex;justify-content:center;align-items:center;';
+    printContainer.style.cssText =
+      'position:fixed;left:0;top:0;width:100vw;height:100vh;z-index:9999;background:white;display:flex;justify-content:center;align-items:center;';
+
     const img = document.createElement('img');
-    img.src = imgData;
+    img.id = 'omr-print-img';
     img.style.cssText = 'width:210mm;height:297mm;object-fit:contain;';
     printContainer.appendChild(img);
 
     const style = document.createElement('style');
     style.id = 'omr-print-style';
-    style.textContent = '@media print { body * { visibility: hidden; } #omr-print-container, #omr-print-container * { visibility: visible; } #omr-print-container { position: absolute; left: 0; top: 0; } @page { size: A4; margin: 0; } }';
+    style.textContent = [
+      '@media print {',
+      '  html, body { margin: 0 !important; padding: 0 !important; background: white !important; }',
+      '  body * { visibility: hidden !important; }',
+      '  #omr-print-container, #omr-print-container * { visibility: visible !important; }',
+      '  #omr-print-container {',
+      '    position: absolute !important;',
+      '    left: 0 !important;',
+      '    top: 0 !important;',
+      '    width: 100% !important;',
+      '    height: auto !important;',
+      '    display: block !important;',
+      '    overflow: visible !important;',
+      '  }',
+      '  #omr-print-img {',
+      '    width: 210mm !important;',
+      '    height: 297mm !important;',
+      '    object-fit: contain !important;',
+      '    page-break-after: avoid !important;',
+      '    page-break-inside: avoid !important;',
+      '  }',
+      '  @page { size: A4; margin: 0; }',
+      '}',
+    ].join('\n');
     document.head.appendChild(style);
     document.body.appendChild(printContainer);
 
+    let printed = false;
     const cleanup = () => {
-      document.body.removeChild(printContainer);
-      document.head.removeChild(style);
+      printContainer.remove();
+      style.remove();
       window.removeEventListener('afterprint', cleanup);
     };
-    window.addEventListener('afterprint', cleanup);
-    setTimeout(() => {
+
+    const doPrint = () => {
+      if (printed) return;
+      printed = true;
+      window.addEventListener('afterprint', cleanup);
       window.print();
-      setTimeout(cleanup, 500);
-    }, 200);
+      setTimeout(cleanup, 1500);
+    };
+
+    img.onload = doPrint;
+    img.onerror = () => {
+      cleanup();
+    };
+
+    img.src = imgData;
+
+    setTimeout(() => {
+      if (!printed && document.getElementById('omr-print-container')) {
+        doPrint();
+      }
+    }, 4000);
   }, [cardCanvas]);
 
   const handleReset = useCallback(() => {
