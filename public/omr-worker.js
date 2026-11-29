@@ -5,6 +5,10 @@
  * FIX 1: QR Code detected on ORIGINAL image before perspective correction,
  *        then retried on corrected image as fallback.
  * FIX 2: gridTopOffset = mmToPx(88) to match omr-test-generator.ts layout.
+ * FIX 3: Adaptive brightness threshold — analyzes local contrast instead of
+ *        fixed brightness < 100. Recognizes pencil 2B and pen marks.
+ * FIX 4: QR preprocessing — grayscale, contrast enhancement, binarization
+ *        attempts before and after perspective correction.
  *
  * Messages in:  { type: 'process', imageData, width, height, objectiveCount }
  *               { type: 'cancel' }
@@ -74,11 +78,93 @@ function processWithOpenCV(imageData) {
   });
 }
 
-// ─── QR detection ─────────────────────────────────────────────────────────────
+// ─── QR detection with preprocessing ──────────────────────────────────────────
+
 function detectQRInWorker(imageData, jsqrFn) {
-  const code = jsqrFn(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
-  if (!code || !code.data) return { payload: null, examId: null, version: null };
-  const payload = code.data;
+  const w = imageData.width, h = imageData.height;
+  const mmToPx = (mm) => (mm / 210) * w;
+
+  // QR is in the top-right corner: 28mm square, 14mm from right edge, 16mm from top
+  // Add margin to catch it even with slight perspective/rotation
+  const qrSize = mmToPx(28);
+  const margin = Math.round(mmToPx(10));
+  const qrX = Math.max(0, Math.round(w - mmToPx(14) - qrSize - margin));
+  const qrY = 0;
+  const qrW = Math.min(w - qrX, Math.round(qrSize + margin * 2));
+  const qrH = Math.min(h, Math.round(qrSize + margin * 2));
+
+  // Crop QR region for faster scanning
+  const qrRegion = cropImageRegion(imageData, qrX, qrY, qrW, qrH);
+  if (!qrRegion) return scanFullImageForQR(imageData, jsqrFn);
+
+  // Attempt 1: QR region original
+  let code = jsqrFn(qrRegion.data, qrRegion.width, qrRegion.height, { inversionAttempts: 'attemptBoth' });
+  if (code && code.data) return parseQRPayload(code.data);
+
+  // Attempt 2: contrast-enhanced QR region
+  const enhanced = enhanceImageForQR(qrRegion);
+  if (enhanced) {
+    code = jsqrFn(enhanced.data, enhanced.width, enhanced.height, { inversionAttempts: 'attemptBoth' });
+    if (code && code.data) return parseQRPayload(code.data);
+  }
+
+  // Attempt 3: binarized QR region at multiple thresholds
+  for (const thresh of [100, 128, 150]) {
+    const binarized = binarizeForQR(qrRegion, thresh);
+    if (binarized) {
+      code = jsqrFn(binarized.data, binarized.width, binarized.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+  }
+
+  // Attempt 4: upscale small QR regions
+  if (qrRegion.width < 300) {
+    const upscaled = upscaleImage(qrRegion, 2);
+    if (upscaled) {
+      code = jsqrFn(upscaled.data, upscaled.width, upscaled.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+  }
+
+  // Fallback: scan full image (slower but catches QR if not in expected position)
+  return scanFullImageForQR(imageData, jsqrFn);
+}
+
+function scanFullImageForQR(imageData, jsqrFn) {
+  let code = jsqrFn(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+  if (code && code.data) return parseQRPayload(code.data);
+
+  const enhanced = enhanceImageForQR(imageData);
+  if (enhanced) {
+    code = jsqrFn(enhanced.data, enhanced.width, enhanced.height, { inversionAttempts: 'attemptBoth' });
+    if (code && code.data) return parseQRPayload(code.data);
+  }
+  return { payload: null, examId: null, version: null };
+}
+
+function cropImageRegion(imageData, x, y, w, h) {
+  try {
+    const srcW = imageData.width, srcH = imageData.height;
+    w = Math.min(w, srcW - x);
+    h = Math.min(h, srcH - y);
+    if (w <= 0 || h <= 0) return null;
+    const cropped = new ImageData(w, h);
+    const data = imageData.data, out = cropped.data;
+    for (let py = 0; py < h; py++) {
+      for (let px = 0; px < w; px++) {
+        const srcIdx = ((y + py) * srcW + (x + px)) * 4;
+        const dstIdx = (py * w + px) * 4;
+        out[dstIdx] = data[srcIdx];
+        out[dstIdx + 1] = data[srcIdx + 1];
+        out[dstIdx + 2] = data[srcIdx + 2];
+        out[dstIdx + 3] = 255;
+      }
+    }
+    return cropped;
+  } catch { return null; }
+}
+
+function parseQRPayload(payload) {
   const parts = payload.split('|');
   let examId = null, version = null;
   for (const part of parts) {
@@ -92,9 +178,77 @@ function detectQRInWorker(imageData, jsqrFn) {
   return { payload, examId, version };
 }
 
-// ─── Bubble detection ─────────────────────────────────────────────────────────
-// gridTopOffset = 88mm matches omr-test-generator.ts layout for the original image.
-// For perspective-corrected images, the offset may differ slightly.
+function enhanceImageForQR(imageData) {
+  try {
+    const w = imageData.width, h = imageData.height;
+    const enhanced = new ImageData(w, h);
+    const data = imageData.data;
+    const out = enhanced.data;
+
+    // Compute min/max brightness for contrast stretching
+    let min = 255, max = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = (data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114);
+      if (gray < min) min = gray;
+      if (gray > max) max = gray;
+    }
+    if (max <= min) return null;
+
+    const range = max - min;
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      const stretched = Math.round(((gray - min) / range) * 255);
+      out[i] = stretched;
+      out[i + 1] = stretched;
+      out[i + 2] = stretched;
+      out[i + 3] = 255;
+    }
+    return enhanced;
+  } catch { return null; }
+}
+
+function binarizeForQR(imageData, threshold) {
+  try {
+    const w = imageData.width, h = imageData.height;
+    const binarized = new ImageData(w, h);
+    const data = imageData.data;
+    const out = binarized.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      const val = gray < threshold ? 0 : 255;
+      out[i] = val; out[i + 1] = val; out[i + 2] = val; out[i + 3] = 255;
+    }
+    return binarized;
+  } catch { return null; }
+}
+
+function upscaleImage(imageData, factor) {
+  try {
+    const w = imageData.width, h = imageData.height;
+    const newW = Math.round(w * factor), newH = Math.round(h * factor);
+    const upscaled = new ImageData(newW, newH);
+    const data = imageData.data, out = upscaled.data;
+    for (let y = 0; y < newH; y++) {
+      const sy = Math.min(h - 1, Math.floor(y / factor));
+      for (let x = 0; x < newW; x++) {
+        const sx = Math.min(w - 1, Math.floor(x / factor));
+        const srcIdx = (sy * w + sx) * 4;
+        const dstIdx = (y * newW + x) * 4;
+        out[dstIdx] = data[srcIdx];
+        out[dstIdx + 1] = data[srcIdx + 1];
+        out[dstIdx + 2] = data[srcIdx + 2];
+        out[dstIdx + 3] = 255;
+      }
+    }
+    return upscaled;
+  } catch { return null; }
+}
+
+// ─── Adaptive bubble detection ────────────────────────────────────────────────
+// Uses local contrast analysis instead of fixed brightness < 100.
+// Measures darkness relative to the local background, recognizing pencil 2B
+// and pen marks that may have brightness 100-160.
+
 function detectBubblesInWorker(imageData, objectiveCount, gridTopMm) {
   const gridTop = gridTopMm || 88;
   const A4_W = imageData.width;
@@ -111,6 +265,7 @@ function detectBubblesInWorker(imageData, objectiveCount, gridTopMm) {
   const colWidth = (contentWidth - colGap) / 2;
   const perCol = Math.ceil(objectiveCount / COLS);
   const answers = [];
+
   for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
     const col = Math.floor(qIdx / perCol);
     const rowInCol = qIdx % perCol;
@@ -122,7 +277,7 @@ function detectBubblesInWorker(imageData, objectiveCount, gridTopMm) {
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
       const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleDiameter / 2;
       const by = rowY + bubbleDiameter / 2;
-      fillRatios[BUBBLE_LABELS[bIdx]] = measureFillRatioInWorker(imageData, bx, by, bubbleDiameter / 2, A4_W, A4_H);
+      fillRatios[BUBBLE_LABELS[bIdx]] = measureFillRatioAdaptive(imageData, bx, by, bubbleDiameter / 2, A4_W, A4_H);
     }
     const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
     const top1 = sorted[0], top2 = sorted[1];
@@ -139,7 +294,7 @@ function detectBubblesInWorker(imageData, objectiveCount, gridTopMm) {
   return answers;
 }
 
-function measureFillRatioInWorker(imageData, cx, cy, radius, canvasW, canvasH) {
+function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
   const r = Math.max(3, radius * 0.7);
   const x0 = Math.max(0, Math.floor(cx - r));
   const y0 = Math.max(0, Math.floor(cy - r));
@@ -148,18 +303,54 @@ function measureFillRatioInWorker(imageData, cx, cy, radius, canvasW, canvasH) {
   const w = x1 - x0, h = y1 - y0;
   if (w <= 0 || h <= 0) return 0;
   const data = imageData.data;
-  let darkPixels = 0, totalPixels = 0;
+
+  // Pass 1: collect brightness values inside the bubble circle
+  const brightnessValues = [];
   for (let py = 0; py < h; py++) {
     for (let px = 0; px < w; px++) {
       const dx = px - (cx - x0), dy = py - (cy - y0);
       if (dx * dx + dy * dy > r * r) continue;
-      totalPixels++;
       const idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
       const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
-      if (brightness < 100) darkPixels++;
+      brightnessValues.push(brightness);
     }
   }
-  return totalPixels > 0 ? darkPixels / totalPixels : 0;
+  if (brightnessValues.length === 0) return 0;
+
+  // Pass 2: sample the local background (ring around the bubble)
+  const bgR = r * 1.8;
+  const bgX0 = Math.max(0, Math.floor(cx - bgR));
+  const bgY0 = Math.max(0, Math.floor(cy - bgR));
+  const bgX1 = Math.min(canvasW, Math.ceil(cx + bgR));
+  const bgY1 = Math.min(canvasH, Math.ceil(cy + bgR));
+  const bgBrightness = [];
+  for (let py = bgY0; py < bgY1; py++) {
+    for (let px = bgX0; px < bgX1; px++) {
+      const dx = px - cx, dy = py - cy;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < r * r || distSq > bgR * bgR) continue;
+      const idx = (py * canvasW + px) * 4;
+      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      bgBrightness.push(brightness);
+    }
+  }
+
+  // Compute adaptive threshold from local background
+  let bgAvg = 240; // default white background
+  if (bgBrightness.length > 0) {
+    bgAvg = bgBrightness.reduce((a, b) => a + b, 0) / bgBrightness.length;
+  }
+
+  // Adaptive threshold: a pixel is "dark" if it's significantly darker than the local background
+  // This handles pencil marks (gray ~140) on white paper (bg ~240) — contrast of ~100
+  // And also handles poor lighting where everything is darker
+  const adaptiveThreshold = Math.max(80, bgAvg - 80);
+
+  let darkPixels = 0;
+  for (const b of brightnessValues) {
+    if (b < adaptiveThreshold) darkPixels++;
+  }
+  return darkPixels / brightnessValues.length;
 }
 
 // ─── Annotation drawing ────────────────────────────────────────────────────────
@@ -267,7 +458,6 @@ self.onmessage = function (e) {
           sendProgress('perspective', 'Corrigindo perspectiva');
           if (openCVResult.correctedImageData) {
             workingImageData = openCVResult.correctedImageData;
-            // FIX 1: Retry QR on corrected image if not found on original
             if (!qrResult.payload) {
               sendProgress('qr_retry', 'Tentando QR na imagem corrigida');
               try {
@@ -294,11 +484,6 @@ self.onmessage = function (e) {
 
       if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
 
-      if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
-
-      // When perspective correction is applied, always use the corrected image
-      // for bubble detection — it has bubbles at the canonical 1240x1754 positions.
-      // Only use the original when no correction was applied (flat card, corners not found).
       sendProgress('bubbles', 'Lendo bolhas');
       let answers, usedImage;
       if (workingImageData !== imageData) {

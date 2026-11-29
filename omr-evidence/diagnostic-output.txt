@@ -58,16 +58,16 @@ Q | A% | B% | C% | D% | E% | Expected | Detected | Status
 
 ## 7. Respostas finais do Worker
 Q | Expected | Detected | Status | Conf | A% | B% | C% | D% | E%
-1 | A | A | filled | 81% | 81 | 5 | 5 | 4 | 1
-2 | B | B | filled | 89% | 6 | 89 | 4 | 3 | 0
-3 | C | C | filled | 96% | 5 | 6 | 96 | 2 | 0
-4 | D | D | filled | 99% | 5 | 5 | 4 | 100 | 0
-5 | E | E | filled | 99% | 6 | 5 | 5 | 2 | 100
-6 | A | A | filled | 99% | 100 | 4 | 5 | 5 | 5
-7 | B | B | filled | 99% | 0 | 99 | 5 | 4 | 5
-8 | C | C | filled | 96% | 0 | 3 | 96 | 5 | 5
-9 | D | D | filled | 91% | 0 | 3 | 5 | 91 | 6
-10 | E | E | filled | 84% | 0 | 3 | 5 | 5 | 84
+1 | A | A | filled | 80% | 80 | 8 | 7 | 5 | 2
+2 | B | B | filled | 87% | 9 | 87 | 6 | 5 | 0
+3 | C | C | filled | 95% | 9 | 8 | 95 | 3 | 0
+4 | D | D | filled | 99% | 9 | 8 | 6 | 100 | 0
+5 | E | E | filled | 99% | 9 | 8 | 6 | 3 | 100
+6 | A | A | filled | 99% | 99 | 6 | 8 | 8 | 8
+7 | B | B | filled | 98% | 0 | 98 | 7 | 8 | 8
+8 | C | C | filled | 95% | 0 | 4 | 95 | 9 | 8
+9 | D | D | filled | 90% | 0 | 3 | 7 | 90 | 8
+10 | E | E | filled | 83% | 0 | 4 | 7 | 9 | 83
 ── Coordinate System Summary ──
 Generator mm→px: Math.round((mm/25.4) * 150) = DPI-based
 Reader   mm→px: (mm/210) * imageWidth = proportion-based
@@ -88,23 +88,23 @@ At 1240px width:
   Image size: 800x1132
   QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
   Corner markers: FOUND
-    TL: (110, 409)
+    TL: (42, 42)
     TR: (759, 44)
-    BL: (293, 592)
-    BR: (677, 592)
+    BL: (40, 1088)
+    BR: (761, 1086)
   QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
   Warnings: Bubble detection used: corrected image
-  Q1: expected=A got=— status=blank WRONG — A:0% B:0% C:9% D:0% E:8%
-  Q2: expected=B got=— status=blank WRONG — A:0% B:6% C:2% D:0% E:0%
-  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:0% D:2% E:0%
-  Q4: expected=D got=— status=blank WRONG — A:1% B:7% C:0% D:0% E:0%
-  Q5: expected=E got=A status=doubtful WRONG — A:27% B:0% C:0% D:6% E:0%
-  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:93% D:1% E:0%
-  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:2%
-  Q8: expected=C got=— status=blank WRONG — A:0% B:0% C:3% D:13% E:0%
-  Q9: expected=D got=D status=doubtful OK — A:0% B:0% C:0% D:31% E:1%
-  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
-  SCORE: 1/10 correct
+  Q1: expected=A got=A status=filled OK — A:78% B:9% C:8% D:8% E:7%
+  Q2: expected=B got=B status=filled OK — A:9% B:87% C:8% D:7% E:5%
+  Q3: expected=C got=C status=filled OK — A:9% B:9% C:95% D:4% E:1%
+  Q4: expected=D got=D status=filled OK — A:10% B:8% C:5% D:100% E:0%
+  Q5: expected=E got=E status=filled OK — A:9% B:7% C:4% D:0% E:100%
+  Q6: expected=A got=A status=filled OK — A:87% B:9% C:8% D:10% E:10%
+  Q7: expected=B got=B status=filled OK — A:9% B:85% C:8% D:10% E:10%
+  Q8: expected=C got=C status=filled OK — A:8% B:9% C:81% D:9% E:10%
+  Q9: expected=D got=D status=filled OK — A:7% B:9% C:9% D:77% E:10%
+  Q10: expected=E got=E status=filled OK — A:7% B:7% C:9% D:10% E:73%
+  SCORE: 10/10 correct
 
 ## Annotated: A) Scaled to 800px (low-res phone photo)
 [CANVAS: 1240x1754]
@@ -119,16 +119,16 @@ At 1240px width:
     BR: (1424, 2040)
   QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
   Warnings: Bubble detection used: corrected image
-  Q1: expected=A got=A status=filled OK — A:75% B:5% C:5% D:4% E:5%
-  Q2: expected=B got=B status=filled OK — A:6% B:82% C:5% D:4% E:4%
-  Q3: expected=C got=C status=filled OK — A:5% B:5% C:89% D:4% E:4%
-  Q4: expected=D got=D status=filled OK — A:5% B:5% C:4% D:95% E:3%
-  Q5: expected=E got=E status=filled OK — A:5% B:5% C:5% D:3% E:100%
-  Q6: expected=A got=A status=filled OK — A:99% B:4% C:5% D:5% E:4%
-  Q7: expected=B got=B status=filled OK — A:1% B:99% C:4% D:5% E:4%
-  Q8: expected=C got=C status=filled OK — A:0% B:2% C:98% D:4% E:4%
-  Q9: expected=D got=D status=filled OK — A:0% B:0% C:3% D:94% E:5%
-  Q10: expected=E got=E status=filled OK — A:0% B:0% C:3% D:4% E:88%
+  Q1: expected=A got=A status=filled OK — A:74% B:9% C:9% D:8% E:7%
+  Q2: expected=B got=B status=filled OK — A:10% B:81% C:9% D:7% E:6%
+  Q3: expected=C got=C status=filled OK — A:9% B:8% C:89% D:7% E:5%
+  Q4: expected=D got=D status=filled OK — A:10% B:8% C:9% D:95% E:4%
+  Q5: expected=E got=E status=filled OK — A:10% B:9% C:8% D:7% E:100%
+  Q6: expected=A got=A status=filled OK — A:99% B:6% C:7% D:8% E:9%
+  Q7: expected=B got=B status=filled OK — A:2% B:99% C:7% D:8% E:9%
+  Q8: expected=C got=C status=filled OK — A:0% B:3% C:97% D:8% E:8%
+  Q9: expected=D got=D status=filled OK — A:0% B:1% C:5% D:93% E:9%
+  Q10: expected=E got=E status=filled OK — A:0% B:0% C:4% D:7% E:87%
   SCORE: 10/10 correct
 
 ## Annotated: B) Scaled to 1500px (good phone photo)
@@ -138,23 +138,23 @@ At 1240px width:
   Image size: 859x1173
   QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
   Corner markers: FOUND
-    TL: (148, 415)
-    TR: (757, 121)
-    BL: (321, 607)
-    BR: (705, 627)
+    TL: (98, 45)
+    TR: (816, 84)
+    BL: (44, 1090)
+    BR: (761, 1126)
   QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
   Warnings: Bubble detection used: corrected image
-  Q1: expected=A got=— status=blank WRONG — A:0% B:0% C:11% D:0% E:2%
-  Q2: expected=B got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
-  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
-  Q4: expected=D got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
-  Q5: expected=E got=A status=doubtful WRONG — A:31% B:0% C:0% D:1% E:0%
-  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:74% D:0% E:0%
-  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:1% D:5% E:1%
-  Q8: expected=C got=D status=filled WRONG — A:0% B:0% C:0% D:46% E:1%
-  Q9: expected=D got=D status=filled OK — A:0% B:0% C:1% D:91% E:0%
-  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
-  SCORE: 1/10 correct
+  Q1: expected=A got=A status=filled OK — A:83% B:7% C:6% D:2% E:0%
+  Q2: expected=B got=B status=filled OK — A:7% B:91% C:4% D:1% E:0%
+  Q3: expected=C got=C status=filled OK — A:7% B:6% C:98% D:0% E:0%
+  Q4: expected=D got=D status=filled OK — A:8% B:6% C:4% D:100% E:0%
+  Q5: expected=E got=E status=filled OK — A:8% B:6% C:3% D:0% E:100%
+  Q6: expected=A got=A status=filled OK — A:96% B:7% C:7% D:8% E:11%
+  Q7: expected=B got=B status=filled OK — A:4% B:94% C:8% D:9% E:10%
+  Q8: expected=C got=C status=filled OK — A:3% B:7% C:89% D:8% E:10%
+  Q9: expected=D got=D status=filled OK — A:3% B:5% C:9% D:84% E:10%
+  Q10: expected=E got=E status=filled OK — A:3% B:6% C:8% D:8% E:78%
+  SCORE: 10/10 correct
 
 ## Annotated: C) Scaled to 800px + 3° rotation
 [CANVAS: 1240x1754]
@@ -163,23 +163,23 @@ At 1240px width:
   Image size: 950x1233
   QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
   Corner markers: FOUND
-    TL: (209, 421)
-    TR: (826, 200)
-    BL: (365, 628)
-    BR: (746, 681)
+    TL: (195, 44)
+    TR: (904, 150)
+    BL: (48, 1087)
+    BR: (759, 1183)
   QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
   Warnings: Bubble detection used: corrected image
-  Q1: expected=A got=— status=blank WRONG — A:0% B:0% C:13% D:0% E:2%
-  Q2: expected=B got=— status=blank WRONG — A:0% B:1% C:0% D:0% E:0%
-  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:0% D:1% E:0%
-  Q4: expected=D got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
-  Q5: expected=E got=— status=blank WRONG — A:23% B:0% C:0% D:2% E:0%
-  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:58% D:1% E:1%
-  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:0% D:6% E:0%
-  Q8: expected=C got=D status=filled WRONG — A:0% B:0% C:0% D:70% E:0%
-  Q9: expected=D got=D status=filled OK — A:0% B:0% C:0% D:93% E:0%
-  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:1%
-  SCORE: 1/10 correct
+  Q1: expected=A got=A status=filled OK — A:83% B:8% C:7% D:6% E:6%
+  Q2: expected=B got=B status=filled OK — A:8% B:94% C:4% D:2% E:2%
+  Q3: expected=C got=C status=filled OK — A:5% B:4% C:100% D:0% E:0%
+  Q4: expected=D got=D status=filled OK — A:5% B:1% C:0% D:100% E:0%
+  Q5: expected=E got=E status=filled OK — A:4% B:0% C:0% D:0% E:100%
+  Q6: expected=A got=A status=filled OK — A:83% B:9% C:9% D:10% E:10%
+  Q7: expected=B got=B status=filled OK — A:9% B:82% C:9% D:9% E:10%
+  Q8: expected=C got=C status=filled OK — A:8% B:9% C:79% D:9% E:10%
+  Q9: expected=D got=D status=filled OK — A:8% B:9% C:9% D:76% E:10%
+  Q10: expected=E got=E status=filled OK — A:9% B:8% C:9% D:9% E:72%
+  SCORE: 10/10 correct
 
 ## Annotated: D) Scaled to 800px + 8° rotation
 [CANVAS: 1240x1754]
@@ -187,27 +187,23 @@ At 1240px width:
 ── E) Scaled to 800px + shift 50px right, 30px down ──
   Image size: 800x1132
   QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
-  Corner markers: FOUND
-    TL: (160, 439)
-    TR: (748, 114)
-    BL: (343, 622)
-    BR: (727, 622)
+  Corner markers: NOT FOUND
   QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
-  Warnings: Bubble detection used: corrected image
-  Q1: expected=A got=C status=doubtful WRONG — A:0% B:0% C:25% D:0% E:6%
-  Q2: expected=B got=— status=blank WRONG — A:0% B:5% C:0% D:0% E:1%
-  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:2% D:6% E:1%
-  Q4: expected=D got=— status=blank WRONG — A:3% B:3% C:0% D:0% E:0%
-  Q5: expected=E got=A status=doubtful WRONG — A:33% B:0% C:0% D:8% E:0%
-  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:69% D:2% E:3%
-  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:5% D:7% E:0%
-  Q8: expected=C got=D status=doubtful WRONG — A:0% B:6% C:0% D:41% E:3%
-  Q9: expected=D got=D status=filled OK — A:0% B:0% C:4% D:96% E:2%
-  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:4%
-  SCORE: 1/10 correct
+  Warnings: Marcadores de canto não encontrados. Processando sem correção de perspectiva.; Bubble detection used: original image
+  Q1: expected=A got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  Q2: expected=B got=B status=doubtful OK — A:2% B:29% C:16% D:13% E:15%
+  Q3: expected=C got=C status=doubtful OK — A:1% B:15% C:30% D:13% E:16%
+  Q4: expected=D got=D status=doubtful OK — A:1% B:15% C:16% D:29% E:16%
+  Q5: expected=E got=E status=doubtful OK — A:1% B:16% C:18% D:14% E:32%
+  Q6: expected=A got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  Q7: expected=B got=B status=doubtful OK — A:1% B:31% C:17% D:13% E:14%
+  Q8: expected=C got=C status=doubtful OK — A:1% B:14% C:33% D:14% E:14%
+  Q9: expected=D got=D status=doubtful OK — A:1% B:14% C:17% D:29% E:14%
+  Q10: expected=E got=E status=doubtful OK — A:1% B:14% C:17% D:14% E:32%
+  SCORE: 8/10 correct
 
 ## Annotated: E) Scaled to 800px + shift 50px right, 30px down
-[CANVAS: 1240x1754]
+[CANVAS: 800x1132]
 
 ── F) Scaled to 2000px (high-res photo) ──
   Image size: 2000x2829
@@ -219,16 +215,16 @@ At 1240px width:
     BR: (1899, 2720)
   QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
   Warnings: Bubble detection used: corrected image
-  Q1: expected=A got=A status=filled OK — A:75% B:6% C:5% D:4% E:5%
-  Q2: expected=B got=B status=filled OK — A:5% B:83% C:5% D:4% E:4%
-  Q3: expected=C got=C status=filled OK — A:5% B:5% C:91% D:4% E:3%
-  Q4: expected=D got=D status=filled OK — A:5% B:5% C:4% D:97% E:2%
-  Q5: expected=E got=E status=filled OK — A:6% B:5% C:5% D:4% E:100%
-  Q6: expected=A got=A status=filled OK — A:100% B:5% C:5% D:5% E:5%
-  Q7: expected=B got=B status=filled OK — A:1% B:99% C:3% D:5% E:5%
-  Q8: expected=C got=C status=filled OK — A:0% B:2% C:98% D:5% E:5%
-  Q9: expected=D got=D status=filled OK — A:0% B:0% C:4% D:94% E:5%
-  Q10: expected=E got=E status=filled OK — A:0% B:0% C:3% D:4% E:88%
+  Q1: expected=A got=A status=filled OK — A:75% B:9% C:9% D:8% E:7%
+  Q2: expected=B got=B status=filled OK — A:10% B:82% C:7% D:8% E:5%
+  Q3: expected=C got=C status=filled OK — A:9% B:9% C:90% D:7% E:4%
+  Q4: expected=D got=D status=filled OK — A:9% B:9% C:8% D:96% E:3%
+  Q5: expected=E got=E status=filled OK — A:9% B:8% C:8% D:6% E:99%
+  Q6: expected=A got=A status=filled OK — A:99% B:6% C:8% D:8% E:9%
+  Q7: expected=B got=B status=filled OK — A:1% B:99% C:7% D:8% E:8%
+  Q8: expected=C got=C status=filled OK — A:0% B:3% C:97% D:7% E:8%
+  Q9: expected=D got=D status=filled OK — A:0% B:1% C:6% D:93% E:9%
+  Q10: expected=E got=E status=filled OK — A:0% B:1% C:6% D:8% E:87%
   SCORE: 10/10 correct
 
 ## Annotated: F) Scaled to 2000px (high-res photo)

@@ -4,7 +4,7 @@ import { join } from 'path';
 
 const URL = process.env.OMR_TEST_URL || 'http://localhost:4173/omr-test.html';
 const EVIDENCE_DIR = join(process.cwd(), 'omr-evidence');
-const TIMEOUT_MS = 300000;
+const TIMEOUT_MS = 600000;
 
 mkdirSync(EVIDENCE_DIR, { recursive: true });
 
@@ -49,11 +49,18 @@ function formatTable(results) {
 
   console.log(`Navigating to ${URL} ...`);
   await page.goto(URL, { waitUntil: 'load', timeout: 30000 });
-  console.log('Waiting for tests (timeout: 300s)...');
-  try {
-    await page.waitForFunction(() => window.__testComplete === true, { timeout: TIMEOUT_MS });
-    console.log('Tests completed!\n');
-  } catch (err) {
+  console.log(`Waiting for tests (timeout: ${TIMEOUT_MS / 1000}s)...`);
+
+  let testsDone = false;
+  const pollInterval = 5000;
+  const pollCount = Math.ceil(TIMEOUT_MS / pollInterval);
+  for (let i = 0; i < pollCount; i++) {
+    await page.waitForTimeout(pollInterval);
+    testsDone = await page.evaluate(() => window.__testComplete === true);
+    if (testsDone) break;
+  }
+
+  if (!testsDone) {
     console.error('Tests did not complete within timeout!');
     for (const l of consoleLogs) console.error('  ' + l);
     writeFileSync(join(EVIDENCE_DIR, 'browser-console-logs.txt'), consoleLogs.join('\n'));
@@ -61,6 +68,7 @@ function formatTable(results) {
     process.exit(2);
   }
 
+  console.log('Tests completed!\n');
   const tr = await page.evaluate(() => window.__testResults);
   console.log(formatTable(tr.results));
   console.log(`\nPassed: ${tr.passed}  Failed: ${tr.failed}  Skipped: ${tr.skipped}  Total: ${tr.total}  Duration: ${tr.totalDuration}ms\n`);

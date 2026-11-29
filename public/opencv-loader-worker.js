@@ -1,9 +1,8 @@
 /**
  * OpenCV Loader Worker — loads OpenCV.js, runs corner detection + perspective correction.
  *
- * cv.then() fires but Promise resolution inside the WASM callback context
- * doesn't propagate microtasks in Chromium headless. So we post 'ready'
- * directly from the callback, not through a .then() chain.
+ * FIX: Proportional area threshold, region-based corner search, geometric validation.
+ * Previously used a fixed 200px² area threshold that failed below ~1200px image width.
  *
  * Messages in:  { type: 'init' } | { type: 'process', imageData }
  * Messages out: { type: 'ready' } | { type: 'result', cornerMarkers, correctedImageData } | { type: 'error', message }
@@ -25,57 +24,107 @@ function findCornerMarkers(cv, srcMat) {
   cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY);
   cv.threshold(gray, binary, 128, 255, cv.THRESH_BINARY);
   cv.findContours(binary, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
+
+  const imgW = srcMat.cols, imgH = srcMat.rows;
+  const scale = imgW / 1240;
+
+  // Proportional thresholds based on image resolution
+  // At 1240px: marker L-shape is ~59px wide, ~236px² area
+  // Scale thresholds down for smaller images, up for larger
+  const minArea = Math.max(30, Math.round(200 * scale * scale * 0.3));
+  const maxArea = Math.round(5000 * scale * scale);
+  const minWidth = Math.max(8, Math.round(20 * scale * 0.5));
+  const maxWidth = Math.round(200 * scale * 1.5);
+
   const contourCount = contours.size();
   const candidates = [];
   for (let i = 0; i < contourCount; i++) {
     const contour = contours.get(i);
     const area = cv.contourArea(contour);
-    if (area < 200) continue;
+    if (area < minArea || area > maxArea) { contour.delete(); continue; }
     const rect = cv.boundingRect(contour);
     const aspectRatio = rect.width / rect.height;
-    if (aspectRatio < 0.5 || aspectRatio > 2.0) continue;
-    if (rect.width < 20 || rect.width > 200) continue;
+    if (aspectRatio < 0.3 || aspectRatio > 3.0) { contour.delete(); continue; }
+    if (rect.width < minWidth || rect.width > maxWidth) { contour.delete(); continue; }
+    if (rect.height < minWidth || rect.height > maxWidth) { contour.delete(); continue; }
     const moments = cv.moments(contour);
     const cx = moments.m10 / moments.m00;
     const cy = moments.m01 / moments.m00;
     candidates.push({ cx, cy, area, w: rect.width, h: rect.height });
+    contour.delete();
   }
   gray.delete(); binary.delete(); contours.delete(); hierarchy.delete();
+
   if (candidates.length < 4) return null;
-  // Divide candidates into 4 quadrants and pick the one closest to each corner.
-  // This prevents QR code modules/frames from being selected as corner markers.
-  const imgW = srcMat.cols, imgH = srcMat.rows;
-  const midX = imgW / 2, midY = imgH / 2;
+
+  // Region-based corner search: only look in the outer 25% of the image for each corner.
+  // This prevents QR code modules, text, and bubbles from being selected as markers.
+  const marginX = imgW * 0.25;
+  const marginY = imgH * 0.20;
+  const cornerRegions = {
+    tl: { x0: 0, y0: 0, x1: marginX, y1: marginY },
+    tr: { x0: imgW - marginX, y0: 0, x1: imgW, y1: marginY },
+    bl: { x0: 0, y0: imgH - marginY, x1: marginX, y1: imgH },
+    br: { x0: imgW - marginX, y0: imgH - marginY, x1: imgW, y1: imgH },
+  };
   const cornerTargets = {
     tl: { x: 0, y: 0 },
     tr: { x: imgW, y: 0 },
     bl: { x: 0, y: imgH },
     br: { x: imgW, y: imgH },
   };
-  const quadrants = { tl: [], tr: [], bl: [], br: [] };
-  for (const c of candidates) {
-    if (c.cx < midX && c.cy < midY) quadrants.tl.push(c);
-    else if (c.cx >= midX && c.cy < midY) quadrants.tr.push(c);
-    else if (c.cx < midX && c.cy >= midY) quadrants.bl.push(c);
-    else quadrants.br.push(c);
-  }
+
   const corners = {};
   for (const pos of ['tl', 'tr', 'bl', 'br']) {
-    const qs = quadrants[pos];
-    if (qs.length === 0) continue;
+    const region = cornerRegions[pos];
     const target = cornerTargets[pos];
-    qs.sort((a, b) => Math.hypot(a.cx - target.x, a.cy - target.y) - Math.hypot(b.cx - target.x, b.cy - target.y));
-    corners[pos] = { x: qs[0].cx, y: qs[0].cy };
+    // Filter candidates within this corner region
+    const inRegion = candidates.filter(c =>
+      c.cx >= region.x0 && c.cx <= region.x1 &&
+      c.cy >= region.y0 && c.cy <= region.y1
+    );
+    if (inRegion.length === 0) continue;
+    // Sort by distance to the actual corner
+    inRegion.sort((a, b) =>
+      Math.hypot(a.cx - target.x, a.cy - target.y) -
+      Math.hypot(b.cx - target.x, b.cy - target.y)
+    );
+    corners[pos] = { x: inRegion[0].cx, y: inRegion[0].cy };
   }
+
   if (!corners.tl || !corners.tr || !corners.bl || !corners.br) return null;
+
+  // Geometric validation: check that the 4 corners form a reasonable quadrilateral
+  // 1. TL should be above TR, BL should be below BR
+  // 2. TL should be left of BL, TR should be left of BR
+  // 3. The width/height ratio should be roughly A4 (210/297 ≈ 0.707)
+  const wTop = Math.hypot(corners.tr.x - corners.tl.x, corners.tr.y - corners.tl.y);
+  const wBot = Math.hypot(corners.br.x - corners.bl.x, corners.br.y - corners.bl.y);
+  const hLeft = Math.hypot(corners.bl.x - corners.tl.x, corners.bl.y - corners.tl.y);
+  const hRight = Math.hypot(corners.br.x - corners.tr.x, corners.br.y - corners.tr.y);
+
+  // Top and bottom widths should be similar (within 40%)
+  const widthRatio = Math.min(wTop, wBot) / Math.max(wTop, wBot);
+  if (widthRatio < 0.6) return null;
+
+  // Left and right heights should be similar (within 40%)
+  const heightRatio = Math.min(hLeft, hRight) / Math.max(hLeft, hRight);
+  if (heightRatio < 0.6) return null;
+
+  // Aspect ratio should be roughly A4 (0.5 to 1.0 allows some perspective distortion)
+  const avgW = (wTop + wBot) / 2;
+  const avgH = (hLeft + hRight) / 2;
+  const aspect = avgW / avgH;
+  if (aspect < 0.4 || aspect > 1.2) return null;
+
+  // TL must be the topmost-leftmost, BR the bottommost-rightmost
+  if (corners.tl.y > corners.bl.y * 0.7 + corners.tl.y * 0.3) return null;
+
   return corners;
 }
 
 function correctPerspective(cv, srcMat, corners) {
   const A4_W = 1240, A4_H = 1754;
-  // Map corner centroids to their actual positions in the card layout:
-  // CORNER_OFFSET_X(5) + CORNER_INNER_OFFSET(3) + CORNER_INNER_SIZE/2(5) = 13mm
-  // CORNER_OFFSET_Y(6) + CORNER_INNER_OFFSET(3) + CORNER_INNER_SIZE/2(5) = 14mm
   const markerOffsetX = mmToPxVal(A4_W, 13);
   const markerOffsetY = mmToPxVal(A4_W, 14);
   const srcPts = new cv.Mat(4, 1, cv.CV_32FC2);

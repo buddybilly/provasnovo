@@ -224,22 +224,10 @@ function loadOpenCV(): Promise<unknown> {
 
 // ─── QR Code detection ───────────────────────────────────────────────────────
 
-function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: string | null; version: string | null } {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return { payload: null, examId: null, version: null };
-
-  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const code = jsQR(imageData.data, imageData.width, imageData.height, {
-    inversionAttempts: 'attemptBoth',
-  });
-
-  if (!code || !code.data) return { payload: null, examId: null, version: null };
-
-  const payload = code.data;
+function parseQRPayload(payload: string): { payload: string; examId: string | null; version: string | null } {
   const parts = payload.split('|');
   let examId: string | null = null;
   let version: string | null = null;
-
   for (const part of parts) {
     const eqIdx = part.indexOf('=');
     if (eqIdx === -1) continue;
@@ -248,8 +236,110 @@ function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: 
     if (key === 'exam') examId = value;
     if (key === 'v') version = value;
   }
-
   return { payload, examId, version };
+}
+
+function enhanceImageForQR(imageData: ImageData): ImageData | null {
+  try {
+    const w = imageData.width, h = imageData.height;
+    const enhanced = new ImageData(w, h);
+    const data = imageData.data;
+    const out = enhanced.data;
+    let min = 255, max = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      if (gray < min) min = gray;
+      if (gray > max) max = gray;
+    }
+    if (max <= min) return null;
+    const range = max - min;
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      const stretched = Math.round(((gray - min) / range) * 255);
+      out[i] = stretched; out[i + 1] = stretched; out[i + 2] = stretched; out[i + 3] = 255;
+    }
+    return enhanced;
+  } catch { return null; }
+}
+
+function binarizeForQR(imageData: ImageData, threshold: number): ImageData | null {
+  try {
+    const w = imageData.width, h = imageData.height;
+    const binarized = new ImageData(w, h);
+    const data = imageData.data;
+    const out = binarized.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const gray = data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+      const val = gray < threshold ? 0 : 255;
+      out[i] = val; out[i + 1] = val; out[i + 2] = val; out[i + 3] = 255;
+    }
+    return binarized;
+  } catch { return null; }
+}
+
+function upscaleImage(imageData: ImageData, factor: number): ImageData | null {
+  try {
+    const w = imageData.width, h = imageData.height;
+    const newW = Math.round(w * factor), newH = Math.round(h * factor);
+    const upscaled = new ImageData(newW, newH);
+    const data = imageData.data, out = upscaled.data;
+    for (let y = 0; y < newH; y++) {
+      const sy = Math.min(h - 1, Math.floor(y / factor));
+      for (let x = 0; x < newW; x++) {
+        const sx = Math.min(w - 1, Math.floor(x / factor));
+        const srcIdx = (sy * w + sx) * 4;
+        const dstIdx = (y * newW + x) * 4;
+        out[dstIdx] = data[srcIdx];
+        out[dstIdx + 1] = data[srcIdx + 1];
+        out[dstIdx + 2] = data[srcIdx + 2];
+        out[dstIdx + 3] = 255;
+      }
+    }
+    return upscaled;
+  } catch { return null; }
+}
+
+function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: string | null; version: string | null } {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return { payload: null, examId: null, version: null };
+
+  const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+  // Attempt 1: original image
+  let code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+  if (code && code.data) return parseQRPayload(code.data);
+
+  // Attempt 2: contrast-enhanced grayscale
+  const enhanced = enhanceImageForQR(imageData);
+  if (enhanced) {
+    code = jsQR(enhanced.data, enhanced.width, enhanced.height, { inversionAttempts: 'attemptBoth' });
+    if (code && code.data) return parseQRPayload(code.data);
+  }
+
+  // Attempt 3: binarized at multiple thresholds
+  for (const thresh of [80, 100, 120, 140]) {
+    const binarized = binarizeForQR(imageData, thresh);
+    if (binarized) {
+      code = jsQR(binarized.data, binarized.width, binarized.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+  }
+
+  // Attempt 4: upscale small images
+  if (imageData.width < 1000) {
+    const upscaled = upscaleImage(imageData, 2);
+    if (upscaled) {
+      code = jsQR(upscaled.data, upscaled.width, upscaled.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+      const enhancedUp = enhanceImageForQR(upscaled);
+      if (enhancedUp) {
+        code = jsQR(enhancedUp.data, enhancedUp.width, enhancedUp.height, { inversionAttempts: 'attemptBoth' });
+        if (code && code.data) return parseQRPayload(code.data);
+      }
+    }
+  }
+
+  return { payload: null, examId: null, version: null };
 }
 
 // ─── Corner marker detection via OpenCV ──────────────────────────────────────
@@ -266,19 +356,30 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
   (cv.threshold as (src: unknown, dst: unknown, thresh: number, maxval: number, type: number) => void)(gray, binary, 128, 255, (cv as unknown as { THRESH_BINARY: number }).THRESH_BINARY);
   (cv.findContours as (image: unknown, contours: unknown, hierarchy: unknown, mode: number, method: number) => void)(binary, contours, hierarchy, (cv as unknown as { RETR_LIST: number }).RETR_LIST, (cv as unknown as { CHAIN_APPROX_SIMPLE: number }).CHAIN_APPROX_SIMPLE);
 
+  const imgW = (src as unknown as { cols: number }).cols;
+  const imgH = (src as unknown as { rows: number }).rows;
+  const scale = imgW / 1240;
+
+  // Proportional thresholds — scale with image resolution
+  const minArea = Math.max(30, Math.round(200 * scale * scale * 0.3));
+  const maxArea = Math.round(5000 * scale * scale);
+  const minWidth = Math.max(8, Math.round(20 * scale * 0.5));
+  const maxWidth = Math.round(200 * scale * 1.5);
+
   const contourCount = (contours as unknown as { size: () => number }).size();
   const candidates: Array<{ cx: number; cy: number; area: number }> = [];
 
   for (let i = 0; i < contourCount; i++) {
     const contour = (contours as unknown as { get: (i: number) => unknown }).get(i);
     const area = (cv as unknown as { contourArea: (contour: unknown) => number }).contourArea(contour);
-    if (area < 200) continue;
+    if (area < minArea || area > maxArea) continue;
 
     const rect = (cv as unknown as { boundingRect: (contour: unknown) => { x: number; y: number; width: number; height: number } }).boundingRect(contour);
     const aspectRatio = rect.width / rect.height;
 
-    if (aspectRatio < 0.5 || aspectRatio > 2.0) continue;
-    if (rect.width < 20 || rect.width > 200) continue;
+    if (aspectRatio < 0.3 || aspectRatio > 3.0) continue;
+    if (rect.width < minWidth || rect.width > maxWidth) continue;
+    if (rect.height < minWidth || rect.height > maxWidth) continue;
 
     const moments = (cv as unknown as { moments: (contour: unknown) => { m10: number; m01: number; m00: number } }).moments(contour);
     const cx = moments.m10 / moments.m00;
@@ -294,11 +395,15 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
 
   if (candidates.length < 4) return null;
 
-  const imgW = (src as unknown as { cols: number }).cols;
-  const imgH = (src as unknown as { rows: number }).rows;
-  const midX = imgW / 2;
-  const midY = imgH / 2;
-
+  // Region-based corner search: only look in the outer 25%×20% of the image
+  const marginX = imgW * 0.25;
+  const marginY = imgH * 0.20;
+  const cornerRegions: Record<string, { x0: number; y0: number; x1: number; y1: number }> = {
+    tl: { x0: 0, y0: 0, x1: marginX, y1: marginY },
+    tr: { x0: imgW - marginX, y0: 0, x1: imgW, y1: marginY },
+    bl: { x0: 0, y0: imgH - marginY, x1: marginX, y1: imgH },
+    br: { x0: imgW - marginX, y0: imgH - marginY, x1: imgW, y1: imgH },
+  };
   const cornerTargets: Record<string, { x: number; y: number }> = {
     tl: { x: 0, y: 0 },
     tr: { x: imgW, y: 0 },
@@ -306,24 +411,36 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
     br: { x: imgW, y: imgH },
   };
 
-  const quadrants: Record<string, typeof candidates> = { tl: [], tr: [], bl: [], br: [] };
-  for (const c of candidates) {
-    if (c.cx < midX && c.cy < midY) quadrants.tl.push(c);
-    else if (c.cx >= midX && c.cy < midY) quadrants.tr.push(c);
-    else if (c.cx < midX && c.cy >= midY) quadrants.bl.push(c);
-    else quadrants.br.push(c);
-  }
-
   const corners: Record<string, { x: number; y: number }> = {};
   for (const pos of ['tl', 'tr', 'bl', 'br'] as const) {
-    const qs = quadrants[pos];
-    if (qs.length === 0) continue;
+    const region = cornerRegions[pos];
     const target = cornerTargets[pos];
-    qs.sort((a, b) => Math.hypot(a.cx - target.x, a.cy - target.y) - Math.hypot(b.cx - target.x, b.cy - target.y));
-    corners[pos] = { x: qs[0].cx, y: qs[0].cy };
+    const inRegion = candidates.filter(c =>
+      c.cx >= region.x0 && c.cx <= region.x1 &&
+      c.cy >= region.y0 && c.cy <= region.y1
+    );
+    if (inRegion.length === 0) continue;
+    inRegion.sort((a, b) => Math.hypot(a.cx - target.x, a.cy - target.y) - Math.hypot(b.cx - target.x, b.cy - target.y));
+    corners[pos] = { x: inRegion[0].cx, y: inRegion[0].cy };
   }
 
   if (!corners.tl || !corners.tr || !corners.bl || !corners.br) return null;
+
+  // Geometric validation: check quadrilateral shape is roughly A4
+  const wTop = Math.hypot(corners.tr.x - corners.tl.x, corners.tr.y - corners.tl.y);
+  const wBot = Math.hypot(corners.br.x - corners.bl.x, corners.br.y - corners.bl.y);
+  const hLeft = Math.hypot(corners.bl.x - corners.tl.x, corners.bl.y - corners.tl.y);
+  const hRight = Math.hypot(corners.br.x - corners.tr.x, corners.br.y - corners.tr.y);
+
+  const widthRatio = Math.min(wTop, wBot) / Math.max(wTop, wBot);
+  if (widthRatio < 0.6) return null;
+  const heightRatio = Math.min(hLeft, hRight) / Math.max(hLeft, hRight);
+  if (heightRatio < 0.6) return null;
+
+  const avgW = (wTop + wBot) / 2;
+  const avgH = (hLeft + hRight) / 2;
+  const aspect = avgW / avgH;
+  if (aspect < 0.4 || aspect > 1.2) return null;
 
   return { tl: corners.tl, tr: corners.tr, bl: corners.bl, br: corners.br };
 }
@@ -434,7 +551,9 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     gridData = imageData.data;
   }
 
-  // Measure fill ratio from the shared buffer
+  // Adaptive fill ratio: measures darkness relative to local background
+  // instead of using a fixed brightness < 100 threshold.
+  // This recognizes pencil 2B marks (brightness ~100-160) on white paper.
   const measureFromBuffer = (bx: number, by: number): number => {
     if (!gridData) return 0;
     const r = effectiveRadius;
@@ -446,22 +565,48 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     const h = y1 - y0;
     if (w <= 0 || h <= 0) return 0;
 
-    let darkPixels = 0;
-    let totalPixels = 0;
-
+    // Collect brightness values inside the bubble
+    const brightnessValues: number[] = [];
     for (let py = 0; py < h; py++) {
       for (let px = 0; px < w; px++) {
         const dx = px - (bx - x0);
         const dy = py - (by - y0);
         if (dx * dx + dy * dy > r * r) continue;
-        totalPixels++;
         const dataIdx = ((y0 - regionY + py) * regionW + (x0 - regionX + px)) * 4;
         const brightness = (gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3;
-        if (brightness < 100) darkPixels++;
+        brightnessValues.push(brightness);
+      }
+    }
+    if (brightnessValues.length === 0) return 0;
+
+    // Sample local background from a ring around the bubble
+    const bgR = r * 1.8;
+    const bgX0 = Math.max(0, Math.floor(bx - bgR));
+    const bgY0 = Math.max(0, Math.floor(by - bgR));
+    const bgX1 = Math.min(A4_W, Math.ceil(bx + bgR));
+    const bgY1 = Math.min(A4_H, Math.ceil(by + bgR));
+    let bgSum = 0, bgCount = 0;
+    for (let py = bgY0; py < bgY1; py++) {
+      for (let px = bgX0; px < bgX1; px++) {
+        const dx = px - bx, dy = py - by;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < r * r || distSq > bgR * bgR) continue;
+        const dataIdx = ((py - regionY) * regionW + (px - regionX)) * 4;
+        if (dataIdx < 0 || dataIdx + 2 >= gridData.length) continue;
+        const brightness = (gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3;
+        bgSum += brightness;
+        bgCount++;
       }
     }
 
-    return totalPixels > 0 ? darkPixels / totalPixels : 0;
+    const bgAvg = bgCount > 0 ? bgSum / bgCount : 240;
+    const adaptiveThreshold = Math.max(80, bgAvg - 80);
+
+    let darkPixels = 0;
+    for (const b of brightnessValues) {
+      if (b < adaptiveThreshold) darkPixels++;
+    }
+    return darkPixels / brightnessValues.length;
   };
 
   // Second pass: measure fill ratios from shared buffer
