@@ -16,6 +16,7 @@ import {
   Download,
   Loader2,
   FileImage,
+  FileText,
   CheckCircle2,
   AlertTriangle,
   Info,

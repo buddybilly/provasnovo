@@ -30,6 +30,7 @@ import {
   AlertCircle,
   ScanLine,
   FileImage,
+  FileText,
   CheckCircle2,
   RefreshCw,
   Cpu,
