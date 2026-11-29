@@ -55,7 +55,7 @@
 <div id="status" class="info">Aguardando upload de fotografia real do cartão-resposta...</div>
 
 <div id="dropzone">
-  <p>Clique ou arraste uma foto do cartão-resposta aqui (JPG/PNG)</p>
+  <p>Clique ou arraste uma foto do cartão-resposta aqui (JPG, PNG ou HEic/HEIF)</p>
   <p style="margin-top:8px;font-size:11px">A imagem sera processada localmente no navegador. Nada e enviado para nenhum servidor.</p>
 </div>
 <input type="file" id="fileInput" accept="image/*">
@@ -67,6 +67,7 @@
 
 <div id="output"></div>
 
+<script src="/heic2any.min.js"></script>
 <script src="/qrcode.js"></script>
 <script src="/jsQR.js"></script>
 <script>
@@ -172,32 +173,142 @@ function handleFile(file) {
   var isHEIC = HEIC_TYPES.indexOf(fileType) >= 0 || fileName.endsWith('.heic') || fileName.endsWith('.heif');
 
   if (isHEIC) {
-    setStatus('Formato HEIC/HEIF detectado. Este formato do iPhone nao e suportado diretamente pelo navegador. Converta para JPG ou PNG e tente novamente.', 'err');
-    logSection('0. Erro de Formato');
-    log('Arquivo: ' + file.name);
-    log('Tipo MIME: ' + (file.type || 'desconhecido'));
-    log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
-    log('');
-    log('>>> FORMATO NAO SUPORTADO: HEIC/HEIF');
-    log('>>> Navegadores nao conseguem decodificar HEIC nativamente.');
-    log('>>> SOLUCAO: Abra a foto no app Fotos do iPhone, toque em Compartilhar > Opcoes > Formato > Mais compativel (JPEG).');
-    log('>>> Ou use um conversor online de HEIC para JPG.');
+    // HEIC/HEIF: convert to JPEG in-browser using heic2any, then process normally
+    convertHeicAndLoad(file);
     return;
   }
 
   // Accept common image types; also accept empty type (some browsers don't set it)
   if (fileType && SUPPORTED_TYPES.indexOf(fileType) < 0) {
-    setStatus('Formato nao suportado: ' + file.type + '. Use JPG, PNG, WebP, GIF ou BMP.', 'err');
+    setStatus('Formato nao suportado: ' + file.type + '. Use JPG, PNG, WebP, GIF, BMP ou HEIC/HEIF.', 'err');
     logSection('0. Erro de Formato');
     log('Arquivo: ' + file.name);
     log('Tipo MIME: ' + file.type);
     log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
     log('');
     log('>>> FORMATO NAO SUPORTADO: ' + file.type);
-    log('>>> Formatos aceitos: JPG, PNG, WebP, GIF, BMP');
+    log('>>> Formatos aceitos: JPG, PNG, WebP, GIF, BMP, HEIC/HEIF');
     return;
   }
 
+  // JPEG/PNG/etc: load directly
+  loadDirectImage(file);
+}
+
+// ═══ HEIC/HEIF CONVERSION ═══
+async function convertHeicAndLoad(file) {
+  setStatus('Convertendo HEIC/HEIF para JPEG... Isto pode levar alguns segundos.', 'info');
+  logSection('0. Conversao HEIC → JPEG');
+  log('Arquivo original: ' + file.name);
+  log('Tipo MIME original: ' + (file.type || 'desconhecido'));
+  log('Tamanho original: ' + (file.size / 1024).toFixed(0) + ' KB');
+  log('');
+  log('Iniciando conversao com heic2any...');
+
+  if (typeof heic2any === 'undefined') {
+    setStatus('Erro: biblioteca heic2any nao carregada. Recarregue a pagina e tente novamente.', 'err');
+    log('>>> ERRO: heic2any nao disponivel. Verifique sua conexao e recarregue a pagina.');
+    return;
+  }
+
+  try {
+    var conversionStart = Date.now();
+    var blob = await heic2any({
+      blob: file,
+      toType: 'image/jpeg',
+      quality: 0.92
+    });
+
+    // heic2any returns Blob or array of Blobs
+    if (Array.isArray(blob)) blob = blob[0];
+
+    var conversionTime = ((Date.now() - conversionStart) / 1000).toFixed(1);
+    log('Conversao concluida em ' + conversionTime + 's');
+    log('JPEG gerado: ' + (blob.size / 1024).toFixed(0) + ' KB');
+    log('Tipo MIME convertido: ' + blob.type);
+    log('');
+
+    // Read converted JPEG as data URL and load it
+    var reader = new FileReader();
+    reader.onerror = function() {
+      setStatus('Erro ao ler o JPEG convertido. Tente novamente.', 'err');
+      log('>>> ERRO: FileReader falhou ao ler o JPEG convertido.');
+    };
+    reader.onload = function(e) {
+      var jpegDataUrl = e.target.result;
+      var img = new Image();
+      img.onload = function() {
+        if (img.naturalWidth === 0 || img.naturalHeight === 0) {
+          setStatus('A imagem convertida esta vazia (0x0 pixels). O arquivo HEIC pode estar corrompido.', 'err');
+          log('>>> ERRO: Imagem convertida com dimensoes 0x0.');
+          return;
+        }
+        uploadedImage = img;
+        setStatus('Imagem HEIC convertida para JPEG: ' + img.naturalWidth + 'x' + img.naturalHeight + 'px. Clique em "Executar Diagnostico".', 'ok');
+        controls.style.display = 'block';
+
+        // Show converted image preview
+        var previewWrapper = document.createElement('div');
+        previewWrapper.style.marginBottom = '12px';
+        var previewLabel = document.createElement('h3');
+        previewLabel.textContent = 'Pre-visualizacao (HEIC convertido para JPEG)';
+        previewWrapper.appendChild(previewLabel);
+        var previewImg = document.createElement('img');
+        previewImg.src = jpegDataUrl;
+        previewImg.style.maxWidth = '100%';
+        previewImg.style.height = 'auto';
+        previewImg.style.border = '1px solid #334155';
+        previewWrapper.appendChild(previewImg);
+        output.appendChild(previewWrapper);
+        reportLines.push('[Pre-visualizacao HEIC→JPEG: img ' + img.naturalWidth + 'x' + img.naturalHeight + ']');
+
+        // Canvas verification
+        var c = document.createElement('canvas');
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        var cCtx = c.getContext('2d');
+        cCtx.drawImage(img, 0, 0);
+
+        var fullData = cCtx.getImageData(0, 0, c.width, c.height).data;
+        var nonWhiteCount = 0, totalSampled = 0;
+        var step = Math.max(4, Math.floor(c.width / 300));
+        for (var py = 0; py < c.height; py += step) {
+          for (var px = 0; px < c.width; px += step) {
+            var idx = (py * c.width + px) * 4;
+            totalSampled++;
+            if (fullData[idx] < 250 || fullData[idx+1] < 250 || fullData[idx+2] < 250) nonWhiteCount++;
+          }
+        }
+        var hasNonWhitePixels = nonWhiteCount > 0;
+
+        showCanvas(c, 'Canvas extraido da imagem convertida (' + img.naturalWidth + 'x' + img.naturalHeight + ')');
+
+        log('Arquivo original: ' + file.name + ' (HEIC)');
+        log('Convertido para: JPEG (' + (blob.size / 1024).toFixed(0) + ' KB)');
+        log('Tempo de conversao: ' + conversionTime + 's');
+        log('Dimensoes: ' + img.naturalWidth + 'x' + img.naturalHeight + ' px');
+        log('Proporcao (w/h): ' + (img.naturalWidth / img.naturalHeight).toFixed(3) + ' (A4 esperado: ' + (210/297).toFixed(3) + ')');
+        log('Pixels nao-brancos encontrados: ' + nonWhiteCount + '/' + totalSampled);
+        log('Canvas tem pixels validos: ' + (hasNonWhitePixels ? 'SIM' : 'NAO (tudo branco — verificar se a foto esta superexposta ou em branco)'));
+      };
+      img.onerror = function() {
+        setStatus('Erro ao decodificar o JPEG convertido. O arquivo HEIC pode estar corrompido.', 'err');
+        log('>>> ERRO: Image.onerror apos conversao HEIC→JPEG.');
+        log('>>> O arquivo HEIC pode estar corrompido ou em um formato nao suportado pelo heic2any.');
+      };
+      img.src = jpegDataUrl;
+    };
+    reader.readAsDataURL(blob);
+  } catch (err) {
+    setStatus('Erro na conversao HEIC: ' + (err.message || err), 'err');
+    log('>>> ERRO na conversao heic2any: ' + (err.message || err));
+    log('>>> O arquivo HEIC pode estar corrompido ou em um formato nao suportado.');
+    log('>>> Tente converter manualmente para JPG no iPhone: Compartilhar > Opcoes > Mais compativel.');
+  }
+}
+
+// ═══ DIRECT IMAGE LOAD (JPEG/PNG/etc) ═══
+function loadDirectImage(file) {
   var reader = new FileReader();
 
   reader.onerror = function() {
@@ -208,12 +319,9 @@ function handleFile(file) {
 
   reader.onload = function(e) {
     var dataUrl = e.target.result;
-
-    // Immediate preview using <img> element (before canvas processing)
     var img = new Image();
 
     img.onload = function() {
-      // Verify the image actually has pixels (naturalWidth > 0)
       if (img.naturalWidth === 0 || img.naturalHeight === 0) {
         setStatus('A imagem foi carregada mas esta vazia (0x0 pixels). O arquivo pode estar corrompido.', 'err');
         logSection('0. Erro de Decodificacao');
@@ -225,10 +333,8 @@ function handleFile(file) {
       setStatus('Imagem carregada: ' + img.naturalWidth + 'x' + img.naturalHeight + 'px (' + file.type + '). Clique em "Executar Diagnostico".', 'ok');
       controls.style.display = 'block';
 
-      // Show original image preview
       logSection('0. Imagem Original Recebida');
 
-      // Show <img> element directly for immediate visual preview
       var previewWrapper = document.createElement('div');
       previewWrapper.style.marginBottom = '12px';
       var previewLabel = document.createElement('h3');
@@ -243,18 +349,15 @@ function handleFile(file) {
       output.appendChild(previewWrapper);
       reportLines.push('[Pre-visualizacao: img ' + img.naturalWidth + 'x' + img.naturalHeight + ']');
 
-      // Also show canvas version to verify pixel extraction works
       var c = document.createElement('canvas');
       c.width = img.naturalWidth;
       c.height = img.naturalHeight;
       var cCtx = c.getContext('2d');
       cCtx.drawImage(img, 0, 0);
 
-      // Verify canvas has actual pixel data by coarse-scanning the entire image
-      // (sampling fixed regions can miss content if they land on white gaps between bubbles)
       var fullData = cCtx.getImageData(0, 0, c.width, c.height).data;
       var nonWhiteCount = 0, totalSampled = 0;
-      var step = Math.max(4, Math.floor(c.width / 300)); // sample ~300px wide grid
+      var step = Math.max(4, Math.floor(c.width / 300));
       for (var py = 0; py < c.height; py += step) {
         for (var px = 0; px < c.width; px += step) {
           var idx = (py * c.width + px) * 4;
@@ -271,7 +374,7 @@ function handleFile(file) {
       log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
       log('Dimensoes: ' + img.naturalWidth + 'x' + img.naturalHeight + ' px');
       log('Proporcao (w/h): ' + (img.naturalWidth / img.naturalHeight).toFixed(3) + ' (A4 esperado: ' + (210/297).toFixed(3) + ')');
-      log('Pixels nao-brancos encontrados: ' + nonWhiteCount + '/' + totalSampled + ' em 3 regioes amostradas');
+      log('Pixels nao-brancos encontrados: ' + nonWhiteCount + '/' + totalSampled);
       log('Canvas tem pixels validos: ' + (hasNonWhitePixels ? 'SIM' : 'NAO (tudo branco — verificar se a foto esta superexposta ou em branco)'));
     };
 
@@ -287,8 +390,8 @@ function handleFile(file) {
         log('>>> O tipo MIME esta vazio. O arquivo pode ser HEIC/HEIF sem tipo detectado.');
         log('>>> SOLUCAO: Converta a foto para JPG ou PNG no iPhone (Compartilhar > Opcoes > Mais compativel).');
       } else if (HEIC_TYPES.indexOf(file.type) >= 0) {
-        log('>>> Formato HEIC/HEIF nao suportado por navegadores.');
-        log('>>> SOLUCAO: Converta para JPG no iPhone ou use um conversor online.');
+        log('>>> Formato HEIC/HEIF nao suportado por navegadores nativamente.');
+        log('>>> SOLUCAO: A pagina deve converter automaticamente. Se chegou aqui, heic2any pode nao ter carregado.');
       } else {
         log('>>> O arquivo pode estar corrompido ou usar um subformato nao suportado.');
       }
