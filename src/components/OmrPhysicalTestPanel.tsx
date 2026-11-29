@@ -148,8 +148,8 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
 
   const handleDownload = useCallback(async () => {
     if (!cardCanvas) return;
-    const suffix = cardMode === 'blank' ? 'branco' : 'preenchido';
-    const filename = `cartao-omr-${suffix}-${pdfData?.exam.id.slice(0, 8) ?? 'exam'}.png`;
+    const suffix = cardMode === 'blank' ? 'Branco' : 'Preenchido';
+    const filename = `Cartao-Resposta-OMR-${suffix}.png`;
     setDownloadStatus('preparing');
     setDownloadMsg(null);
 
@@ -161,32 +161,40 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
       if (!blob || blob.size === 0) {
         setDownloadStatus('error');
         setDownloadMsg('Falha ao gerar a imagem do cartão. Tente novamente.');
+        setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 6000);
         return;
       }
 
-      const url = URL.createObjectURL(blob);
+      const file = new File([blob], filename, { type: 'image/png' });
 
-      // Try Web Share API first (iOS Safari supports sharing files)
+      // Priority 1: Web Share API with files (iOS Safari, Android Chrome)
       const nav = navigator as Navigator & {
         canShare?: (data: { files: File[] }) => boolean;
-        share?: (data: { files: File[]; title?: string }) => Promise<void>;
+        share?: (data: { files: File[]; title?: string; text?: string }) => Promise<void>;
       };
-      const file = new File([blob], filename, { type: 'image/png' });
 
       if (nav.canShare && nav.canShare({ files: [file] }) && nav.share) {
         try {
-          await nav.share({ files: [file], title: 'Cartão-resposta OMR' });
+          await nav.share({
+            files: [file],
+            title: 'Cartão-resposta OMR',
+            text: 'Toque em "Salvar Imagem" para guardar na galeria de Fotos.',
+          });
           setDownloadStatus('done');
-          setDownloadMsg('Cartão compartilhado com sucesso.');
-          setTimeout(() => URL.revokeObjectURL(url), 5000);
-          setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 4000);
+          setDownloadMsg('Cartão compartilhado. Selecione "Salvar Imagem" para guardar na galeria.');
+          setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 5000);
           return;
-        } catch {
-          // User cancelled share or it failed — fall through to download
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            setDownloadStatus('idle');
+            setDownloadMsg(null);
+            return;
+          }
         }
       }
 
-      // Try anchor download (works on desktop browsers)
+      // Priority 2: anchor download (desktop browsers)
+      const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       link.download = filename;
@@ -201,10 +209,10 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
       setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 4000);
     } catch {
       setDownloadStatus('error');
-      setDownloadMsg('Erro ao baixar o cartão. Tente usar a impressão ou abra em outro navegador.');
+      setDownloadMsg('Erro ao gerar o cartão. Tente usar a impressão ou abra em outro navegador.');
       setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 6000);
     }
-  }, [cardCanvas, cardMode, pdfData]);
+  }, [cardCanvas, cardMode]);
 
   const handlePrint = useCallback(() => {
     if (!cardCanvas) return;
