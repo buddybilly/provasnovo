@@ -68,6 +68,7 @@ export function CameraCorrectionPage() {
   const [totalTime, setTotalTime] = useState<number | null>(null);
   const [opencvError, setOpencvError] = useState<string | null>(null);
   const cancelRef = useRef(false);
+  const isConfirmingRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -311,29 +312,29 @@ export function CameraCorrectionPage() {
 
   const handleConfirm = useCallback(async (notes: string) => {
     if (!selectedExamId || !correction) return;
+    if (isConfirmingRef.current) return;
+    isConfirmingRef.current = true;
     setIsSaving(true);
     setError(null);
 
     try {
-      // Check for duplicate processing — handle null student_id correctly
-      let dupQuery = supabase
-        .from('answer_cards')
-        .select('id, scan_status')
-        .eq('exam_id', selectedExamId)
-        .neq('scan_status', 'descartado');
-
+      // Duplicate check: only when a student is selected.
+      // Anonymous cards (no student) are allowed to have multiples per exam.
       if (selectedStudentId) {
-        dupQuery = dupQuery.eq('student_id', selectedStudentId);
-      } else {
-        dupQuery = dupQuery.is('student_id', null);
-      }
+        const { data: existing } = await supabase
+          .from('answer_cards')
+          .select('id, scan_status')
+          .eq('exam_id', selectedExamId)
+          .eq('student_id', selectedStudentId)
+          .neq('scan_status', 'descartado')
+          .maybeSingle();
 
-      const { data: existing } = await dupQuery.maybeSingle();
-
-      if (existing) {
-        setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
-        setIsSaving(false);
-        return;
+        if (existing) {
+          setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
+          setIsSaving(false);
+          isConfirmingRef.current = false;
+          return;
+        }
       }
 
       // Prepare marked answers
@@ -427,6 +428,7 @@ export function CameraCorrectionPage() {
       setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
     } finally {
       setIsSaving(false);
+      isConfirmingRef.current = false;
     }
   }, [selectedExamId, selectedStudentId, correction, manualAnswers, omrResult, objectiveQuestions]);
 
@@ -438,29 +440,29 @@ export function CameraCorrectionPage() {
     notes: string;
   }) => {
     if (!selectedExamId) return;
+    if (isConfirmingRef.current) return;
+    isConfirmingRef.current = true;
     setIsSaving(true);
     setError(null);
 
     try {
-      // Check for duplicate processing — handle null student_id correctly
-      let dupQuery = supabase
-        .from('answer_cards')
-        .select('id, scan_status')
-        .eq('exam_id', selectedExamId)
-        .neq('scan_status', 'descartado');
-
+      // Duplicate check: only when a student is selected.
+      // Anonymous cards (no student) are allowed to have multiples per exam.
       if (selectedStudentId) {
-        dupQuery = dupQuery.eq('student_id', selectedStudentId);
-      } else {
-        dupQuery = dupQuery.is('student_id', null);
-      }
+        const { data: existing } = await supabase
+          .from('answer_cards')
+          .select('id, scan_status')
+          .eq('exam_id', selectedExamId)
+          .eq('student_id', selectedStudentId)
+          .neq('scan_status', 'descartado')
+          .maybeSingle();
 
-      const { data: existing } = await dupQuery.maybeSingle();
-
-      if (existing) {
-        setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
-        setIsSaving(false);
-        return;
+        if (existing) {
+          setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
+          setIsSaving(false);
+          isConfirmingRef.current = false;
+          return;
+        }
       }
 
       const markedAnswers: Record<string, string | null> = {};
@@ -553,6 +555,7 @@ export function CameraCorrectionPage() {
       setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
     } finally {
       setIsSaving(false);
+      isConfirmingRef.current = false;
     }
   }, [selectedExamId, selectedStudentId, objectiveQuestions]);
 

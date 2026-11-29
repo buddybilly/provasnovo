@@ -3,7 +3,7 @@
   "failed": 0,
   "skipped": 0,
   "total": 11,
-  "totalDuration": 28044,
+  "totalDuration": 27697,
   "results": [
     {
       "id": "T1",
@@ -20,7 +20,7 @@
       "name": "2. OpenCV.js + WASM loading",
       "status": "PASS",
       "detail": "OpenCV loaded. Corners: detected",
-      "durationMs": 2379,
+      "durationMs": 2558,
       "logs": [
         "Steps: qr, qr_found, opencv_load, opencv_init, corners, perspective, bubbles, annotation, done",
         "OpenCV: true, Corners: yes",
@@ -32,7 +32,7 @@
       "name": "3. Image transfer to worker",
       "status": "PASS",
       "detail": "ImageData transferred. 10 answers.",
-      "durationMs": 2252,
+      "durationMs": 2394,
       "logs": [
         "ImageData: 1240x1754, len=8699840",
         "Result: success=true, answers=10"
@@ -43,7 +43,7 @@
       "name": "4. Processing + accuracy",
       "status": "PASS",
       "detail": "Accuracy: 100.0% (10/10). QR: yes",
-      "durationMs": 2174,
+      "durationMs": 2303,
       "logs": [
         "success=true, QR=ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0, corners=yes",
         "Warnings: Bubble detection used: corrected image",
@@ -55,7 +55,7 @@
       "name": "5. Cancel + worker termination",
       "status": "PASS",
       "detail": "Worker terminated. Cancelled: true",
-      "durationMs": 3362,
+      "durationMs": 3330,
       "logs": [
         "Cancel sent",
         "Terminated",
@@ -67,7 +67,7 @@
       "name": "6. Timeout + recovery",
       "status": "PASS",
       "detail": "Timeout handled, recovery succeeded",
-      "durationMs": 2932,
+      "durationMs": 2563,
       "logs": [
         "Expected timeout: Worker timeout(50ms)",
         "Timed-out worker terminated",
@@ -79,7 +79,7 @@
       "name": "7. Retry after failure",
       "status": "PASS",
       "detail": "Failure handled, retry succeeded",
-      "durationMs": 4164,
+      "durationMs": 4073,
       "logs": [
         "Bad image returned (unexpected)",
         "Retry: success=true, answers=10"
@@ -89,13 +89,13 @@
       "id": "T8",
       "name": "8. Consecutive image processing",
       "status": "PASS",
-      "detail": "3 runs succeeded. Avg: 1072ms",
-      "durationMs": 3236,
+      "detail": "3 runs succeeded. Avg: 1077ms",
+      "durationMs": 3253,
       "logs": [
-        "Run 1: 2411ms, ok=true, ans=10",
-        "Run 2: 489ms, ok=true, ans=10",
-        "Run 3: 317ms, ok=true, ans=10",
-        "Total: 3217ms, avg: 1072ms"
+        "Run 1: 2365ms, ok=true, ans=10",
+        "Run 2: 473ms, ok=true, ans=10",
+        "Run 3: 393ms, ok=true, ans=10",
+        "Total: 3231ms, avg: 1077ms"
       ]
     },
     {
@@ -103,7 +103,7 @@
       "name": "9. Rotação 5°",
       "status": "PASS",
       "detail": "Accuracy: 100.0%. QR: yes",
-      "durationMs": 2582,
+      "durationMs": 2505,
       "logs": [
         "Canvas: 1389x1856 (sent as-is to worker)",
         "success=true, QR=yes, corners=yes",
@@ -116,7 +116,7 @@
       "name": "10. Rotação -5°",
       "status": "PASS",
       "detail": "Accuracy: 100.0%. QR: yes",
-      "durationMs": 2508,
+      "durationMs": 2321,
       "logs": [
         "Canvas: 1389x1856 (sent as-is to worker)",
         "success=true, QR=yes, corners=yes",
@@ -129,7 +129,7 @@
       "name": "11. Iluminação irregular",
       "status": "PASS",
       "detail": "Accuracy: 100.0%. QR: yes",
-      "durationMs": 2365,
+      "durationMs": 2300,
       "logs": [
         "Canvas: 1240x1754 (sent as-is to worker)",
         "success=true, QR=yes, corners=yes",
