@@ -46,6 +46,7 @@ function AppContent() {
   const [configExamId, setConfigExamId] = useState<string | null>(
     savedConfig && savedConfig !== 'null' ? savedConfig : null,
   );
+  const [cardExamId, setCardExamId] = useState<string | null>(null);
 
   useEffect(() => {
     sessionStorage.setItem('odonto_nav', activeNav);
@@ -64,6 +65,7 @@ function AppContent() {
       sessionStorage.removeItem('odonto_nav');
       sessionStorage.removeItem('odonto_editing');
       sessionStorage.removeItem('odonto_config');
+      setCardExamId(null);
     }
   }, [user, loading]);
 
@@ -120,6 +122,16 @@ function AppContent() {
     setEditingExamId(null);
     setActiveNav('criar-avaliacao');
   }, [logNavStack]);
+
+  const handleGenerateOmrCard = useCallback((id: string) => {
+    logNavStack(`handleGenerateOmrCard("${id}")`);
+    setCardExamId(id);
+    setActiveNav('correcao-camera');
+  }, [logNavStack]);
+
+  const handleCardExamConsumed = useCallback(() => {
+    setCardExamId(null);
+  }, []);
 
   const handleBackToIdentification = useCallback((id: string) => {
     logNavStack(`handleBackToIdentification("${id}")`);
@@ -190,11 +202,12 @@ function AppContent() {
           <ExamsPage
             onEditExam={handleEditExam}
             onConfigureExam={handleConfigureExam}
+            onGenerateOmrCard={handleGenerateOmrCard}
             onNavigate={navigate}
           />
         );
       case 'correcao-camera':
-        return <CameraCorrectionPage />;
+        return <CameraCorrectionPage initialCardExamId={cardExamId} onCardExamConsumed={handleCardExamConsumed} />;
       case 'correcao-ia':
         return <AiCorrectionPage />;
       case 'gabaritos':

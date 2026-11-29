@@ -31,7 +31,12 @@ type CardMode = 'blank' | 'filled';
 
 type FillPattern = Record<number, string | null>;
 
-export function OmrPhysicalTestPanel() {
+type Props = {
+  initialExamId?: string | null;
+  onResetSelection?: () => void;
+};
+
+export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props = {}) {
   const [phase, setPhase] = useState<Phase>('select');
   const [cardMode, setCardMode] = useState<CardMode>('blank');
   const [exams, setExams] = useState<{ id: string; name: string; max_score: number }[]>([]);
@@ -41,6 +46,8 @@ export function OmrPhysicalTestPanel() {
   const [cardCanvas, setCardCanvas] = useState<HTMLCanvasElement | null>(null);
   const [fillPattern, setFillPattern] = useState<FillPattern>({});
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  const initialExamConsumed = useRef(false);
 
   useEffect(() => {
     supabase
@@ -98,6 +105,14 @@ export function OmrPhysicalTestPanel() {
       setPhase('ready');
     }
   }, [buildBlankPattern]);
+
+  // Auto-select exam when initialExamId is provided
+  useEffect(() => {
+    if (initialExamId && !loading && !initialExamConsumed.current) {
+      initialExamConsumed.current = true;
+      handleSelectExam(initialExamId);
+    }
+  }, [initialExamId, loading, handleSelectExam]);
 
   // Regenerate card when mode or exam changes
   useEffect(() => {
@@ -180,7 +195,8 @@ export function OmrPhysicalTestPanel() {
     setCardCanvas(null);
     setFillPattern({});
     setCardMode('blank');
-  }, []);
+    onResetSelection?.();
+  }, [onResetSelection]);
 
   // Build expected vs gabarito comparison table (only for filled mode)
   const comparisonRows = objectiveQuestions.map((q, i) => {
@@ -224,14 +240,14 @@ export function OmrPhysicalTestPanel() {
       <div className="card border-2 border-teal-200 p-5">
         <div className="flex items-center gap-3">
           <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
-            <Camera size={24} />
+            <FileText size={24} />
           </div>
           <div>
             <h2 className="font-display text-lg font-bold text-navy-900">
-              Preparação do Teste Físico OMR
+              Gerar cartão-resposta OMR
             </h2>
             <p className="text-sm text-navy-500">
-              Gere cartões-resposta em branco ou preenchidos para imprimir, fotografar e validar o leitor óptico.
+              Gere e imprima cartões-resposta OMR v1.0 em formato A4, com QR Code da avaliação e marcadores de canto.
             </p>
           </div>
         </div>
@@ -257,10 +273,10 @@ export function OmrPhysicalTestPanel() {
         <div className="card p-5">
           <h3 className="mb-1 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
             <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">1</span>
-            Selecione a avaliação de teste
+            Selecione a avaliação
           </h3>
           <p className="mb-4 text-sm text-navy-500">
-            Use a prova "PROVA TESTE OMR — 10 Questões" criada especificamente para validação.
+            Escolha a avaliação para a qual deseja gerar o cartão-resposta OMR.
           </p>
           {exams.length === 0 ? (
             <div className="py-8 text-center">

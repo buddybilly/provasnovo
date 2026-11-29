@@ -42,7 +42,12 @@ import {
 
 type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
 
-export function CameraCorrectionPage() {
+type CameraCorrectionPageProps = {
+  initialCardExamId?: string | null;
+  onCardExamConsumed?: () => void;
+};
+
+export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: CameraCorrectionPageProps = {}) {
   const [validationMode, setValidationMode] = useState(false);
   const [physicalTestMode, setPhysicalTestMode] = useState(false);
   const [liveReaderMode, setLiveReaderMode] = useState(false);
@@ -69,9 +74,20 @@ export function CameraCorrectionPage() {
   const [opencvError, setOpencvError] = useState<string | null>(null);
   const cancelRef = useRef(false);
   const isConfirmingRef = useRef(false);
+  const initialCardConsumed = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Auto-open card generator when navigated with initialCardExamId
+  useEffect(() => {
+    if (initialCardExamId && !loadingExams && !initialCardConsumed.current) {
+      initialCardConsumed.current = true;
+      setSelectedExamId(initialCardExamId);
+      setPhysicalTestMode(true);
+      onCardExamConsumed?.();
+    }
+  }, [initialCardExamId, loadingExams, onCardExamConsumed]);
 
   // Load exams
   useEffect(() => {
@@ -695,7 +711,12 @@ export function CameraCorrectionPage() {
             Voltar para Correção de Provas
           </button>
         </div>
-        <OmrPhysicalTestPanel />
+        <OmrPhysicalTestPanel
+          initialExamId={initialCardExamId}
+          onResetSelection={() => {
+            setPhysicalTestMode(false);
+          }}
+        />
       </div>
     );
   }
@@ -729,8 +750,8 @@ export function CameraCorrectionPage() {
             onClick={() => setPhysicalTestMode(true)}
             className="btn-secondary"
           >
-            <Camera size={16} />
-            Teste Físico
+            <FileText size={16} />
+            Gerar cartão-resposta OMR
           </button>
           <button
             type="button"

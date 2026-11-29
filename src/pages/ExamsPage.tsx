@@ -1,16 +1,17 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { FileText, Loader2, Calendar, User, Pencil, Settings2 } from 'lucide-react';
+import { FileText, Loader2, Calendar, User, Pencil, Settings2, FileImage } from 'lucide-react';
 import type { Exam, Discipline } from '@/types/database';
 import type { NavKey } from '@/components/Sidebar';
 
 type Props = {
   onEditExam: (id: string) => void;
   onConfigureExam: (id: string) => void;
+  onGenerateOmrCard: (id: string) => void;
   onNavigate: (key: NavKey) => void;
 };
 
-export function ExamsPage({ onEditExam, onConfigureExam }: Props) {
+export function ExamsPage({ onEditExam, onConfigureExam, onGenerateOmrCard }: Props) {
   const [exams, setExams] = useState<Exam[]>([]);
   const [disciplines, setDisciplines] = useState<Discipline[]>([]);
   const [loading, setLoading] = useState(true);
@@ -110,6 +111,13 @@ export function ExamsPage({ onEditExam, onConfigureExam }: Props) {
                     title="Configurar prova"
                   >
                     <Settings2 size={16} />
+                  </button>
+                  <button
+                    onClick={() => onGenerateOmrCard(exam.id)}
+                    className="rounded-lg p-1.5 text-navy-400 transition-colors hover:bg-teal-50 hover:text-teal-700"
+                    title="Gerar cartão-resposta OMR"
+                  >
+                    <FileImage size={16} />
                   </button>
                 </div>
               </div>
