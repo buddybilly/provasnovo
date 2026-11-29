@@ -46,6 +46,8 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
   const [pdfData, setPdfData] = useState<PdfExamData | null>(null);
   const [cardCanvas, setCardCanvas] = useState<HTMLCanvasElement | null>(null);
   const [fillPattern, setFillPattern] = useState<FillPattern>({});
+  const [downloadStatus, setDownloadStatus] = useState<'idle' | 'preparing' | 'done' | 'error'>('idle');
+  const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const initialExamConsumed = useRef(false);
@@ -144,20 +146,64 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
     });
   }, [phase, pdfData, objectiveCount, cardMode, buildBlankPattern, buildFilledPattern]);
 
-  const handleDownload = useCallback(() => {
+  const handleDownload = useCallback(async () => {
     if (!cardCanvas) return;
     const suffix = cardMode === 'blank' ? 'branco' : 'preenchido';
-    cardCanvas.toBlob((blob) => {
-      if (!blob) return;
+    const filename = `cartao-omr-${suffix}-${pdfData?.exam.id.slice(0, 8) ?? 'exam'}.png`;
+    setDownloadStatus('preparing');
+    setDownloadMsg(null);
+
+    try {
+      const blob: Blob | null = await new Promise((resolve) => {
+        cardCanvas.toBlob(resolve, 'image/png');
+      });
+
+      if (!blob || blob.size === 0) {
+        setDownloadStatus('error');
+        setDownloadMsg('Falha ao gerar a imagem do cartão. Tente novamente.');
+        return;
+      }
+
       const url = URL.createObjectURL(blob);
+
+      // Try Web Share API first (iOS Safari supports sharing files)
+      const nav = navigator as Navigator & {
+        canShare?: (data: { files: File[] }) => boolean;
+        share?: (data: { files: File[]; title?: string }) => Promise<void>;
+      };
+      const file = new File([blob], filename, { type: 'image/png' });
+
+      if (nav.canShare && nav.canShare({ files: [file] }) && nav.share) {
+        try {
+          await nav.share({ files: [file], title: 'Cartão-resposta OMR' });
+          setDownloadStatus('done');
+          setDownloadMsg('Cartão compartilhado com sucesso.');
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 4000);
+          return;
+        } catch {
+          // User cancelled share or it failed — fall through to download
+        }
+      }
+
+      // Try anchor download (works on desktop browsers)
       const link = document.createElement('a');
       link.href = url;
-      link.download = `cartao-omr-${suffix}-${pdfData?.exam.id.slice(0, 8) ?? 'exam'}.png`;
+      link.download = filename;
+      link.style.display = 'none';
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
-      setTimeout(() => URL.revokeObjectURL(url), 2000);
-    }, 'image/png');
+
+      setDownloadStatus('done');
+      setDownloadMsg('Download iniciado. Verifique a pasta de downloads.');
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 4000);
+    } catch {
+      setDownloadStatus('error');
+      setDownloadMsg('Erro ao baixar o cartão. Tente usar a impressão ou abra em outro navegador.');
+      setTimeout(() => { setDownloadStatus('idle'); setDownloadMsg(null); }, 6000);
+    }
   }, [cardCanvas, cardMode, pdfData]);
 
   const handlePrint = useCallback(() => {
@@ -446,9 +492,18 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
                     <Printer size={16} />
                     Imprimir cartão em branco
                   </button>
-                  <button type="button" onClick={handleDownload} className="btn-secondary">
-                    <Download size={16} />
-                    Baixar cartão em branco
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    disabled={downloadStatus === 'preparing'}
+                    className="btn-secondary disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {downloadStatus === 'preparing' ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <Download size={16} />
+                    )}
+                    {downloadStatus === 'preparing' ? 'Preparando...' : 'Baixar cartão em branco'}
                   </button>
                 </>
               ) : (
@@ -457,13 +512,36 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
                     <Printer size={16} />
                     Imprimir cartão preenchido
                   </button>
-                  <button type="button" onClick={handleDownload} className="btn-secondary">
-                    <Download size={16} />
-                    Baixar cartão preenchido
+                  <button
+                    type="button"
+                    onClick={handleDownload}
+                    disabled={downloadStatus === 'preparing'}
+                    className="btn-secondary disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {downloadStatus === 'preparing' ? (
+                      <Loader2 size={16} className="animate-spin" />
+                    ) : (
+                      <Download size={16} />
+                    )}
+                    {downloadStatus === 'preparing' ? 'Preparando...' : 'Baixar cartão preenchido'}
                   </button>
                 </>
               )}
             </div>
+
+            {/* Download feedback */}
+            {downloadStatus === 'done' && downloadMsg && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-green-200 bg-green-50 px-4 py-2.5 text-sm text-green-700">
+                <CheckCircle2 size={16} />
+                {downloadMsg}
+              </div>
+            )}
+            {downloadStatus === 'error' && downloadMsg && (
+              <div className="mt-3 flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-sm text-red-700">
+                <AlertTriangle size={16} />
+                {downloadMsg}
+              </div>
+            )}
 
             {/* Canvas preview */}
             <div className="mt-4 flex justify-center rounded-lg bg-navy-50 p-4">
