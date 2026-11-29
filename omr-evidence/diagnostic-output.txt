@@ -1,0 +1,280 @@
+
+## 1. Cartão gerado (original, sem distorção)
+[CANVAS: 1240x1754]
+── QR Detection (original image) ──
+QR detected: YES
+Payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+Location: (979.9999999999999, 94.00000000000001)
+
+## 2. Comparação de coordenadas: Gerador vs Leitor (imagem original)
+Q | Alt | Gen X | Gen Y | Read X | Read Y | ΔX | ΔY | Fill% | Status
+1 | A | 170 | 635 | 170 | 635 | 0.0 | 0.0 | 100% | FILLED
+2 | B | 241 | 706 | 241 | 706 | 0.0 | 0.0 | 100% | FILLED
+3 | C | 312 | 776 | 312 | 776 | 0.0 | 0.0 | 100% | FILLED
+4 | D | 383 | 847 | 383 | 847 | 0.0 | 0.0 | 100% | FILLED
+5 | E | 454 | 918 | 454 | 918 | 0.0 | 0.0 | 100% | FILLED
+6 | A | 767 | 635 | 767 | 635 | 0.0 | 0.0 | 100% | FILLED
+7 | B | 838 | 706 | 838 | 706 | 0.0 | 0.0 | 100% | FILLED
+8 | C | 908 | 776 | 908 | 776 | 0.0 | 0.0 | 100% | FILLED
+9 | D | 979 | 847 | 979 | 847 | 0.0 | 0.0 | 100% | FILLED
+10 | E | 1050 | 918 | 1050 | 918 | 0.0 | 0.0 | 100% | FILLED
+
+## 3. Preenchimento por alternativa (imagem original)
+Q | A% | B% | C% | D% | E% | Expected | Detected | Status
+1 | 100 | 0 | 0 | 0 | 0 | A | A | FILLED
+2 | 0 | 100 | 0 | 0 | 0 | B | B | FILLED
+3 | 0 | 0 | 100 | 0 | 0 | C | C | FILLED
+4 | 0 | 0 | 0 | 100 | 0 | D | D | FILLED
+5 | 0 | 0 | 0 | 0 | 100 | E | E | FILLED
+6 | 100 | 0 | 0 | 0 | 0 | A | A | FILLED
+7 | 0 | 100 | 0 | 0 | 0 | B | B | FILLED
+8 | 0 | 0 | 100 | 0 | 0 | C | C | FILLED
+9 | 0 | 0 | 0 | 100 | 0 | D | D | FILLED
+10 | 0 | 0 | 0 | 0 | 100 | E | E | FILLED
+
+## 4. Imagem de diagnóstico — círculos nas posições de leitura (verde=preenchido, vermelho=vazio)
+[CANVAS: 1240x1754]
+── Web Worker Pipeline Result ──
+Success: true
+QR Payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+Corner markers: {"tl":{"x":63.05499760879961,"y":68.05499760879961},"tr":{"x":1176.9450023912004,"y":68.05499760879961},"bl":{"x":63.05499760879961,"y":1685.9450023912002},"br":{"x":1176.9450023912004,"y":1685.9450023912002}}
+Warnings: ["Bubble detection used: corrected image"]
+
+## 5. Imagem anotada pelo Worker (após pipeline completo)
+[CANVAS: 1240x1754]
+
+## 6. Preenchimento por alternativa (após pipeline do Worker)
+Q | A% | B% | C% | D% | E% | Expected | Detected | Status
+1 | 81 | 5 | 5 | 4 | 1 | A | A | FILLED
+2 | 6 | 89 | 4 | 3 | 0 | B | B | FILLED
+3 | 5 | 6 | 96 | 2 | 0 | C | C | FILLED
+4 | 5 | 5 | 4 | 100 | 0 | D | D | FILLED
+5 | 6 | 5 | 5 | 2 | 100 | E | E | FILLED
+6 | 100 | 4 | 5 | 5 | 5 | A | A | FILLED
+7 | 0 | 99 | 5 | 4 | 5 | B | B | FILLED
+8 | 0 | 3 | 96 | 5 | 5 | C | C | FILLED
+9 | 0 | 3 | 5 | 91 | 6 | D | D | FILLED
+10 | 0 | 3 | 5 | 5 | 84 | E | E | FILLED
+
+## 7. Respostas finais do Worker
+Q | Expected | Detected | Status | Conf | A% | B% | C% | D% | E%
+1 | A | A | filled | 81% | 81 | 5 | 5 | 4 | 1
+2 | B | B | filled | 89% | 6 | 89 | 4 | 3 | 0
+3 | C | C | filled | 96% | 5 | 6 | 96 | 2 | 0
+4 | D | D | filled | 99% | 5 | 5 | 4 | 100 | 0
+5 | E | E | filled | 99% | 6 | 5 | 5 | 2 | 100
+6 | A | A | filled | 99% | 100 | 4 | 5 | 5 | 5
+7 | B | B | filled | 99% | 0 | 99 | 5 | 4 | 5
+8 | C | C | filled | 96% | 0 | 3 | 96 | 5 | 5
+9 | D | D | filled | 91% | 0 | 3 | 5 | 91 | 6
+10 | E | E | filled | 84% | 0 | 3 | 5 | 5 | 84
+── Coordinate System Summary ──
+Generator mm→px: Math.round((mm/25.4) * 150) = DPI-based
+Reader   mm→px: (mm/210) * imageWidth = proportion-based
+At 1240px width:
+  14mm → gen=83px, reader=82.67px, diff=-0.33px
+  16mm → gen=94px, reader=94.48px, diff=0.48px
+  88mm → gen=520px, reader=519.62px, diff=-0.38px
+  7mm → gen=41px, reader=41.33px, diff=0.33px
+  12mm → gen=71px, reader=70.86px, diff=-0.14px
+  20mm → gen=118px, reader=118.10px, diff=0.10px
+  10mm → gen=59px, reader=59.05px, diff=0.05px
+
+═══════════════════════════════════════════════════════════════
+  SIMULATED REAL-WORLD PHOTO SCENARIOS
+═══════════════════════════════════════════════════════════════
+
+── A) Scaled to 800px (low-res phone photo) ──
+  Image size: 800x1132
+  QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
+  Corner markers: FOUND
+    TL: (110, 409)
+    TR: (759, 44)
+    BL: (293, 592)
+    BR: (677, 592)
+  QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+  Warnings: Bubble detection used: corrected image
+  Q1: expected=A got=— status=blank WRONG — A:0% B:0% C:9% D:0% E:8%
+  Q2: expected=B got=— status=blank WRONG — A:0% B:6% C:2% D:0% E:0%
+  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:0% D:2% E:0%
+  Q4: expected=D got=— status=blank WRONG — A:1% B:7% C:0% D:0% E:0%
+  Q5: expected=E got=A status=doubtful WRONG — A:27% B:0% C:0% D:6% E:0%
+  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:93% D:1% E:0%
+  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:2%
+  Q8: expected=C got=— status=blank WRONG — A:0% B:0% C:3% D:13% E:0%
+  Q9: expected=D got=D status=doubtful OK — A:0% B:0% C:0% D:31% E:1%
+  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  SCORE: 1/10 correct
+
+## Annotated: A) Scaled to 800px (low-res phone photo)
+[CANVAS: 1240x1754]
+
+── B) Scaled to 1500px (good phone photo) ──
+  Image size: 1500x2122
+  QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
+  Corner markers: FOUND
+    TL: (77, 83)
+    TR: (1421, 80)
+    BL: (74, 2037)
+    BR: (1424, 2040)
+  QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+  Warnings: Bubble detection used: corrected image
+  Q1: expected=A got=A status=filled OK — A:75% B:5% C:5% D:4% E:5%
+  Q2: expected=B got=B status=filled OK — A:6% B:82% C:5% D:4% E:4%
+  Q3: expected=C got=C status=filled OK — A:5% B:5% C:89% D:4% E:4%
+  Q4: expected=D got=D status=filled OK — A:5% B:5% C:4% D:95% E:3%
+  Q5: expected=E got=E status=filled OK — A:5% B:5% C:5% D:3% E:100%
+  Q6: expected=A got=A status=filled OK — A:99% B:4% C:5% D:5% E:4%
+  Q7: expected=B got=B status=filled OK — A:1% B:99% C:4% D:5% E:4%
+  Q8: expected=C got=C status=filled OK — A:0% B:2% C:98% D:4% E:4%
+  Q9: expected=D got=D status=filled OK — A:0% B:0% C:3% D:94% E:5%
+  Q10: expected=E got=E status=filled OK — A:0% B:0% C:3% D:4% E:88%
+  SCORE: 10/10 correct
+
+## Annotated: B) Scaled to 1500px (good phone photo)
+[CANVAS: 1240x1754]
+
+── C) Scaled to 800px + 3° rotation ──
+  Image size: 859x1173
+  QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
+  Corner markers: FOUND
+    TL: (148, 415)
+    TR: (757, 121)
+    BL: (321, 607)
+    BR: (705, 627)
+  QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+  Warnings: Bubble detection used: corrected image
+  Q1: expected=A got=— status=blank WRONG — A:0% B:0% C:11% D:0% E:2%
+  Q2: expected=B got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  Q4: expected=D got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  Q5: expected=E got=A status=doubtful WRONG — A:31% B:0% C:0% D:1% E:0%
+  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:74% D:0% E:0%
+  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:1% D:5% E:1%
+  Q8: expected=C got=D status=filled WRONG — A:0% B:0% C:0% D:46% E:1%
+  Q9: expected=D got=D status=filled OK — A:0% B:0% C:1% D:91% E:0%
+  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  SCORE: 1/10 correct
+
+## Annotated: C) Scaled to 800px + 3° rotation
+[CANVAS: 1240x1754]
+
+── D) Scaled to 800px + 8° rotation ──
+  Image size: 950x1233
+  QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
+  Corner markers: FOUND
+    TL: (209, 421)
+    TR: (826, 200)
+    BL: (365, 628)
+    BR: (746, 681)
+  QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+  Warnings: Bubble detection used: corrected image
+  Q1: expected=A got=— status=blank WRONG — A:0% B:0% C:13% D:0% E:2%
+  Q2: expected=B got=— status=blank WRONG — A:0% B:1% C:0% D:0% E:0%
+  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:0% D:1% E:0%
+  Q4: expected=D got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:0%
+  Q5: expected=E got=— status=blank WRONG — A:23% B:0% C:0% D:2% E:0%
+  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:58% D:1% E:1%
+  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:0% D:6% E:0%
+  Q8: expected=C got=D status=filled WRONG — A:0% B:0% C:0% D:70% E:0%
+  Q9: expected=D got=D status=filled OK — A:0% B:0% C:0% D:93% E:0%
+  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:1%
+  SCORE: 1/10 correct
+
+## Annotated: D) Scaled to 800px + 8° rotation
+[CANVAS: 1240x1754]
+
+── E) Scaled to 800px + shift 50px right, 30px down ──
+  Image size: 800x1132
+  QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
+  Corner markers: FOUND
+    TL: (160, 439)
+    TR: (748, 114)
+    BL: (343, 622)
+    BR: (727, 622)
+  QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+  Warnings: Bubble detection used: corrected image
+  Q1: expected=A got=C status=doubtful WRONG — A:0% B:0% C:25% D:0% E:6%
+  Q2: expected=B got=— status=blank WRONG — A:0% B:5% C:0% D:0% E:1%
+  Q3: expected=C got=— status=blank WRONG — A:0% B:0% C:2% D:6% E:1%
+  Q4: expected=D got=— status=blank WRONG — A:3% B:3% C:0% D:0% E:0%
+  Q5: expected=E got=A status=doubtful WRONG — A:33% B:0% C:0% D:8% E:0%
+  Q6: expected=A got=C status=filled WRONG — A:0% B:0% C:69% D:2% E:3%
+  Q7: expected=B got=— status=blank WRONG — A:0% B:0% C:5% D:7% E:0%
+  Q8: expected=C got=D status=doubtful WRONG — A:0% B:6% C:0% D:41% E:3%
+  Q9: expected=D got=D status=filled OK — A:0% B:0% C:4% D:96% E:2%
+  Q10: expected=E got=— status=blank WRONG — A:0% B:0% C:0% D:0% E:4%
+  SCORE: 1/10 correct
+
+## Annotated: E) Scaled to 800px + shift 50px right, 30px down
+[CANVAS: 1240x1754]
+
+── F) Scaled to 2000px (high-res photo) ──
+  Image size: 2000x2829
+  QR detected: YES — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef123456
+  Corner markers: FOUND
+    TL: (102, 110)
+    TR: (1896, 108)
+    BL: (99, 2717)
+    BR: (1899, 2720)
+  QR payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+  Warnings: Bubble detection used: corrected image
+  Q1: expected=A got=A status=filled OK — A:75% B:6% C:5% D:4% E:5%
+  Q2: expected=B got=B status=filled OK — A:5% B:83% C:5% D:4% E:4%
+  Q3: expected=C got=C status=filled OK — A:5% B:5% C:91% D:4% E:3%
+  Q4: expected=D got=D status=filled OK — A:5% B:5% C:4% D:97% E:2%
+  Q5: expected=E got=E status=filled OK — A:6% B:5% C:5% D:4% E:100%
+  Q6: expected=A got=A status=filled OK — A:100% B:5% C:5% D:5% E:5%
+  Q7: expected=B got=B status=filled OK — A:1% B:99% C:3% D:5% E:5%
+  Q8: expected=C got=C status=filled OK — A:0% B:2% C:98% D:5% E:5%
+  Q9: expected=D got=D status=filled OK — A:0% B:0% C:4% D:94% E:5%
+  Q10: expected=E got=E status=filled OK — A:0% B:0% C:3% D:4% E:88%
+  SCORE: 10/10 correct
+
+## Annotated: F) Scaled to 2000px (high-res photo)
+[CANVAS: 1240x1754]
+
+═══════════════════════════════════════════════════════════════
+  NO PERSPECTIVE CORRECTION — Image at non-1240 width
+═══════════════════════════════════════════════════════════════
+This simulates what happens when corner markers are NOT found:
+the reader uses proportion-based coords on the original image.
+  Q1: expected=A got=A — A:100% B:0% C:0% D:0% E:0%
+  Q2: expected=B got=B — A:0% B:100% C:0% D:0% E:0%
+  Q3: expected=C got=C — A:0% B:0% C:100% D:0% E:0%
+  Q4: expected=D got=D — A:0% B:0% C:0% D:100% E:0%
+  Q5: expected=E got=E — A:0% B:0% C:0% D:0% E:100%
+  Q6: expected=A got=A — A:100% B:0% C:0% D:0% E:0%
+  Q7: expected=B got=B — A:0% B:100% C:0% D:0% E:0%
+  Q8: expected=C got=C — A:0% B:0% C:100% D:0% E:0%
+  Q9: expected=D got=D — A:0% B:0% C:0% D:100% E:0%
+  Q10: expected=E got=E — A:0% B:0% C:0% D:0% E:100%
+  SCORE (no perspective, 800px): 10/10 correct
+
+── D) What if WRONG contours are detected as corners? ──
+On a real photo, the QR code border, text, or bubble outlines
+could be detected as corner markers, causing bad perspective transform.
+The quadrant-based selection picks the candidate closest to each corner.
+On a real photo with text/QR near corners, this can pick wrong contours.
+
+── E) Fill ratio with light/pencil marks (brightness test) ──
+The reader uses brightness < 100 to detect dark pixels.
+Light pencil marks may have brightness > 100 and be missed.
+  Q1: expected=A got=— — A:0% B:0% C:0% D:0% E:0%
+  Q2: expected=B got=— — A:0% B:0% C:0% D:0% E:0%
+  Q3: expected=C got=— — A:0% B:0% C:0% D:0% E:0%
+  Q4: expected=D got=— — A:0% B:0% C:0% D:0% E:0%
+  Q5: expected=E got=— — A:0% B:0% C:0% D:0% E:0%
+  Q6: expected=A got=— — A:0% B:0% C:0% D:0% E:0%
+  Q7: expected=B got=— — A:0% B:0% C:0% D:0% E:0%
+  Q8: expected=C got=— — A:0% B:0% C:0% D:0% E:0%
+  Q9: expected=D got=— — A:0% B:0% C:0% D:0% E:0%
+  Q10: expected=E got=— — A:0% B:0% C:0% D:0% E:0%
+  SCORE (light pencil, brightness=140): 0/10 correct
+  NOTE: brightness < 100 threshold means gray (140) fills are NOT counted as dark!
+
+  Testing with medium gray fill (brightness=100):
+  SCORE (medium gray, brightness=100): 0/10 correct
+
+  Testing with dark gray fill (brightness=80):
+  SCORE (dark gray, brightness=80): 10/10 correct

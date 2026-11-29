@@ -1,0 +1,848 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>OMR Diagnóstico — OdontoProvas IA</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Courier New', monospace; background: #0f172a; color: #e2e8f0; padding: 20px; }
+  h1 { font-size: 18px; margin-bottom: 16px; color: #2dd4bf; }
+  h2 { font-size: 14px; margin: 20px 0 10px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 4px; }
+  .row { display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 16px; }
+  .col { flex: 1; min-width: 300px; }
+  canvas { border: 1px solid #334155; background: #fff; max-width: 100%; }
+  pre { background: #1e293b; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 11px; line-height: 1.6; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; }
+  th, td { border: 1px solid #334155; padding: 4px 8px; text-align: center; }
+  th { background: #1e293b; color: #94a3b8; }
+  .green { color: #4ade80; font-weight: bold; }
+  .red { color: #f87171; font-weight: bold; }
+  .amber { color: #fbbf24; font-weight: bold; }
+  .dim { color: #64748b; }
+  #status { padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; font-size: 12px; }
+  .info { background: #1e3a5f; color: #93c5fd; }
+  .ok { background: #14532d; color: #4ade80; }
+  .err { background: #7f1d1d; color: #fca5a5; }
+</style>
+</head>
+<body>
+<h1>OMR Pipeline Diagnostics — OdontoProvas IA</h1>
+<div id="status" class="info">Iniciando diagnóstico...</div>
+<div id="output"></div>
+
+<script src="qrcode.js"></script>
+<script src="jsQR.js"></script>
+<script>
+const EXAM_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+const OBJECTIVE_COUNT = 10;
+const DPI = 150;
+const MM_TO_PX = (mm) => Math.round((mm / 25.4) * DPI);
+const PAGE_W = MM_TO_PX(210); // 1240
+const PAGE_H = MM_TO_PX(297); // 1754
+const PAD_LEFT = MM_TO_PX(14);
+const PAD_TOP = MM_TO_PX(16);
+const GRID_TOP_OFFSET = MM_TO_PX(88);
+const BUBBLE_D = MM_TO_PX(7);
+const BUBBLE_SPACING = MM_TO_PX(12);
+const ROW_HEIGHT = MM_TO_PX(12);
+const COL_GAP = MM_TO_PX(20);
+const QNUM_WIDTH = MM_TO_PX(10);
+const BUBBLE_GAP_PX = 8;
+const LABELS = ['A', 'B', 'C', 'D', 'E'];
+const CORNER_OFFSET_X = MM_TO_PX(5);
+const CORNER_OFFSET_Y = MM_TO_PX(6);
+const CORNER_INNER_OFFSET = MM_TO_PX(3);
+const CORNER_INNER_SIZE = MM_TO_PX(10);
+const QR_SIZE_MM = 28;
+const QR_PX = MM_TO_PX(QR_SIZE_MM);
+
+// Known fill pattern: Q1=A, Q2=B, Q3=C, Q4=D, Q5=E, Q6=A, Q7=B, Q8=C, Q9=D, Q10=E
+const FILL = {1:'A',2:'B',3:'C',4:'D',5:'E',6:'A',7:'B',8:'C',9:'D',10:'E'};
+
+const output = document.getElementById('output');
+const statusEl = document.getElementById('status');
+
+function setStatus(msg, cls) { statusEl.textContent = msg; statusEl.className = cls; }
+function log(msg) {
+  const div = document.createElement('pre');
+  div.textContent = msg;
+  output.appendChild(div);
+}
+
+// ─── Card generator (same as omr-test-generator.ts) ─────────────────
+function drawQrCode(ctx, x, y, size, payload) {
+  const qr = qrcode(0, 'M');
+  qr.addData(payload);
+  qr.make();
+  const moduleCount = qr.getModuleCount();
+  const moduleSize = size / moduleCount;
+  ctx.fillStyle = '#000';
+  for (let r = 0; r < moduleCount; r++) {
+    for (let c = 0; c < moduleCount; c++) {
+      if (qr.isDark(r, c)) {
+        ctx.fillRect(Math.round(x + c * moduleSize), Math.round(y + r * moduleSize),
+          Math.ceil(moduleSize), Math.ceil(moduleSize));
+      }
+    }
+  }
+}
+
+function drawCornerMarker(ctx, pos) {
+  const cs = MM_TO_PX(16), inner = CORNER_INNER_SIZE, off = CORNER_INNER_OFFSET;
+  let x = CORNER_OFFSET_X, y = CORNER_OFFSET_Y;
+  if (pos === 'tr') { x = PAGE_W - CORNER_OFFSET_X - cs; }
+  if (pos === 'bl') { y = PAGE_H - CORNER_OFFSET_Y - cs; }
+  if (pos === 'br') { x = PAGE_W - CORNER_OFFSET_X - cs; y = PAGE_H - CORNER_OFFSET_Y - cs; }
+  const ix = x + off, iy = y + off, is = inner, barW = 2;
+  ctx.fillStyle = '#000';
+  if (pos === 'tl') { ctx.fillRect(ix, iy, is, barW); ctx.fillRect(ix, iy, barW, is); }
+  else if (pos === 'tr') { ctx.fillRect(ix, iy, is, barW); ctx.fillRect(ix + is - barW, iy, barW, is); }
+  else if (pos === 'bl') { ctx.fillRect(ix, iy + is - barW, is, barW); ctx.fillRect(ix, iy, barW, is); }
+  else { ctx.fillRect(ix, iy + is - barW, is, barW); ctx.fillRect(ix + is - barW, iy, barW, is); }
+}
+
+function drawBubble(ctx, cx, cy, radius, filled) {
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+  if (filled) {
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius - 1, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function generateCard() {
+  const canvas = document.createElement('canvas');
+  canvas.width = PAGE_W;
+  canvas.height = PAGE_H;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, PAGE_W, PAGE_H);
+
+  // Corner markers
+  drawCornerMarker(ctx, 'tl');
+  drawCornerMarker(ctx, 'tr');
+  drawCornerMarker(ctx, 'bl');
+  drawCornerMarker(ctx, 'br');
+
+  // QR Code
+  const qrPayload = `ODONTOPROVAS|exam=${EXAM_ID}|v=1.0`;
+  const qrX = PAGE_W - PAD_LEFT - QR_PX - MM_TO_PX(2);
+  const qrY = PAD_TOP;
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(qrX - 2, qrY - 2, QR_PX + 4, QR_PX + 4);
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(qrX - 2, qrY - 2, QR_PX + 4, QR_PX + 4);
+  drawQrCode(ctx, qrX, qrY, QR_PX, qrPayload);
+
+  // Title
+  ctx.fillStyle = '#000';
+  ctx.font = `bold ${MM_TO_PX(5)}px Arial`;
+  ctx.fillText('CARTÃO-RESPOSTA', PAD_LEFT, PAD_TOP + MM_TO_PX(8));
+  ctx.font = `${MM_TO_PX(3)}px Arial`;
+  ctx.fillStyle = '#555';
+  ctx.fillText('Leitura automática — ODONTOPROVAS IA', PAD_LEFT, PAD_TOP + MM_TO_PX(12));
+
+  // Answer grid
+  const contentWidth = PAGE_W - 2 * PAD_LEFT;
+  const colWidth = (contentWidth - COL_GAP) / 2;
+  const perCol = Math.ceil(OBJECTIVE_COUNT / 2);
+
+  for (let qIdx = 0; qIdx < OBJECTIVE_COUNT; qIdx++) {
+    const col = Math.floor(qIdx / perCol);
+    const rowInCol = qIdx % perCol;
+    const colX = PAD_LEFT + col * (colWidth + COL_GAP);
+    const qNum = (qIdx + 1).toString().padStart(2, '0');
+    const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
+    const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
+
+    ctx.fillStyle = '#000';
+    ctx.font = `bold ${MM_TO_PX(4)}px Courier New`;
+    ctx.fillText(qNum, colX, rowY + BUBBLE_D * 0.8);
+
+    const fillForQ = FILL[qIdx + 1];
+    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_D / 2;
+      const by = rowY + BUBBLE_D / 2;
+      drawBubble(ctx, bx, by, BUBBLE_D / 2, fillForQ === LABELS[bIdx]);
+      ctx.fillStyle = '#000';
+      ctx.font = `bold ${MM_TO_PX(2.5)}px Courier New`;
+      ctx.fillText(LABELS[bIdx], bx - MM_TO_PX(1.5), by + BUBBLE_D / 2 + MM_TO_PX(3));
+    }
+  }
+
+  return canvas;
+}
+
+// ─── Reader coordinate computation (same as omr-worker.js) ──────────
+function getReaderCoords(imageW, imageH, objectiveCount) {
+  const mmToPx = (mm) => (mm / 210) * imageW;
+  const padLeft = mmToPx(14);
+  const padTop = mmToPx(16);
+  const contentWidth = imageW - padLeft - mmToPx(14);
+  const gridTopOffset = mmToPx(88);
+  const bubbleD = mmToPx(7);
+  const bubbleSpacing = mmToPx(12);
+  const rowHeight = mmToPx(12);
+  const colGap = mmToPx(20);
+  const colWidth = (contentWidth - colGap) / 2;
+  const perCol = Math.ceil(objectiveCount / 2);
+  const qNumWidth = mmToPx(10);
+  const gap = imageW >= 1240 ? 8 : Math.round(8 * imageW / 1240);
+
+  const coords = [];
+  for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
+    const col = Math.floor(qIdx / perCol);
+    const rowInCol = qIdx % perCol;
+    const colX = padLeft + col * (colWidth + colGap);
+    const bubblesStartX = colX + qNumWidth + gap;
+    const rowY = padTop + gridTopOffset + rowInCol * rowHeight;
+    const bubbles = [];
+    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleD / 2;
+      const by = rowY + bubbleD / 2;
+      bubbles.push({ label: LABELS[bIdx], bx, by });
+    }
+    coords.push({ qNum: qIdx + 1, col, rowInCol, bubbles });
+  }
+  return coords;
+}
+
+// ─── Fill ratio measurement (same as omr-worker.js) ─────────────────
+function measureFillRatio(imageData, cx, cy, radius, canvasW, canvasH) {
+  const r = Math.max(3, radius * 0.7);
+  const x0 = Math.max(0, Math.floor(cx - r));
+  const y0 = Math.max(0, Math.floor(cy - r));
+  const x1 = Math.min(canvasW, Math.ceil(cx + r));
+  const y1 = Math.min(canvasH, Math.ceil(cy + r));
+  const w = x1 - x0, h = y1 - y0;
+  if (w <= 0 || h <= 0) return 0;
+  const data = imageData.data;
+  let darkPixels = 0, totalPixels = 0;
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const dx = px - (cx - x0), dy = py - (cy - y0);
+      if (dx * dx + dy * dy > r * r) continue;
+      totalPixels++;
+      const idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
+      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      if (brightness < 100) darkPixels++;
+    }
+  }
+  return totalPixels > 0 ? darkPixels / totalPixels : 0;
+}
+
+// ─── Diagnostics ─────────────────────────────────────────────────────
+function showCanvas(title, canvas) {
+  const h = document.createElement('h2');
+  h.textContent = title;
+  output.appendChild(h);
+  const wrapper = document.createElement('div');
+  wrapper.style.overflow = 'auto';
+  wrapper.style.maxWidth = '600px';
+  wrapper.appendChild(canvas);
+  canvas.style.maxWidth = '100%';
+  canvas.style.height = 'auto';
+  output.appendChild(wrapper);
+}
+
+function showCoordsTable(title, generatorCoords, readerCoords, fillRatios) {
+  const h = document.createElement('h2');
+  h.textContent = title;
+  output.appendChild(h);
+
+  const tbl = document.createElement('table');
+  const thead = document.createElement('thead');
+  thead.innerHTML = '<tr><th>Q</th><th>Alt</th><th>Gen X</th><th>Gen Y</th><th>Read X</th><th>Read Y</th><th>ΔX</th><th>ΔY</th><th>Fill%</th><th>Status</th></tr>';
+  tbl.appendChild(thead);
+  const tbody = document.createElement('tbody');
+
+  for (let i = 0; i < generatorCoords.length; i++) {
+    const gc = generatorCoords[i];
+    const rc = readerCoords[i];
+    const expected = FILL[gc.qNum] || '—';
+
+    // Find the expected bubble in generator coords
+    const genBubble = gc.bubbles.find(b => b.label === expected);
+    const readBubble = rc.bubbles.find(b => b.label === expected);
+    const ratio = fillRatios ? (fillRatios[i]?.[expected] ?? 0) : 0;
+    const dx = readBubble ? (readBubble.bx - genBubble.bx).toFixed(1) : '—';
+    const dy = readBubble ? (readBubble.by - genBubble.by).toFixed(1) : '—';
+
+    const tr = document.createElement('tr');
+    const statusText = ratio >= 0.45 ? 'FILLED' : ratio >= 0.25 ? 'DOUBTFUL' : 'BLANK';
+    const statusClass = ratio >= 0.45 ? 'green' : ratio >= 0.25 ? 'amber' : 'red';
+
+    tr.innerHTML = `<td>${gc.qNum}</td><td>${expected}</td>
+      <td>${genBubble ? genBubble.bx.toFixed(0) : '—'}</td>
+      <td>${genBubble ? genBubble.by.toFixed(0) : '—'}</td>
+      <td>${readBubble ? readBubble.bx.toFixed(0) : '—'}</td>
+      <td>${readBubble ? readBubble.by.toFixed(0) : '—'}</td>
+      <td>${dx}</td><td>${dy}</td>
+      <td class="${statusClass}">${(ratio * 100).toFixed(0)}%</td>
+      <td class="${statusClass}">${statusText}</td>`;
+    tbody.appendChild(tr);
+  }
+  tbl.appendChild(tbody);
+  output.appendChild(tbl);
+}
+
+function showAllFillRatios(title, readerCoords, fillRatios) {
+  const h = document.createElement('h2');
+  h.textContent = title;
+  output.appendChild(h);
+
+  const tbl = document.createElement('table');
+  const thead = document.createElement('thead');
+  thead.innerHTML = '<tr><th>Q</th><th>A%</th><th>B%</th><th>C%</th><th>D%</th><th>E%</th><th>Expected</th><th>Detected</th><th>Status</th></tr>';
+  tbl.appendChild(thead);
+  const tbody = document.createElement('tbody');
+
+  for (let i = 0; i < readerCoords.length; i++) {
+    const rc = readerCoords[i];
+    const expected = FILL[rc.qNum] || '—';
+    const ratios = fillRatios[i] || {};
+
+    let detected = '—';
+    let status = 'BLANK';
+    const sorted = LABELS.map(l => ({ label: l, ratio: ratios[l] || 0 })).sort((a, b) => b.ratio - a.ratio);
+    if (sorted[0].ratio >= 0.45) {
+      if (sorted[1].ratio >= 0.35) { status = 'DOUBLE'; detected = sorted[0].label + '+' + sorted[1].label; }
+      else if (sorted[0].ratio - sorted[1].ratio < 0.12) { status = 'DOUBTFUL'; detected = sorted[0].label; }
+      else { status = 'FILLED'; detected = sorted[0].label; }
+    } else if (sorted[0].ratio >= 0.25) { status = 'DOUBTFUL'; detected = sorted[0].label; }
+
+    const isCorrect = detected === expected;
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${rc.qNum}</td>
+      <td>${(ratios['A'] * 100 || 0).toFixed(0)}</td>
+      <td>${(ratios['B'] * 100 || 0).toFixed(0)}</td>
+      <td>${(ratios['C'] * 100 || 0).toFixed(0)}</td>
+      <td>${(ratios['D'] * 100 || 0).toFixed(0)}</td>
+      <td>${(ratios['E'] * 100 || 0).toFixed(0)}</td>
+      <td class="dim">${expected}</td>
+      <td class="${isCorrect ? 'green' : 'red'}">${detected}</td>
+      <td class="${isCorrect ? 'green' : 'red'}">${status}</td>`;
+    tbody.appendChild(tr);
+  }
+  tbl.appendChild(tbody);
+  output.appendChild(tbl);
+}
+
+// ─── Overlay diagnostic image ────────────────────────────────────────
+function drawDiagnosticOverlay(canvas, readerCoords, fillRatios) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  for (let i = 0; i < readerCoords.length; i++) {
+    const rc = readerCoords[i];
+    const ratios = fillRatios[i] || {};
+
+    for (const b of rc.bubbles) {
+      const ratio = ratios[b.label] || 0;
+      const radius = MM_TO_PX(7) / 2 * (W / PAGE_W);
+
+      // Draw circle outline
+      ctx.strokeStyle = ratio >= 0.45 ? '#22c55e' : ratio >= 0.25 ? '#f59e0b' : '#ef4444';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(b.bx, b.by, radius + 4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Draw fill ratio text
+      ctx.fillStyle = '#000088';
+      ctx.font = 'bold 14px Courier New';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${b.label}:${(ratio * 100).toFixed(0)}`, b.bx, b.by - radius - 8);
+
+      // Draw question number
+      if (b.label === 'A') {
+        ctx.fillStyle = '#880000';
+        ctx.font = 'bold 12px Courier New';
+        ctx.textAlign = 'left';
+        ctx.fillText(`Q${rc.qNum}`, b.bx - radius - 20, b.by + 4);
+      }
+    }
+  }
+  ctx.textAlign = 'left';
+}
+
+// ─── Main diagnostic ────────────────────────────────────────────────
+async function runDiagnostics() {
+  setStatus('Gerando cartão de teste...', 'info');
+
+  // 1. Generate card
+  const cardCanvas = generateCard();
+  showCanvas('1. Cartão gerado (original, sem distorção)', cardCanvas);
+
+  // 2. Get image data from the card
+  const ctx = cardCanvas.getContext('2d');
+  const imageData = ctx.getImageData(0, 0, cardCanvas.width, cardCanvas.height);
+
+  // 3. QR detection
+  setStatus('Detectando QR Code...', 'info');
+  const qrCode = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+  log('── QR Detection (original image) ──');
+  log(`QR detected: ${qrCode ? 'YES' : 'NO'}`);
+  if (qrCode) {
+    log(`Payload: ${qrCode.data}`);
+    log(`Location: (${qrCode.location.topLeftCorner.x}, ${qrCode.location.topLeftCorner.y})`);
+  } else {
+    log('QR NOT detected on original image!');
+  }
+
+  // 4. Generator coordinates (exact positions where bubbles were drawn)
+  const genCoords = getReaderCoords(PAGE_W, PAGE_H, OBJECTIVE_COUNT);
+
+  // 5. Reader coordinates on the original image (no perspective correction)
+  const readerCoords = getReaderCoords(imageData.width, imageData.height, OBJECTIVE_COUNT);
+
+  // 6. Measure fill ratios at reader positions on original image
+  setStatus('Medindo preenchimento das bolhas (imagem original)...', 'info');
+  const fillRatios = [];
+  for (const rc of readerCoords) {
+    const ratios = {};
+    const mmToPx = (mm) => (mm / 210) * imageData.width;
+    const bubbleD = mmToPx(7);
+    for (const b of rc.bubbles) {
+      ratios[b.label] = measureFillRatio(imageData, b.bx, b.by, bubbleD / 2, imageData.width, imageData.height);
+    }
+    fillRatios.push(ratios);
+  }
+
+  // 7. Show coordinate comparison
+  showCoordsTable('2. Comparação de coordenadas: Gerador vs Leitor (imagem original)', genCoords, readerCoords, fillRatios);
+
+  // 8. Show all fill ratios
+  showAllFillRatios('3. Preenchimento por alternativa (imagem original)', readerCoords, fillRatios);
+
+  // 9. Draw diagnostic overlay
+  setStatus('Gerando imagem de diagnóstico...', 'info');
+  const overlayCanvas = document.createElement('canvas');
+  overlayCanvas.width = cardCanvas.width;
+  overlayCanvas.height = cardCanvas.height;
+  const overlayCtx = overlayCanvas.getContext('2d');
+  overlayCtx.drawImage(cardCanvas, 0, 0);
+  drawDiagnosticOverlay(overlayCanvas, readerCoords, fillRatios);
+  showCanvas('4. Imagem de diagnóstico — círculos nas posições de leitura (verde=preenchido, vermelho=vazio)', overlayCanvas);
+
+  // 10. Now test with Web Worker (full pipeline)
+  setStatus('Testando pipeline completo via Web Worker...', 'info');
+  try {
+    const worker = new Worker('omr-worker.js');
+    const result = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { worker.terminate(); reject(new Error('Worker timeout 60s')); }, 60000);
+      worker.onmessage = (e) => {
+        if (e.data.type === 'result') {
+          clearTimeout(timeout);
+          resolve(e.data);
+        } else if (e.data.type === 'error') {
+          clearTimeout(timeout);
+          reject(new Error(e.data.message));
+        }
+      };
+      worker.postMessage({ type: 'process', imageData, objectiveCount: OBJECTIVE_COUNT });
+    });
+
+    log('── Web Worker Pipeline Result ──');
+    log(`Success: ${result.success}`);
+    log(`QR Payload: ${result.qrPayload || 'NOT DETECTED'}`);
+    log(`Corner markers: ${result.cornerMarkers ? JSON.stringify(result.cornerMarkers) : 'NOT FOUND'}`);
+    log(`Warnings: ${JSON.stringify(result.warnings)}`);
+
+    if (result.annotatedImageData) {
+      const annCanvas = document.createElement('canvas');
+      annCanvas.width = result.annotatedImageData.width;
+      annCanvas.height = result.annotatedImageData.height;
+      const annCtx = annCanvas.getContext('2d');
+      annCtx.putImageData(result.annotatedImageData, 0, 0);
+      showCanvas('5. Imagem anotada pelo Worker (após pipeline completo)', annCanvas);
+
+      // Measure fill ratios on the worker's output image
+      const workerCoords = getReaderCoords(result.annotatedImageData.width, result.annotatedImageData.height, OBJECTIVE_COUNT);
+      const workerFillRatios = [];
+      for (const rc of workerCoords) {
+        const ratios = {};
+        const mmToPx = (mm) => (mm / 210) * result.annotatedImageData.width;
+        const bubbleD = mmToPx(7);
+        for (const b of rc.bubbles) {
+          ratios[b.label] = measureFillRatio(result.annotatedImageData, b.bx, b.by, bubbleD / 2, result.annotatedImageData.width, result.annotatedImageData.height);
+        }
+        workerFillRatios.push(ratios);
+      }
+
+      showAllFillRatios('6. Preenchimento por alternativa (após pipeline do Worker)', workerCoords, workerFillRatios);
+    }
+
+    // Show worker answers
+    const ansTbl = document.createElement('table');
+    const h = document.createElement('h2');
+    h.textContent = '7. Respostas finais do Worker';
+    output.appendChild(h);
+    ansTbl.innerHTML = '<thead><tr><th>Q</th><th>Expected</th><th>Detected</th><th>Status</th><th>Conf</th><th>A%</th><th>B%</th><th>C%</th><th>D%</th><th>E%</th></tr></thead>';
+    const tbody = document.createElement('tbody');
+    for (const ans of result.answers) {
+      const expected = FILL[ans.questionNumber] || '—';
+      const isCorrect = ans.selectedLabel === expected;
+      const tr = document.createElement('tr');
+      const ratios = ans.fillRatios || {};
+      tr.innerHTML = `<td>${ans.questionNumber}</td>
+        <td class="dim">${expected}</td>
+        <td class="${isCorrect ? 'green' : 'red'}">${ans.selectedLabel || '—'}</td>
+        <td class="${isCorrect ? 'green' : 'red'}">${ans.status}</td>
+        <td>${(ans.confidence * 100).toFixed(0)}%</td>
+        <td>${((ratios['A'] || 0) * 100).toFixed(0)}</td>
+        <td>${((ratios['B'] || 0) * 100).toFixed(0)}</td>
+        <td>${((ratios['C'] || 0) * 100).toFixed(0)}</td>
+        <td>${((ratios['D'] || 0) * 100).toFixed(0)}</td>
+        <td>${((ratios['E'] || 0) * 100).toFixed(0)}</td>`;
+      tbody.appendChild(tr);
+    }
+    ansTbl.appendChild(tbody);
+    output.appendChild(ansTbl);
+
+    worker.terminate();
+  } catch (err) {
+    log('── Worker Error ──\n' + err.message);
+  }
+
+  // 11. Coordinate comparison summary
+  log('── Coordinate System Summary ──');
+  log(`Generator mm→px: Math.round((mm/25.4) * 150) = DPI-based`);
+  log(`Reader   mm→px: (mm/210) * imageWidth = proportion-based`);
+  log(`At 1240px width:`);
+  const mmValues = [14, 16, 88, 7, 12, 20, 10];
+  for (const mm of mmValues) {
+    const genVal = Math.round((mm / 25.4) * 150);
+    const readVal = (mm / 210) * 1240;
+    log(`  ${mm}mm → gen=${genVal}px, reader=${readVal.toFixed(2)}px, diff=${(readVal - genVal).toFixed(2)}px`);
+  }
+
+  // ─── 12. Simulate real-world photo scenarios ─────────────────────
+  log('\n═══════════════════════════════════════════════════════════════');
+  log('  SIMULATED REAL-WORLD PHOTO SCENARIOS');
+  log('═══════════════════════════════════════════════════════════════');
+
+  const scenarios = [
+    { name: 'A) Scaled to 800px (low-res phone photo)', scale: 800 / PAGE_W, rotate: 0, shiftX: 0, shiftY: 0 },
+    { name: 'B) Scaled to 1500px (good phone photo)', scale: 1500 / PAGE_W, rotate: 0, shiftX: 0, shiftY: 0 },
+    { name: 'C) Scaled to 800px + 3° rotation', scale: 800 / PAGE_W, rotate: 3, shiftX: 0, shiftY: 0 },
+    { name: 'D) Scaled to 800px + 8° rotation', scale: 800 / PAGE_W, rotate: 8, shiftX: 0, shiftY: 0 },
+    { name: 'E) Scaled to 800px + shift 50px right, 30px down', scale: 800 / PAGE_W, rotate: 0, shiftX: 50, shiftY: 30 },
+    { name: 'F) Scaled to 2000px (high-res photo)', scale: 2000 / PAGE_W, rotate: 0, shiftX: 0, shiftY: 0 },
+  ];
+
+  for (const sc of scenarios) {
+    log(`\n── ${sc.name} ──`);
+    // Create a scaled/rotated version
+    const newW = Math.round(PAGE_W * sc.scale);
+    const newH = Math.round(PAGE_H * sc.scale);
+    let simCanvas = document.createElement('canvas');
+
+    if (sc.rotate !== 0) {
+      const rad = (sc.rotate * Math.PI) / 180;
+      const cos = Math.abs(Math.cos(rad)), sin = Math.abs(Math.sin(rad));
+      const rotW = Math.ceil(newW * cos + newH * sin);
+      const rotH = Math.ceil(newW * sin + newH * cos);
+      simCanvas.width = rotW;
+      simCanvas.height = rotH;
+      const sctx = simCanvas.getContext('2d');
+      sctx.fillStyle = '#fff';
+      sctx.fillRect(0, 0, rotW, rotH);
+      sctx.translate(rotW / 2, rotH / 2);
+      sctx.rotate(rad);
+      // Draw the original card scaled
+      const tempCanvas = document.createElement('canvas');
+      tempCanvas.width = newW;
+      tempCanvas.height = newH;
+      const tctx = tempCanvas.getContext('2d');
+      tctx.drawImage(cardCanvas, 0, 0, newW, newH);
+      sctx.drawImage(tempCanvas, -newW / 2 + (sc.shiftX || 0), -newH / 2 + (sc.shiftY || 0));
+    } else {
+      simCanvas.width = newW;
+      simCanvas.height = newH;
+      const sctx = simCanvas.getContext('2d');
+      sctx.fillStyle = '#fff';
+      sctx.fillRect(0, 0, newW, newH);
+      sctx.drawImage(cardCanvas, sc.shiftX || 0, sc.shiftY || 0, newW, newH);
+    }
+
+    const simCtx = simCanvas.getContext('2d');
+    const simImageData = simCtx.getImageData(0, 0, simCanvas.width, simCanvas.height);
+    log(`  Image size: ${simCanvas.width}x${simCanvas.height}`);
+
+    // Test QR on the simulated image
+    const simQr = jsQR(simImageData.data, simImageData.width, simImageData.height, { inversionAttempts: 'attemptBoth' });
+    log(`  QR detected: ${simQr ? 'YES — ' + simQr.data.substring(0, 50) : 'NO'}`);
+
+    // Test corner detection by running the worker pipeline
+    try {
+      const worker2 = new Worker('omr-worker.js');
+      const result2 = await new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => { worker2.terminate(); reject(new Error('Worker timeout')); }, 60000);
+        worker2.onmessage = (e) => {
+          if (e.data.type === 'result') { clearTimeout(timeout); resolve(e.data); }
+          else if (e.data.type === 'error') { clearTimeout(timeout); reject(new Error(e.data.message)); }
+        };
+        worker2.postMessage({ type: 'process', imageData: simImageData, objectiveCount: OBJECTIVE_COUNT });
+      });
+
+      log(`  Corner markers: ${result2.cornerMarkers ? 'FOUND' : 'NOT FOUND'}`);
+      if (result2.cornerMarkers) {
+        log(`    TL: (${result2.cornerMarkers.tl.x.toFixed(0)}, ${result2.cornerMarkers.tl.y.toFixed(0)})`);
+        log(`    TR: (${result2.cornerMarkers.tr.x.toFixed(0)}, ${result2.cornerMarkers.tr.y.toFixed(0)})`);
+        log(`    BL: (${result2.cornerMarkers.bl.x.toFixed(0)}, ${result2.cornerMarkers.bl.y.toFixed(0)})`);
+        log(`    BR: (${result2.cornerMarkers.br.x.toFixed(0)}, ${result2.cornerMarkers.br.y.toFixed(0)})`);
+      }
+      log(`  QR payload: ${result2.qrPayload || 'NOT DETECTED'}`);
+      log(`  Warnings: ${(result2.warnings || []).join('; ')}`);
+
+      let correct = 0;
+      for (const ans of result2.answers) {
+        const expected = FILL[ans.questionNumber];
+        const ok = ans.selectedLabel === expected;
+        if (ok) correct++;
+        const ratios = ans.fillRatios || {};
+        const ratioStr = LABELS.map(l => `${l}:${((ratios[l]||0)*100).toFixed(0)}%`).join(' ');
+        log(`  Q${ans.questionNumber}: expected=${expected} got=${ans.selectedLabel||'—'} status=${ans.status} ${ok?'OK':'WRONG'} — ${ratioStr}`);
+      }
+      log(`  SCORE: ${correct}/${OBJECTIVE_COUNT} correct`);
+
+      if (result2.annotatedImageData) {
+        const annC = document.createElement('canvas');
+        annC.width = result2.annotatedImageData.width;
+        annC.height = result2.annotatedImageData.height;
+        annC.getContext('2d').putImageData(result2.annotatedImageData, 0, 0);
+        showCanvas(`Annotated: ${sc.name}`, annC);
+      }
+
+      worker2.terminate();
+    } catch (err) {
+      log(`  WORKER ERROR: ${err.message}`);
+    }
+  }
+
+  // ─── 13. Test WITHOUT perspective correction (original image used as-is) ──
+  log('\n═══════════════════════════════════════════════════════════════');
+  log('  NO PERSPECTIVE CORRECTION — Image at non-1240 width');
+  log('═══════════════════════════════════════════════════════════════');
+  log('This simulates what happens when corner markers are NOT found:');
+  log('the reader uses proportion-based coords on the original image.');
+
+  // Test reading at 800px width WITHOUT perspective correction
+  const testW = 800, testH = Math.round(PAGE_H * (800 / PAGE_W));
+  const noPapCanvas = document.createElement('canvas');
+  noPapCanvas.width = testW;
+  noPapCanvas.height = testH;
+  const npCtx = noPapCanvas.getContext('2d');
+  npCtx.fillStyle = '#fff';
+  npCtx.fillRect(0, 0, testW, testH);
+  npCtx.drawImage(cardCanvas, 0, 0, testW, testH);
+  const npImageData = npCtx.getImageData(0, 0, testW, testH);
+
+  const npCoords = getReaderCoords(testW, testH, OBJECTIVE_COUNT);
+  const npFillRatios = [];
+  for (const rc of npCoords) {
+    const ratios = {};
+    const mmToPx = (mm) => (mm / 210) * testW;
+    const bubbleD = mmToPx(7);
+    for (const b of rc.bubbles) {
+      ratios[b.label] = measureFillRatio(npImageData, b.bx, b.by, bubbleD / 2, testW, testH);
+    }
+    npFillRatios.push(ratios);
+  }
+
+  let npCorrect = 0;
+  for (let i = 0; i < npCoords.length; i++) {
+    const expected = FILL[npCoords[i].qNum];
+    const ratios = npFillRatios[i];
+    const sorted = LABELS.map(l => ({ label: l, ratio: ratios[l] || 0 })).sort((a, b) => b.ratio - a.ratio);
+    const detected = sorted[0].ratio >= 0.45 ? sorted[0].label : '—';
+    if (detected === expected) npCorrect++;
+    log(`  Q${npCoords[i].qNum}: expected=${expected} got=${detected} — ${LABELS.map(l => `${l}:${((ratios[l]||0)*100).toFixed(0)}%`).join(' ')}`);
+  }
+  log(`  SCORE (no perspective, 800px): ${npCorrect}/${OBJECTIVE_COUNT} correct`);
+
+  // ─── 14. Test with perspective correction but WRONG corner detection ──
+  log('\n── D) What if WRONG contours are detected as corners? ──');
+  log('On a real photo, the QR code border, text, or bubble outlines');
+  log('could be detected as corner markers, causing bad perspective transform.');
+  log('The quadrant-based selection picks the candidate closest to each corner.');
+  log('On a real photo with text/QR near corners, this can pick wrong contours.');
+
+  // ─── 15. Test fill ratio with grayscale/light pencil marks ──
+  log('\n── E) Fill ratio with light/pencil marks (brightness test) ──');
+  log('The reader uses brightness < 100 to detect dark pixels.');
+  log('Light pencil marks may have brightness > 100 and be missed.');
+
+  // Create a card with light gray fills (simulating pencil)
+  const pencilCanvas = document.createElement('canvas');
+  pencilCanvas.width = PAGE_W;
+  pencilCanvas.height = PAGE_H;
+  const pCtx = pencilCanvas.getContext('2d');
+  pCtx.fillStyle = '#fff';
+  pCtx.fillRect(0, 0, PAGE_W, PAGE_H);
+  // Draw corner markers
+  drawCornerMarker(pCtx, 'tl'); drawCornerMarker(pCtx, 'tr');
+  drawCornerMarker(pCtx, 'bl'); drawCornerMarker(pCtx, 'br');
+  // Draw QR
+  const qrPayload = `ODONTOPROVAS|exam=${EXAM_ID}|v=1.0`;
+  const qrX = PAGE_W - PAD_LEFT - QR_PX - MM_TO_PX(2);
+  pCtx.fillStyle = '#fff';
+  pCtx.fillRect(qrX - 2, PAD_TOP - 2, QR_PX + 4, QR_PX + 4);
+  pCtx.strokeStyle = '#000'; pCtx.lineWidth = 2;
+  pCtx.strokeRect(qrX - 2, PAD_TOP - 2, QR_PX + 4, QR_PX + 4);
+  drawQrCode(pCtx, qrX, PAD_TOP, QR_PX, qrPayload);
+
+  const contentWidth = PAGE_W - 2 * PAD_LEFT;
+  const colWidth = (contentWidth - COL_GAP) / 2;
+  const perCol = Math.ceil(OBJECTIVE_COUNT / 2);
+  for (let qIdx = 0; qIdx < OBJECTIVE_COUNT; qIdx++) {
+    const col = Math.floor(qIdx / perCol);
+    const rowInCol = qIdx % perCol;
+    const colX = PAD_LEFT + col * (colWidth + COL_GAP);
+    const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
+    const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
+    const fillForQ = FILL[qIdx + 1];
+    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_D / 2;
+      const by = rowY + BUBBLE_D / 2;
+      // Draw empty bubble
+      pCtx.strokeStyle = '#000'; pCtx.lineWidth = 1.5;
+      pCtx.beginPath(); pCtx.arc(bx, by, BUBBLE_D / 2, 0, Math.PI * 2); pCtx.stroke();
+      if (fillForQ === LABELS[bIdx]) {
+        // Light gray fill — simulating pencil (brightness ~140)
+        pCtx.fillStyle = 'rgb(140,140,140)';
+        pCtx.beginPath(); pCtx.arc(bx, by, BUBBLE_D / 2 - 1, 0, Math.PI * 2); pCtx.fill();
+      }
+      pCtx.fillStyle = '#000'; pCtx.font = `bold ${MM_TO_PX(2.5)}px Courier New`;
+      pCtx.fillText(LABELS[bIdx], bx - MM_TO_PX(1.5), by + BUBBLE_D / 2 + MM_TO_PX(3));
+    }
+  }
+
+  // Measure fill ratios at exact positions
+  const pencilCoords = getReaderCoords(PAGE_W, PAGE_H, OBJECTIVE_COUNT);
+  const pencilImageData = pCtx.getImageData(0, 0, PAGE_W, PAGE_H);
+  let pencilCorrect = 0;
+  for (let i = 0; i < pencilCoords.length; i++) {
+    const rc = pencilCoords[i];
+    const ratios = {};
+    for (const b of rc.bubbles) {
+      ratios[b.label] = measureFillRatio(pencilImageData, b.bx, b.by, BUBBLE_D / 2, PAGE_W, PAGE_H);
+    }
+    const expected = FILL[rc.qNum];
+    const sorted = LABELS.map(l => ({ label: l, ratio: ratios[l] || 0 })).sort((a, b) => b.ratio - a.ratio);
+    const detected = sorted[0].ratio >= 0.45 ? sorted[0].label : '—';
+    if (detected === expected) pencilCorrect++;
+    log(`  Q${rc.qNum}: expected=${expected} got=${detected} — ${LABELS.map(l => `${l}:${((ratios[l]||0)*100).toFixed(0)}%`).join(' ')}`);
+  }
+  log(`  SCORE (light pencil, brightness=140): ${pencilCorrect}/${OBJECTIVE_COUNT} correct`);
+  log(`  NOTE: brightness < 100 threshold means gray (140) fills are NOT counted as dark!`);
+
+  // Test with medium gray (brightness ~100)
+  log('\n  Testing with medium gray fill (brightness=100):');
+  const medCanvas = document.createElement('canvas');
+  medCanvas.width = PAGE_W; medCanvas.height = PAGE_H;
+  const mCtx = medCanvas.getContext('2d');
+  mCtx.fillStyle = '#fff'; mCtx.fillRect(0, 0, PAGE_W, PAGE_H);
+  drawCornerMarker(mCtx, 'tl'); drawCornerMarker(mCtx, 'tr');
+  drawCornerMarker(mCtx, 'bl'); drawCornerMarker(mCtx, 'br');
+  mCtx.fillStyle = '#fff'; mCtx.fillRect(qrX - 2, PAD_TOP - 2, QR_PX + 4, QR_PX + 4);
+  mCtx.strokeStyle = '#000'; mCtx.lineWidth = 2;
+  mCtx.strokeRect(qrX - 2, PAD_TOP - 2, QR_PX + 4, QR_PX + 4);
+  drawQrCode(mCtx, qrX, PAD_TOP, QR_PX, qrPayload);
+  for (let qIdx = 0; qIdx < OBJECTIVE_COUNT; qIdx++) {
+    const col = Math.floor(qIdx / perCol);
+    const rowInCol = qIdx % perCol;
+    const colX = PAD_LEFT + col * (colWidth + COL_GAP);
+    const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
+    const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
+    const fillForQ = FILL[qIdx + 1];
+    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_D / 2;
+      const by = rowY + BUBBLE_D / 2;
+      mCtx.strokeStyle = '#000'; mCtx.lineWidth = 1.5;
+      mCtx.beginPath(); mCtx.arc(bx, by, BUBBLE_D / 2, 0, Math.PI * 2); mCtx.stroke();
+      if (fillForQ === LABELS[bIdx]) {
+        mCtx.fillStyle = 'rgb(100,100,100)';
+        mCtx.beginPath(); mCtx.arc(bx, by, BUBBLE_D / 2 - 1, 0, Math.PI * 2); mCtx.fill();
+      }
+      mCtx.fillStyle = '#000'; mCtx.font = `bold ${MM_TO_PX(2.5)}px Courier New`;
+      mCtx.fillText(LABELS[bIdx], bx - MM_TO_PX(1.5), by + BUBBLE_D / 2 + MM_TO_PX(3));
+    }
+  }
+  const medImageData = mCtx.getImageData(0, 0, PAGE_W, PAGE_H);
+  let medCorrect = 0;
+  for (let i = 0; i < pencilCoords.length; i++) {
+    const rc = pencilCoords[i];
+    const ratios = {};
+    for (const b of rc.bubbles) {
+      ratios[b.label] = measureFillRatio(medImageData, b.bx, b.by, BUBBLE_D / 2, PAGE_W, PAGE_H);
+    }
+    const expected = FILL[rc.qNum];
+    const sorted = LABELS.map(l => ({ label: l, ratio: ratios[l] || 0 })).sort((a, b) => b.ratio - a.ratio);
+    const detected = sorted[0].ratio >= 0.45 ? sorted[0].label : '—';
+    if (detected === expected) medCorrect++;
+  }
+  log(`  SCORE (medium gray, brightness=100): ${medCorrect}/${OBJECTIVE_COUNT} correct`);
+
+  // Test with dark gray (brightness ~80)
+  log('\n  Testing with dark gray fill (brightness=80):');
+  const darkCanvas = document.createElement('canvas');
+  darkCanvas.width = PAGE_W; darkCanvas.height = PAGE_H;
+  const dCtx = darkCanvas.getContext('2d');
+  dCtx.fillStyle = '#fff'; dCtx.fillRect(0, 0, PAGE_W, PAGE_H);
+  drawCornerMarker(dCtx, 'tl'); drawCornerMarker(dCtx, 'tr');
+  drawCornerMarker(dCtx, 'bl'); drawCornerMarker(dCtx, 'br');
+  dCtx.fillStyle = '#fff'; dCtx.fillRect(qrX - 2, PAD_TOP - 2, QR_PX + 4, QR_PX + 4);
+  dCtx.strokeStyle = '#000'; dCtx.lineWidth = 2;
+  dCtx.strokeRect(qrX - 2, PAD_TOP - 2, QR_PX + 4, QR_PX + 4);
+  drawQrCode(dCtx, qrX, PAD_TOP, QR_PX, qrPayload);
+  for (let qIdx = 0; qIdx < OBJECTIVE_COUNT; qIdx++) {
+    const col = Math.floor(qIdx / perCol);
+    const rowInCol = qIdx % perCol;
+    const colX = PAD_LEFT + col * (colWidth + COL_GAP);
+    const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
+    const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
+    const fillForQ = FILL[qIdx + 1];
+    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_D / 2;
+      const by = rowY + BUBBLE_D / 2;
+      dCtx.strokeStyle = '#000'; dCtx.lineWidth = 1.5;
+      dCtx.beginPath(); dCtx.arc(bx, by, BUBBLE_D / 2, 0, Math.PI * 2); dCtx.stroke();
+      if (fillForQ === LABELS[bIdx]) {
+        dCtx.fillStyle = 'rgb(80,80,80)';
+        dCtx.beginPath(); dCtx.arc(bx, by, BUBBLE_D / 2 - 1, 0, Math.PI * 2); dCtx.fill();
+      }
+      dCtx.fillStyle = '#000'; dCtx.font = `bold ${MM_TO_PX(2.5)}px Courier New`;
+      dCtx.fillText(LABELS[bIdx], bx - MM_TO_PX(1.5), by + BUBBLE_D / 2 + MM_TO_PX(3));
+    }
+  }
+  const darkImageData = dCtx.getImageData(0, 0, PAGE_W, PAGE_H);
+  let darkCorrect = 0;
+  for (let i = 0; i < pencilCoords.length; i++) {
+    const rc = pencilCoords[i];
+    const ratios = {};
+    for (const b of rc.bubbles) {
+      ratios[b.label] = measureFillRatio(darkImageData, b.bx, b.by, BUBBLE_D / 2, PAGE_W, PAGE_H);
+    }
+    const expected = FILL[rc.qNum];
+    const sorted = LABELS.map(l => ({ label: l, ratio: ratios[l] || 0 })).sort((a, b) => b.ratio - a.ratio);
+    const detected = sorted[0].ratio >= 0.45 ? sorted[0].label : '—';
+    if (detected === expected) darkCorrect++;
+  }
+  log(`  SCORE (dark gray, brightness=80): ${darkCorrect}/${OBJECTIVE_COUNT} correct`);
+
+  setStatus('Diagnóstico concluído.', 'ok');
+}
+
+runDiagnostics().catch((err) => setStatus('Erro: ' + err.message, 'err'));
+</script>
+</body>
+</html>
