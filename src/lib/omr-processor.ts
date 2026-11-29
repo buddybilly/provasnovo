@@ -267,7 +267,7 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
   (cv.findContours as (image: unknown, contours: unknown, hierarchy: unknown, mode: number, method: number) => void)(binary, contours, hierarchy, (cv as unknown as { RETR_LIST: number }).RETR_LIST, (cv as unknown as { CHAIN_APPROX_SIMPLE: number }).CHAIN_APPROX_SIMPLE);
 
   const contourCount = (contours as unknown as { size: () => number }).size();
-  const candidates: Array<{ cx: number; cy: number; area: number; angle: number }> = [];
+  const candidates: Array<{ cx: number; cy: number; area: number }> = [];
 
   for (let i = 0; i < contourCount; i++) {
     const contour = (contours as unknown as { get: (i: number) => unknown }).get(i);
@@ -277,14 +277,14 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
     const rect = (cv as unknown as { boundingRect: (contour: unknown) => { x: number; y: number; width: number; height: number } }).boundingRect(contour);
     const aspectRatio = rect.width / rect.height;
 
-    if (aspectRatio < 0.7 || aspectRatio > 1.3) continue;
-    if (rect.width < 30 || rect.width > 150) continue;
+    if (aspectRatio < 0.5 || aspectRatio > 2.0) continue;
+    if (rect.width < 20 || rect.width > 200) continue;
 
     const moments = (cv as unknown as { moments: (contour: unknown) => { m10: number; m01: number; m00: number } }).moments(contour);
     const cx = moments.m10 / moments.m00;
     const cy = moments.m01 / moments.m00;
 
-    candidates.push({ cx, cy, area, angle: 0 });
+    candidates.push({ cx, cy, area });
   }
 
   (gray as unknown as { delete: () => void }).delete();
@@ -294,22 +294,38 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
 
   if (candidates.length < 4) return null;
 
-  candidates.sort((a, b) => b.area - a.area);
-  const top = candidates.slice(0, 8);
+  const imgW = (src as unknown as { cols: number }).cols;
+  const imgH = (src as unknown as { rows: number }).rows;
+  const midX = imgW / 2;
+  const midY = imgH / 2;
 
-  const sumCoords = top.map((c) => ({ ...c, sum: c.cx + c.cy, diff: c.cx - c.cy }));
-  sumCoords.sort((a, b) => a.sum - b.sum);
-  const tl = sumCoords[0];
-  const br = sumCoords[sumCoords.length - 1];
+  const cornerTargets: Record<string, { x: number; y: number }> = {
+    tl: { x: 0, y: 0 },
+    tr: { x: imgW, y: 0 },
+    bl: { x: 0, y: imgH },
+    br: { x: imgW, y: imgH },
+  };
 
-  sumCoords.sort((a, b) => a.diff - b.diff);
-  const bl = sumCoords[0];
-  const tr = sumCoords[sumCoords.length - 1];
+  const quadrants: Record<string, typeof candidates> = { tl: [], tr: [], bl: [], br: [] };
+  for (const c of candidates) {
+    if (c.cx < midX && c.cy < midY) quadrants.tl.push(c);
+    else if (c.cx >= midX && c.cy < midY) quadrants.tr.push(c);
+    else if (c.cx < midX && c.cy >= midY) quadrants.bl.push(c);
+    else quadrants.br.push(c);
+  }
 
-  if (!tl || !tr || !bl || !br) return null;
-  if (tl === br || tl === tr || tl === bl || tr === br || tr === bl || bl === br) return null;
+  const corners: Record<string, { x: number; y: number }> = {};
+  for (const pos of ['tl', 'tr', 'bl', 'br'] as const) {
+    const qs = quadrants[pos];
+    if (qs.length === 0) continue;
+    const target = cornerTargets[pos];
+    qs.sort((a, b) => Math.hypot(a.cx - target.x, a.cy - target.y) - Math.hypot(b.cx - target.x, b.cy - target.y));
+    corners[pos] = { x: qs[0].cx, y: qs[0].cy };
+  }
 
-  return { tl: { x: tl.cx, y: tl.cy }, tr: { x: tr.cx, y: tr.cy }, bl: { x: bl.cx, y: bl.cy }, br: { x: br.cx, y: br.cy } };
+  if (!corners.tl || !corners.tr || !corners.bl || !corners.br) return null;
+
+  return { tl: corners.tl, tr: corners.tr, bl: corners.bl, br: corners.br };
 }
 
 // ─── Perspective correction ──────────────────────────────────────────────────
@@ -326,11 +342,13 @@ function correctPerspective(
   const srcPts = new MatCtor(4, 1, (cv as unknown as { CV_32FC2: number }).CV_32FC2);
   const dstPts = new MatCtor(4, 1, (cv as unknown as { CV_32FC2: number }).CV_32FC2);
 
-  // Corner markers are at 6mm from edge, 16mm size. Inner L vertex at ~9mm.
-  // Map corners to the A4 content area at 150 DPI (1240×1754).
-  const margin = Math.round((9 / 210) * A4_W); // ~9mm → ~53px
+  // Corner marker centroids are at 13mm X / 14mm Y from the A4 edge:
+  // CORNER_OFFSET_X(5) + CORNER_INNER_OFFSET(3) + CORNER_INNER_SIZE/2(5) = 13mm
+  // CORNER_OFFSET_Y(6) + CORNER_INNER_OFFSET(3) + CORNER_INNER_SIZE/2(5) = 14mm
+  const markerOffsetX = Math.round((13 / 210) * A4_W);
+  const markerOffsetY = Math.round((14 / 210) * A4_W);
   const srcArr = [corners.tl.x, corners.tl.y, corners.tr.x, corners.tr.y, corners.br.x, corners.br.y, corners.bl.x, corners.bl.y];
-  const dstArr = [margin, margin, A4_W - margin, margin, A4_W - margin, A4_H - margin, margin, A4_H - margin];
+  const dstArr = [markerOffsetX, markerOffsetY, A4_W - markerOffsetX, markerOffsetY, A4_W - markerOffsetX, A4_H - markerOffsetY, markerOffsetX, A4_H - markerOffsetY];
 
   const srcData = srcPts.data32F as Float32Array;
   const dstData = dstPts.data32F as Float32Array;
@@ -370,7 +388,7 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
   const padRight = mmToPx(14);
   const padTop = mmToPx(16);
   const contentWidth = A4_W - padLeft - padRight;
-  const gridTopOffset = mmToPx(100);
+  const gridTopOffset = mmToPx(88);
   const bubbleDiameter = mmToPx(7);
   const bubbleSpacing = mmToPx(12);
   const rowHeight = mmToPx(12);
@@ -528,7 +546,7 @@ function drawAnnotations(
   const padRight = mmToPx(14);
   const padTop = mmToPx(16);
   const contentWidth = A4_W - padLeft - padRight;
-  const gridTopOffset = mmToPx(100);
+  const gridTopOffset = mmToPx(88);
   const bubbleDiameter = mmToPx(7);
   const bubbleSpacing = mmToPx(12);
   const rowHeight = mmToPx(12);
