@@ -10,8 +10,6 @@
   h1 { font-size: 18px; margin-bottom: 16px; color: #2dd4bf; }
   h2 { font-size: 14px; margin: 24px 0 10px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 4px; }
   h3 { font-size: 13px; margin: 16px 0 8px; color: #2dd4bf; }
-  .row { display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 16px; }
-  .col { flex: 1; min-width: 300px; }
   canvas { border: 1px solid #334155; background: #fff; max-width: 100%; height: auto; display: block; }
   pre { background: #1e293b; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 11px; line-height: 1.6; white-space: pre-wrap; }
   table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 16px; }
@@ -42,97 +40,121 @@
   .btn:hover { background: #334155; }
   .btn-primary { background: #0f766e; color: #fff; }
   .btn-primary:hover { background: #115e59; }
-  .overlay-canvas { position: relative; }
   .canvas-label { font-size: 11px; color: #64748b; margin-top: 4px; }
-  .stats { display: flex; gap: 16px; flex-wrap: wrap; margin: 12px 0; }
-  .stat { background: #1e293b; padding: 8px 16px; border-radius: 6px; }
-  .stat-label { font-size: 10px; color: #64748b; text-transform: uppercase; }
-  .stat-value { font-size: 18px; color: #2dd4bf; font-weight: bold; }
+  #pageLoaded { font-size: 11px; color: #4ade80; margin-bottom: 16px; }
+  #globalError {
+    display: none; background: #7f1d1d; color: #fca5a5; padding: 12px;
+    border-radius: 6px; margin-bottom: 16px; font-size: 12px; white-space: pre-wrap;
+  }
 </style>
 </head>
 <body>
 <h1>Diagnóstico OMR — Fotografia Real — OdontoProvas IA</h1>
-<div id="status" class="info">Aguardando upload de fotografia real do cartão-resposta...</div>
+<div id="pageLoaded">Pagina carregada. Aguardando upload de fotografia.</div>
+<div id="globalError"></div>
+<div id="status" class="info">Aguardando upload de fotografia real do cartao-resposta...</div>
 
 <div id="dropzone">
-  <p>Clique ou arraste uma foto do cartão-resposta aqui (JPG, PNG ou HEic/HEIF)</p>
+  <p>Clique ou arraste uma foto do cartao-resposta aqui (JPG, PNG ou HEIC/HEIF)</p>
   <p style="margin-top:8px;font-size:11px">A imagem sera processada localmente no navegador. Nada e enviado para nenhum servidor.</p>
 </div>
-<input type="file" id="fileInput" accept="image/*">
+<input type="file" id="fileInput" accept="image/*,image/heic,image/heif">
 
 <div id="controls" style="display:none">
-  <button class="btn btn-primary" id="runBtn">Executar Diagnóstico Completo</button>
-  <button class="btn" id="downloadBtn">Baixar Relatório (TXT)</button>
+  <button class="btn btn-primary" id="runBtn">Executar Diagnostico Completo</button>
+  <button class="btn" id="downloadBtn">Baixar Relatorio (TXT)</button>
 </div>
 
 <div id="output"></div>
 
-<script src="/heic2any.min.js"></script>
 <script src="/qrcode.js"></script>
 <script src="/jsQR.js"></script>
 <script>
+// ═══ GLOBAL ERROR HANDLER ═══
+// Catches any uncaught JS errors and displays them visibly on the page
+// so the user never sees a blank screen with no explanation.
+window.addEventListener('error', function(e) {
+  var errBox = document.getElementById('globalError');
+  if (errBox) {
+    errBox.style.display = 'block';
+    var msg = 'ERRO JAVASCRIPT: ' + (e.message || 'Erro desconhecido');
+    if (e.filename) msg += '\nArquivo: ' + e.filename + ':' + (e.lineno || '?');
+    if (e.error && e.error.stack) msg += '\n' + e.error.stack;
+    errBox.textContent = msg;
+  }
+  console.error(msg);
+});
+window.addEventListener('unhandledrejection', function(e) {
+  var errBox = document.getElementById('globalError');
+  if (errBox) {
+    errBox.style.display = 'block';
+    var msg = 'ERRO ASSINCRONO: ' + (e.reason && e.reason.message ? e.reason.message : String(e.reason || 'Erro desconhecido'));
+    errBox.textContent = errBox.textContent + '\n' + msg;
+  }
+  console.error(msg);
+});
+
 // ═══ LAYOUT CONSTANTS (match omr-test-generator.ts exactly) ═══
-const DPI = 150;
-const MM_TO_PX = (mm) => Math.round((mm / 25.4) * DPI);
-const PAGE_W = MM_TO_PX(210); // 1240
-const PAGE_H = MM_TO_PX(297); // 1754
-const PAD_LEFT = MM_TO_PX(14);
-const PAD_TOP = MM_TO_PX(16);
-const GRID_TOP_OFFSET = MM_TO_PX(88);
-const BUBBLE_D = MM_TO_PX(7);
-const BUBBLE_SPACING = MM_TO_PX(12);
-const ROW_HEIGHT = MM_TO_PX(12);
-const COL_GAP = MM_TO_PX(20);
-const QNUM_WIDTH = MM_TO_PX(10);
-const BUBBLE_GAP_PX = 8;
-const LABELS = ['A', 'B', 'C', 'D', 'E'];
-const COLS = 2;
-const CORNER_OFFSET_X = MM_TO_PX(5);
-const CORNER_OFFSET_Y = MM_TO_PX(6);
-const CORNER_INNER_OFFSET = MM_TO_PX(3);
-const CORNER_INNER_SIZE = MM_TO_PX(10);
+var DPI = 150;
+var MM_TO_PX = function(mm) { return Math.round((mm / 25.4) * DPI); };
+var PAGE_W = MM_TO_PX(210);
+var PAGE_H = MM_TO_PX(297);
+var PAD_LEFT = MM_TO_PX(14);
+var PAD_TOP = MM_TO_PX(16);
+var GRID_TOP_OFFSET = MM_TO_PX(88);
+var BUBBLE_D = MM_TO_PX(7);
+var BUBBLE_SPACING = MM_TO_PX(12);
+var ROW_HEIGHT = MM_TO_PX(12);
+var COL_GAP = MM_TO_PX(20);
+var QNUM_WIDTH = MM_TO_PX(10);
+var BUBBLE_GAP_PX = 8;
+var LABELS = ['A', 'B', 'C', 'D', 'E'];
+var COLS = 2;
+var CORNER_OFFSET_X = MM_TO_PX(5);
+var CORNER_OFFSET_Y = MM_TO_PX(6);
+var CORNER_INNER_OFFSET = MM_TO_PX(3);
+var CORNER_INNER_SIZE = MM_TO_PX(10);
 
-const output = document.getElementById('output');
-const statusEl = document.getElementById('status');
-const dropzone = document.getElementById('dropzone');
-const fileInput = document.getElementById('fileInput');
-const controls = document.getElementById('controls');
-const runBtn = document.getElementById('runBtn');
-const downloadBtn = document.getElementById('downloadBtn');
+var output = document.getElementById('output');
+var statusEl = document.getElementById('status');
+var dropzone = document.getElementById('dropzone');
+var fileInput = document.getElementById('fileInput');
+var controls = document.getElementById('controls');
+var runBtn = document.getElementById('runBtn');
+var downloadBtn = document.getElementById('downloadBtn');
 
-let uploadedImage = null; // HTMLImageElement
-let reportLines = []; // For downloadable report
+var uploadedImage = null;
+var reportLines = [];
 
 function setStatus(msg, cls) { statusEl.textContent = msg; statusEl.className = cls; }
 function log(msg) {
-  const div = document.createElement('pre');
+  var div = document.createElement('pre');
   div.textContent = msg;
   output.appendChild(div);
   reportLines.push(msg);
 }
 function logSection(title) {
-  const h = document.createElement('h2');
+  var h = document.createElement('h2');
   h.textContent = title;
   output.appendChild(h);
-  reportLines.push('\n═══ ' + title + ' ═══');
+  reportLines.push('\n=== ' + title + ' ===');
 }
 function showCanvas(srcCanvas, label) {
-  // cloneNode does NOT copy canvas bitmap data — must drawImage to a fresh canvas
-  const c = document.createElement('canvas');
+  var c = document.createElement('canvas');
   c.width = srcCanvas.width;
   c.height = srcCanvas.height;
   c.getContext('2d').drawImage(srcCanvas, 0, 0);
   c.style.maxWidth = '100%';
   c.style.height = 'auto';
 
-  const wrapper = document.createElement('div');
+  var wrapper = document.createElement('div');
   wrapper.style.marginBottom = '16px';
-  const h = document.createElement('h3');
+  var h = document.createElement('h3');
   h.textContent = label;
   wrapper.appendChild(h);
   wrapper.appendChild(c);
   if (label) {
-    const lbl = document.createElement('div');
+    var lbl = document.createElement('div');
     lbl.className = 'canvas-label';
     lbl.textContent = srcCanvas.width + 'x' + srcCanvas.height + 'px';
     wrapper.appendChild(lbl);
@@ -142,17 +164,17 @@ function showCanvas(srcCanvas, label) {
 }
 
 // ═══ FILE UPLOAD ═══
-dropzone.addEventListener('click', () => fileInput.click());
-dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
-dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
-dropzone.addEventListener('drop', (e) => {
+dropzone.addEventListener('click', function() { fileInput.click(); });
+dropzone.addEventListener('dragover', function(e) { e.preventDefault(); dropzone.classList.add('dragover'); });
+dropzone.addEventListener('dragleave', function() { dropzone.classList.remove('dragover'); });
+dropzone.addEventListener('drop', function(e) {
   e.preventDefault();
   dropzone.classList.remove('dragover');
-  const file = e.dataTransfer.files[0];
+  var file = e.dataTransfer.files[0];
   if (file) handleFile(file);
 });
-fileInput.addEventListener('change', (e) => {
-  const file = e.target.files[0];
+fileInput.addEventListener('change', function(e) {
+  var file = e.target.files[0];
   if (file) handleFile(file);
 });
 
@@ -167,18 +189,15 @@ function handleFile(file) {
 
   setStatus('Carregando imagem: ' + file.name + ' (' + (file.size / 1024).toFixed(0) + 'KB)...', 'info');
 
-  // Check file type
   var fileType = (file.type || '').toLowerCase();
   var fileName = (file.name || '').toLowerCase();
   var isHEIC = HEIC_TYPES.indexOf(fileType) >= 0 || fileName.endsWith('.heic') || fileName.endsWith('.heif');
 
   if (isHEIC) {
-    // HEIC/HEIF: convert to JPEG in-browser using heic2any, then process normally
     convertHeicAndLoad(file);
     return;
   }
 
-  // Accept common image types; also accept empty type (some browsers don't set it)
   if (fileType && SUPPORTED_TYPES.indexOf(fileType) < 0) {
     setStatus('Formato nao suportado: ' + file.type + '. Use JPG, PNG, WebP, GIF, BMP ou HEIC/HEIF.', 'err');
     logSection('0. Erro de Formato');
@@ -191,27 +210,72 @@ function handleFile(file) {
     return;
   }
 
-  // JPEG/PNG/etc: load directly
   loadDirectImage(file);
+}
+
+// ═══ LAZY HEIC LOADER ═══
+// Loads heic2any.min.js dynamically only when a HEIC file is detected.
+// This way the page renders immediately even if heic2any is slow or unavailable.
+var heic2anyLoaded = false;
+var heic2anyLoading = false;
+
+function loadHeic2any() {
+  return new Promise(function(resolve, reject) {
+    if (heic2anyLoaded && typeof heic2any !== 'undefined') {
+      resolve();
+      return;
+    }
+    if (heic2anyLoading) {
+      // Already loading — wait for it
+      var waitInterval = setInterval(function() {
+        if (heic2anyLoaded) {
+          clearInterval(waitInterval);
+          if (typeof heic2any !== 'undefined') resolve();
+          else reject(new Error('heic2any falhou ao carregar'));
+        }
+      }, 500);
+      return;
+    }
+    heic2anyLoading = true;
+    setStatus('Carregando biblioteca de conversao HEIC...', 'info');
+
+    var script = document.createElement('script');
+    script.src = '/heic2any.min.js';
+    script.onload = function() {
+      heic2anyLoaded = true;
+      heic2anyLoading = false;
+      if (typeof heic2any !== 'undefined') {
+        resolve();
+      } else {
+        reject(new Error('heic2any carregado mas nao definido'));
+      }
+    };
+    script.onerror = function() {
+      heic2anyLoading = false;
+      reject(new Error('Nao foi possivel carregar heic2any.min.js'));
+    };
+    document.head.appendChild(script);
+  });
 }
 
 // ═══ HEIC/HEIF CONVERSION ═══
 async function convertHeicAndLoad(file) {
-  setStatus('Convertendo HEIC/HEIF para JPEG... Isto pode levar alguns segundos.', 'info');
-  logSection('0. Conversao HEIC → JPEG');
+  setStatus('Preparando conversao HEIC/HEIF para JPEG...', 'info');
+  logSection('0. Conversao HEIC -> JPEG');
   log('Arquivo original: ' + file.name);
   log('Tipo MIME original: ' + (file.type || 'desconhecido'));
   log('Tamanho original: ' + (file.size / 1024).toFixed(0) + ' KB');
   log('');
-  log('Iniciando conversao com heic2any...');
-
-  if (typeof heic2any === 'undefined') {
-    setStatus('Erro: biblioteca heic2any nao carregada. Recarregue a pagina e tente novamente.', 'err');
-    log('>>> ERRO: heic2any nao disponivel. Verifique sua conexao e recarregue a pagina.');
-    return;
-  }
 
   try {
+    log('Carregando biblioteca heic2any...');
+    await loadHeic2any();
+    log('heic2any carregado com sucesso.');
+    log('');
+
+    setStatus('Convertendo HEIC/HEIF para JPEG... Isto pode levar alguns segundos.', 'info');
+    log('Iniciando conversao...');
+
     var conversionStart = Date.now();
     var blob = await heic2any({
       blob: file,
@@ -219,7 +283,6 @@ async function convertHeicAndLoad(file) {
       quality: 0.92
     });
 
-    // heic2any returns Blob or array of Blobs
     if (Array.isArray(blob)) blob = blob[0];
 
     var conversionTime = ((Date.now() - conversionStart) / 1000).toFixed(1);
@@ -228,7 +291,6 @@ async function convertHeicAndLoad(file) {
     log('Tipo MIME convertido: ' + blob.type);
     log('');
 
-    // Read converted JPEG as data URL and load it
     var reader = new FileReader();
     reader.onerror = function() {
       setStatus('Erro ao ler o JPEG convertido. Tente novamente.', 'err');
@@ -247,7 +309,6 @@ async function convertHeicAndLoad(file) {
         setStatus('Imagem HEIC convertida para JPEG: ' + img.naturalWidth + 'x' + img.naturalHeight + 'px. Clique em "Executar Diagnostico".', 'ok');
         controls.style.display = 'block';
 
-        // Show converted image preview
         var previewWrapper = document.createElement('div');
         previewWrapper.style.marginBottom = '12px';
         var previewLabel = document.createElement('h3');
@@ -260,9 +321,8 @@ async function convertHeicAndLoad(file) {
         previewImg.style.border = '1px solid #334155';
         previewWrapper.appendChild(previewImg);
         output.appendChild(previewWrapper);
-        reportLines.push('[Pre-visualizacao HEIC→JPEG: img ' + img.naturalWidth + 'x' + img.naturalHeight + ']');
+        reportLines.push('[Pre-visualizacao HEIC->JPEG: img ' + img.naturalWidth + 'x' + img.naturalHeight + ']');
 
-        // Canvas verification
         var c = document.createElement('canvas');
         c.width = img.naturalWidth;
         c.height = img.naturalHeight;
@@ -288,12 +348,12 @@ async function convertHeicAndLoad(file) {
         log('Tempo de conversao: ' + conversionTime + 's');
         log('Dimensoes: ' + img.naturalWidth + 'x' + img.naturalHeight + ' px');
         log('Proporcao (w/h): ' + (img.naturalWidth / img.naturalHeight).toFixed(3) + ' (A4 esperado: ' + (210/297).toFixed(3) + ')');
-        log('Pixels nao-brancos encontrados: ' + nonWhiteCount + '/' + totalSampled);
-        log('Canvas tem pixels validos: ' + (hasNonWhitePixels ? 'SIM' : 'NAO (tudo branco — verificar se a foto esta superexposta ou em branco)'));
+        log('Pixels nao-brancos: ' + nonWhiteCount + '/' + totalSampled);
+        log('Canvas tem pixels validos: ' + (hasNonWhitePixels ? 'SIM' : 'NAO (tudo branco)'));
       };
       img.onerror = function() {
         setStatus('Erro ao decodificar o JPEG convertido. O arquivo HEIC pode estar corrompido.', 'err');
-        log('>>> ERRO: Image.onerror apos conversao HEIC→JPEG.');
+        log('>>> ERRO: Image.onerror apos conversao HEIC->JPEG.');
         log('>>> O arquivo HEIC pode estar corrompido ou em um formato nao suportado pelo heic2any.');
       };
       img.src = jpegDataUrl;
@@ -301,8 +361,8 @@ async function convertHeicAndLoad(file) {
     reader.readAsDataURL(blob);
   } catch (err) {
     setStatus('Erro na conversao HEIC: ' + (err.message || err), 'err');
-    log('>>> ERRO na conversao heic2any: ' + (err.message || err));
-    log('>>> O arquivo HEIC pode estar corrompido ou em um formato nao suportado.');
+    log('>>> ERRO: ' + (err.message || err));
+    log('>>> O arquivo HEIC pode estar corrompido ou a biblioteca heic2any nao conseguiu converte-lo.');
     log('>>> Tente converter manualmente para JPG no iPhone: Compartilhar > Opcoes > Mais compativel.');
   }
 }
@@ -374,24 +434,21 @@ function loadDirectImage(file) {
       log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
       log('Dimensoes: ' + img.naturalWidth + 'x' + img.naturalHeight + ' px');
       log('Proporcao (w/h): ' + (img.naturalWidth / img.naturalHeight).toFixed(3) + ' (A4 esperado: ' + (210/297).toFixed(3) + ')');
-      log('Pixels nao-brancos encontrados: ' + nonWhiteCount + '/' + totalSampled);
-      log('Canvas tem pixels validos: ' + (hasNonWhitePixels ? 'SIM' : 'NAO (tudo branco — verificar se a foto esta superexposta ou em branco)'));
+      log('Pixels nao-brancos: ' + nonWhiteCount + '/' + totalSampled);
+      log('Canvas tem pixels validos: ' + (hasNonWhitePixels ? 'SIM' : 'NAO (tudo branco)'));
     };
 
     img.onerror = function() {
-      setStatus('Erro ao decodificar a imagem. O formato pode nao ser suportado pelo navegador. Se for HEIC/HEIF do iPhone, converta para JPG.', 'err');
+      setStatus('Erro ao decodificar a imagem. O formato pode nao ser suportado.', 'err');
       logSection('0. Erro de Decodificacao');
       log('Arquivo: ' + file.name);
       log('Tipo MIME: ' + (file.type || 'desconhecido'));
       log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
       log('');
-      log('>>> ERRO: Image.onerror disparado — o navegador nao conseguiu decodificar a imagem.');
+      log('>>> ERRO: Image.onerror — o navegador nao conseguiu decodificar a imagem.');
       if (!file.type) {
         log('>>> O tipo MIME esta vazio. O arquivo pode ser HEIC/HEIF sem tipo detectado.');
-        log('>>> SOLUCAO: Converta a foto para JPG ou PNG no iPhone (Compartilhar > Opcoes > Mais compativel).');
-      } else if (HEIC_TYPES.indexOf(file.type) >= 0) {
-        log('>>> Formato HEIC/HEIF nao suportado por navegadores nativamente.');
-        log('>>> SOLUCAO: A pagina deve converter automaticamente. Se chegou aqui, heic2any pode nao ter carregado.');
+        log('>>> Tente renomear para .heic ou converter para JPG no iPhone.');
       } else {
         log('>>> O arquivo pode estar corrompido ou usar um subformato nao suportado.');
       }
@@ -405,85 +462,90 @@ function loadDirectImage(file) {
 
 // ═══ READER COORDINATES (same as omr-worker.js) ═══
 function getReaderCoords(imageW, imageH, objectiveCount) {
-  const mmToPx = (mm) => (mm / 210) * imageW;
-  const padLeft = mmToPx(14);
-  const padTop = mmToPx(16);
-  const contentWidth = imageW - padLeft - mmToPx(14);
-  const gridTopOffset = mmToPx(88);
-  const bubbleD = mmToPx(7);
-  const bubbleSpacing = mmToPx(12);
-  const rowHeight = mmToPx(12);
-  const colGap = mmToPx(20);
-  const colWidth = (contentWidth - colGap) / 2;
-  const perCol = Math.ceil(objectiveCount / 2);
-  const qNumWidth = mmToPx(10);
-  const gap = imageW >= 1240 ? 8 : Math.round(8 * imageW / 1240);
+  var mmToPx = function(mm) { return (mm / 210) * imageW; };
+  var padLeft = mmToPx(14);
+  var padTop = mmToPx(16);
+  var contentWidth = imageW - padLeft - mmToPx(14);
+  var gridTopOffset = mmToPx(88);
+  var bubbleD = mmToPx(7);
+  var bubbleSpacing = mmToPx(12);
+  var rowHeight = mmToPx(12);
+  var colGap = mmToPx(20);
+  var colWidth = (contentWidth - colGap) / 2;
+  var perCol = Math.ceil(objectiveCount / 2);
+  var qNumWidth = mmToPx(10);
+  var gap = imageW >= 1240 ? 8 : Math.round(8 * imageW / 1240);
 
-  const coords = [];
-  for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
-    const col = Math.floor(qIdx / perCol);
-    const rowInCol = qIdx % perCol;
-    const colX = padLeft + col * (colWidth + colGap);
-    const bubblesStartX = colX + qNumWidth + gap;
-    const rowY = padTop + gridTopOffset + rowInCol * rowHeight;
-    const bubbles = [];
-    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleD / 2;
-      const by = rowY + bubbleD / 2;
-      bubbles.push({ label: LABELS[bIdx], bx, by });
+  var coords = [];
+  for (var qIdx = 0; qIdx < objectiveCount; qIdx++) {
+    var col = Math.floor(qIdx / perCol);
+    var rowInCol = qIdx % perCol;
+    var colX = padLeft + col * (colWidth + colGap);
+    var bubblesStartX = colX + qNumWidth + gap;
+    var rowY = padTop + gridTopOffset + rowInCol * rowHeight;
+    var bubbles = [];
+    for (var bIdx = 0; bIdx < LABELS.length; bIdx++) {
+      var bx = bubblesStartX + bIdx * bubbleSpacing + bubbleD / 2;
+      var by = rowY + bubbleD / 2;
+      bubbles.push({ label: LABELS[bIdx], bx: bx, by: by });
     }
-    coords.push({ qNum: qIdx + 1, col, rowInCol, bubbles });
+    coords.push({ qNum: qIdx + 1, col: col, rowInCol: rowInCol, bubbles: bubbles });
   }
   return coords;
 }
 
-// ═══ ADAPTIVE FILL RATIO (same as omr-worker.js measureFillRatioAdaptive) ═══
+// ═══ ADAPTIVE FILL RATIO ═══
 function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
-  const r = Math.max(3, radius * 0.7);
-  const x0 = Math.max(0, Math.floor(cx - r));
-  const y0 = Math.max(0, Math.floor(cy - r));
-  const x1 = Math.min(canvasW, Math.ceil(cx + r));
-  const y1 = Math.min(canvasH, Math.ceil(cy + r));
-  const w = x1 - x0, h = y1 - y0;
+  var r = Math.max(3, radius * 0.7);
+  var x0 = Math.max(0, Math.floor(cx - r));
+  var y0 = Math.max(0, Math.floor(cy - r));
+  var x1 = Math.min(canvasW, Math.ceil(cx + r));
+  var y1 = Math.min(canvasH, Math.ceil(cy + r));
+  var w = x1 - x0, h = y1 - y0;
   if (w <= 0 || h <= 0) return { ratio: 0, innerAvg: 255, bgAvg: 240, adaptiveThreshold: 160, innerCount: 0, bgCount: 0 };
 
-  const data = imageData.data;
-  const brightnessValues = [];
-  for (let py = 0; py < h; py++) {
-    for (let px = 0; px < w; px++) {
-      const dx = px - (cx - x0), dy = py - (cy - y0);
+  var data = imageData.data;
+  var brightnessValues = [];
+  for (var py = 0; py < h; py++) {
+    for (var px = 0; px < w; px++) {
+      var dx = px - (cx - x0), dy = py - (cy - y0);
       if (dx * dx + dy * dy > r * r) continue;
-      const idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
-      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      var idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
+      var brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
       brightnessValues.push(brightness);
     }
   }
   if (brightnessValues.length === 0) return { ratio: 0, innerAvg: 255, bgAvg: 240, adaptiveThreshold: 160, innerCount: 0, bgCount: 0 };
 
-  const bgR = r * 1.8;
-  const bgX0 = Math.max(0, Math.floor(cx - bgR));
-  const bgY0 = Math.max(0, Math.floor(cy - bgR));
-  const bgX1 = Math.min(canvasW, Math.ceil(cx + bgR));
-  const bgY1 = Math.min(canvasH, Math.ceil(cy + bgR));
-  const bgBrightness = [];
-  for (let py = bgY0; py < bgY1; py++) {
-    for (let px = bgX0; px < bgX1; px++) {
-      const dx = px - cx, dy = py - cy;
-      const distSq = dx * dx + dy * dy;
+  var bgR = r * 1.8;
+  var bgX0 = Math.max(0, Math.floor(cx - bgR));
+  var bgY0 = Math.max(0, Math.floor(cy - bgR));
+  var bgX1 = Math.min(canvasW, Math.ceil(cx + bgR));
+  var bgY1 = Math.min(canvasH, Math.ceil(cy + bgR));
+  var bgBrightness = [];
+  for (var py2 = bgY0; py2 < bgY1; py2++) {
+    for (var px2 = bgX0; px2 < bgX1; px2++) {
+      var dx2 = px2 - cx, dy2 = py2 - cy;
+      var distSq = dx2 * dx2 + dy2 * dy2;
       if (distSq < r * r || distSq > bgR * bgR) continue;
-      const idx = (py * canvasW + px) * 4;
-      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
-      bgBrightness.push(brightness);
+      var idx2 = (py2 * canvasW + px2) * 4;
+      var brightness2 = (data[idx2] + data[idx2 + 1] + data[idx2 + 2]) / 3;
+      bgBrightness.push(brightness2);
     }
   }
 
-  const innerAvg = brightnessValues.reduce((a, b) => a + b, 0) / brightnessValues.length;
-  const bgAvg = bgBrightness.length > 0 ? bgBrightness.reduce((a, b) => a + b, 0) / bgBrightness.length : 240;
-  const adaptiveThreshold = Math.max(80, bgAvg - 80);
+  var innerSum = 0;
+  for (var i = 0; i < brightnessValues.length; i++) innerSum += brightnessValues[i];
+  var innerAvg = innerSum / brightnessValues.length;
 
-  let darkPixels = 0;
-  for (const b of brightnessValues) {
-    if (b < adaptiveThreshold) darkPixels++;
+  var bgSum = 0;
+  for (var j = 0; j < bgBrightness.length; j++) bgSum += bgBrightness[j];
+  var bgAvg = bgBrightness.length > 0 ? bgSum / bgBrightness.length : 240;
+  var adaptiveThreshold = Math.max(80, bgAvg - 80);
+
+  var darkPixels = 0;
+  for (var k = 0; k < brightnessValues.length; k++) {
+    if (brightnessValues[k] < adaptiveThreshold) darkPixels++;
   }
   return {
     ratio: darkPixels / brightnessValues.length,
@@ -495,25 +557,24 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
   };
 }
 
-// ═══ FIXED THRESHOLD FILL RATIO (old algorithm — for comparison) ═══
+// ═══ FIXED THRESHOLD FILL RATIO ═══
 function measureFillRatioFixed(imageData, cx, cy, radius, canvasW, canvasH) {
-  const r = Math.max(3, radius * 0.7);
-  const x0 = Math.max(0, Math.floor(cx - r));
-  const y0 = Math.max(0, Math.floor(cy - r));
-  const x1 = Math.min(canvasW, Math.ceil(cx + r));
-  const y1 = Math.min(canvasH, Math.ceil(cy + r));
-  const w = x1 - x0, h = y1 - y0;
+  var r = Math.max(3, radius * 0.7);
+  var x0 = Math.max(0, Math.floor(cx - r));
+  var y0 = Math.max(0, Math.floor(cy - r));
+  var x1 = Math.min(canvasW, Math.ceil(cx + r));
+  var y1 = Math.min(canvasH, Math.ceil(cy + r));
+  var w = x1 - x0, h = y1 - y0;
   if (w <= 0 || h <= 0) return { ratio: 0, innerAvg: 255, darkCount: 0, totalCount: 0 };
-  const data = imageData.data;
-  let darkPixels = 0, totalPixels = 0;
-  let brightSum = 0;
-  for (let py = 0; py < h; py++) {
-    for (let px = 0; px < w; px++) {
-      const dx = px - (cx - x0), dy = py - (cy - y0);
+  var data = imageData.data;
+  var darkPixels = 0, totalPixels = 0, brightSum = 0;
+  for (var py = 0; py < h; py++) {
+    for (var px = 0; px < w; px++) {
+      var dx = px - (cx - x0), dy = py - (cy - y0);
       if (dx * dx + dy * dy > r * r) continue;
       totalPixels++;
-      const idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
-      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      var idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
+      var brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
       brightSum += brightness;
       if (brightness < 100) darkPixels++;
     }
@@ -528,24 +589,24 @@ function measureFillRatioFixed(imageData, cx, cy, radius, canvasW, canvasH) {
 
 // ═══ DRAW OVERLAY ═══
 function drawBubbleOverlay(canvas, coords, fillData, objectiveCount) {
-  const ctx = canvas.getContext('2d');
-  const W = canvas.width, H = canvas.height;
-  const mmToPx = (mm) => (mm / 210) * W;
-  const bubbleR = mmToPx(7) / 2;
+  var ctx = canvas.getContext('2d');
+  var W = canvas.width, H = canvas.height;
+  var mmToPx = function(mm) { return (mm / 210) * W; };
+  var bubbleR = mmToPx(7) / 2;
 
-  for (let i = 0; i < coords.length; i++) {
-    const rc = coords[i];
-    const fd = fillData[i] || {};
+  for (var i = 0; i < coords.length; i++) {
+    var rc = coords[i];
+    var fd = fillData[i] || {};
 
-    for (const b of rc.bubbles) {
-      const info = fd[b.label] || {};
-      const ratio = info.adaptive ? info.adaptive.ratio : 0;
-      const innerAvg = info.adaptive ? info.adaptive.innerAvg : 255;
+    for (var bi = 0; bi < rc.bubbles.length; bi++) {
+      var b = rc.bubbles[bi];
+      var info = fd[b.label] || {};
+      var ratio = info.adaptive ? info.adaptive.ratio : 0;
+      var innerAvg = info.adaptive ? info.adaptive.innerAvg : 255;
 
-      // Circle color based on fill ratio
-      let color = '#ef4444'; // red = empty
-      if (ratio >= 0.45) color = '#22c55e'; // green = filled
-      else if (ratio >= 0.25) color = '#f59e0b'; // amber = doubtful
+      var color = '#ef4444';
+      if (ratio >= 0.45) color = '#22c55e';
+      else if (ratio >= 0.25) color = '#f59e0b';
 
       ctx.strokeStyle = color;
       ctx.lineWidth = 3;
@@ -553,7 +614,6 @@ function drawBubbleOverlay(canvas, coords, fillData, objectiveCount) {
       ctx.arc(b.bx, b.by, bubbleR + 4, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Draw crosshair at exact reading position
       ctx.strokeStyle = '#0000ff';
       ctx.lineWidth = 1;
       ctx.beginPath();
@@ -563,20 +623,17 @@ function drawBubbleOverlay(canvas, coords, fillData, objectiveCount) {
       ctx.lineTo(b.bx, b.by + 5);
       ctx.stroke();
 
-      // Label with fill ratio
       ctx.fillStyle = '#000088';
       ctx.font = 'bold 10px Courier New';
       ctx.textAlign = 'center';
       ctx.fillText(b.label + ':' + (ratio * 100).toFixed(0) + '%', b.bx, b.by - bubbleR - 6);
 
-      // Inner brightness
       ctx.fillStyle = '#880000';
       ctx.font = '9px Courier New';
       ctx.fillText('b=' + innerAvg.toFixed(0), b.bx, b.by + bubbleR + 12);
     }
 
-    // Question number
-    const firstBubble = rc.bubbles[0];
+    var firstBubble = rc.bubbles[0];
     ctx.fillStyle = '#ff0000';
     ctx.font = 'bold 11px Courier New';
     ctx.textAlign = 'left';
@@ -587,16 +644,18 @@ function drawBubbleOverlay(canvas, coords, fillData, objectiveCount) {
 
 function drawCornerOverlay(canvas, corners) {
   if (!corners) return;
-  const ctx = canvas.getContext('2d');
+  var ctx = canvas.getContext('2d');
   ctx.strokeStyle = '#00ff00';
   ctx.lineWidth = 4;
-  const pts = [corners.tl, corners.tr, corners.br, corners.bl, corners.tl];
+  var pts = [corners.tl, corners.tr, corners.br, corners.bl, corners.tl];
   ctx.beginPath();
   ctx.moveTo(pts[0].x, pts[0].y);
-  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
   ctx.stroke();
 
-  for (const [label, pt] of [['TL', corners.tl], ['TR', corners.tr], ['BL', corners.bl], ['BR', corners.br]]) {
+  var labels = [['TL', corners.tl], ['TR', corners.tr], ['BL', corners.bl], ['BR', corners.br]];
+  for (var li = 0; li < labels.length; li++) {
+    var label = labels[li][0], pt = labels[li][1];
     ctx.fillStyle = '#00ff00';
     ctx.font = 'bold 16px Courier New';
     ctx.fillText(label + ' (' + pt.x.toFixed(0) + ',' + pt.y.toFixed(0) + ')', pt.x + 8, pt.y - 8);
@@ -613,79 +672,72 @@ async function runDiagnostic() {
   reportLines = [];
   setStatus('Executando diagnostico...', 'info');
 
-  const OBJECTIVE_COUNT = 10;
+  var OBJECTIVE_COUNT = 10;
 
-  // ── 1. Draw image to processing canvas ──
   logSection('1. Imagem no canvas de processamento');
-  const maxDim = 1600;
-  const iw = uploadedImage.naturalWidth, ih = uploadedImage.naturalHeight;
-  const scale = Math.min(1, maxDim / Math.max(iw, ih));
-  const procW = Math.round(iw * scale), procH = Math.round(ih * scale);
-  const procCanvas = document.createElement('canvas');
+  var maxDim = 1600;
+  var iw = uploadedImage.naturalWidth, ih = uploadedImage.naturalHeight;
+  var scale = Math.min(1, maxDim / Math.max(iw, ih));
+  var procW = Math.round(iw * scale), procH = Math.round(ih * scale);
+  var procCanvas = document.createElement('canvas');
   procCanvas.width = procW;
   procCanvas.height = procH;
-  const pCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+  var pCtx = procCanvas.getContext('2d', { willReadFrequently: true });
   pCtx.drawImage(uploadedImage, 0, 0, procW, procH);
   showCanvas(procCanvas, 'Canvas de processamento (' + procW + 'x' + procH + ', escala=' + scale.toFixed(3) + ')');
   log('Dimensoes originais: ' + iw + 'x' + ih);
   log('Dimensoes processamento: ' + procW + 'x' + procH + ' (max 1600px)');
   log('Escala aplicada: ' + scale.toFixed(3));
 
-  const procImageData = pCtx.getImageData(0, 0, procW, procH);
+  var procImageData = pCtx.getImageData(0, 0, procW, procH);
 
-  // ── 2. QR Detection (all attempts) ──
   logSection('2. Deteccao de QR Code — todas as tentativas');
-  const mmToPxProc = (mm) => (mm / 210) * procW;
-  const qrSize = mmToPxProc(28);
-  const qrMargin = Math.round(mmToPxProc(10));
-  const qrX = Math.max(0, Math.round(procW - mmToPxProc(14) - qrSize - qrMargin));
-  const qrY = 0;
-  const qrW = Math.min(procW - qrX, Math.round(qrSize + qrMargin * 2));
-  const qrH = Math.min(procH, Math.round(qrSize + qrMargin * 2));
+  var mmToPxProc = function(mm) { return (mm / 210) * procW; };
+  var qrSize = mmToPxProc(28);
+  var qrMargin = Math.round(mmToPxProc(10));
+  var qrX = Math.max(0, Math.round(procW - mmToPxProc(14) - qrSize - qrMargin));
+  var qrY = 0;
+  var qrW = Math.min(procW - qrX, Math.round(qrSize + qrMargin * 2));
+  var qrH = Math.min(procH, Math.round(qrSize + qrMargin * 2));
 
   log('Regiao esperada do QR: x=' + qrX + ' y=' + qrY + ' w=' + qrW + ' h=' + qrH);
-  log('Tamanho do QR esperado: ' + qrSize.toFixed(0) + 'px (' + qrSize / mmToPxProc(1) + 'mm)');
+  log('Tamanho do QR esperado: ' + qrSize.toFixed(0) + 'px');
 
-  // Show QR region crop
-  const qrCropCanvas = document.createElement('canvas');
+  var qrCropCanvas = document.createElement('canvas');
   qrCropCanvas.width = qrW;
   qrCropCanvas.height = qrH;
   qrCropCanvas.getContext('2d').putImageData(pCtx.getImageData(qrX, qrY, qrW, qrH), 0, 0);
   showCanvas(qrCropCanvas, 'Regiao esperada do QR (crop)');
 
-  // Attempt 1: full image
   log('\nTentativa 1: imagem completa original');
-  let qrCode = jsQR(procImageData.data, procW, procH, { inversionAttempts: 'attemptBoth' });
+  var qrCode = jsQR(procImageData.data, procW, procH, { inversionAttempts: 'attemptBoth' });
   log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
 
-  // Attempt 2: QR region crop
   if (!qrCode) {
     log('\nTentativa 2: crop da regiao do QR');
-    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
+    var qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
     qrCode = jsQR(qrCropData.data, qrW, qrH, { inversionAttempts: 'attemptBoth' });
     log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
   }
 
-  // Attempt 3: enhanced contrast on QR crop
   if (!qrCode) {
     log('\nTentativa 3: contraste aumentado no crop do QR');
-    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
-    // Contrast stretch
-    let minB = 255, maxB = 0;
-    for (let i = 0; i < qrCropData.data.length; i += 4) {
-      const g = qrCropData.data[i] * 0.299 + qrCropData.data[i+1] * 0.587 + qrCropData.data[i+2] * 0.114;
+    var qrCropData2 = pCtx.getImageData(qrX, qrY, qrW, qrH);
+    var minB = 255, maxB = 0;
+    for (var i = 0; i < qrCropData2.data.length; i += 4) {
+      var g = qrCropData2.data[i] * 0.299 + qrCropData2.data[i+1] * 0.587 + qrCropData2.data[i+2] * 0.114;
       if (g < minB) minB = g;
       if (g > maxB) maxB = g;
     }
-    log('  Brilho min/max na regiao: ' + minB.toFixed(0) + '/' + maxB.toFixed(0) + ' (contraste=' + (maxB-minB) + ')');
-    const enhanced = new ImageData(qrW, qrH);
-    const range = Math.max(1, maxB - minB);
-    for (let i = 0; i < qrCropData.data.length; i += 4) {
-      const g = qrCropData.data[i] * 0.299 + qrCropData.data[i+1] * 0.587 + qrCropData.data[i+2] * 0.114;
-      const v = Math.round(((g - minB) / range) * 255);
-      enhanced.data[i] = v; enhanced.data[i+1] = v; enhanced.data[i+2] = v; enhanced.data[i+3] = 255;
+    log('  Brilho min/max: ' + minB.toFixed(0) + '/' + maxB.toFixed(0) + ' (contraste=' + (maxB-minB) + ')');
+    var enhanced = new ImageData(qrW, qrH);
+    var range = Math.max(1, maxB - minB);
+    for (var i2 = 0; i2 < qrCropData2.data.length; i2 += 4) {
+      var g2 = qrCropData2.data[i2] * 0.299 + qrCropData2.data[i2+1] * 0.587 + qrCropData2.data[i2+2] * 0.114;
+      var v = Math.round(((g2 - minB) / range) * 255);
+      enhanced.data[i2] = v; enhanced.data[i2+1] = v; enhanced.data[i2+2] = v; enhanced.data[i2+3] = 255;
     }
-    const enhCanvas = document.createElement('canvas');
+    var enhCanvas = document.createElement('canvas');
     enhCanvas.width = qrW; enhCanvas.height = qrH;
     enhCanvas.getContext('2d').putImageData(enhanced, 0, 0);
     showCanvas(enhCanvas, 'QR com contraste aumentado');
@@ -693,21 +745,22 @@ async function runDiagnostic() {
     log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
   }
 
-  // Attempt 4: binarized at multiple thresholds
   if (!qrCode) {
-    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
-    for (const thresh of [80, 100, 120, 140, 160]) {
+    var qrCropData3 = pCtx.getImageData(qrX, qrY, qrW, qrH);
+    var thresholds = [80, 100, 120, 140, 160];
+    for (var ti = 0; ti < thresholds.length; ti++) {
+      var thresh = thresholds[ti];
       log('\nTentativa 4.' + thresh + ': binarizado threshold=' + thresh);
-      const bin = new ImageData(qrW, qrH);
-      for (let i = 0; i < qrCropData.data.length; i += 4) {
-        const g = qrCropData.data[i] * 0.299 + qrCropData.data[i+1] * 0.587 + qrCropData.data[i+2] * 0.114;
-        const v = g < thresh ? 0 : 255;
-        bin.data[i] = v; bin.data[i+1] = v; bin.data[i+2] = v; bin.data[i+3] = 255;
+      var bin = new ImageData(qrW, qrH);
+      for (var bi2 = 0; bi2 < qrCropData3.data.length; bi2 += 4) {
+        var g3 = qrCropData3.data[bi2] * 0.299 + qrCropData3.data[bi2+1] * 0.587 + qrCropData3.data[bi2+2] * 0.114;
+        var bv = g3 < thresh ? 0 : 255;
+        bin.data[bi2] = bv; bin.data[bi2+1] = bv; bin.data[bi2+2] = bv; bin.data[bi2+3] = 255;
       }
       qrCode = jsQR(bin.data, qrW, qrH, { inversionAttempts: 'attemptBoth' });
       log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
       if (qrCode) {
-        const binCanvas = document.createElement('canvas');
+        var binCanvas = document.createElement('canvas');
         binCanvas.width = qrW; binCanvas.height = qrH;
         binCanvas.getContext('2d').putImageData(bin, 0, 0);
         showCanvas(binCanvas, 'QR binarizado (threshold=' + thresh + ') — DETECTADO');
@@ -716,15 +769,13 @@ async function runDiagnostic() {
     }
   }
 
-  // Attempt 5: upscale 2x
   if (!qrCode && qrW < 300) {
     log('\nTentativa 5: upscale 2x do crop do QR');
-    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
-    const upW = qrW * 2, upH = qrH * 2;
-    const upCanvas = document.createElement('canvas');
+    var upW = qrW * 2, upH = qrH * 2;
+    var upCanvas = document.createElement('canvas');
     upCanvas.width = upW; upCanvas.height = upH;
     upCanvas.getContext('2d').drawImage(qrCropCanvas, 0, 0, upW, upH);
-    const upData = upCanvas.getContext('2d').getImageData(0, 0, upW, upH);
+    var upData = upCanvas.getContext('2d').getImageData(0, 0, upW, upH);
     showCanvas(upCanvas, 'QR upscale 2x');
     qrCode = jsQR(upData.data, upW, upH, { inversionAttempts: 'attemptBoth' });
     log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
@@ -739,22 +790,20 @@ async function runDiagnostic() {
     log('    - Resolucao insuficiente para o QR (modulos muito pequenos)');
   }
 
-  // ── 3. Run worker pipeline to get corners + perspective ──
   logSection('3. Pipeline do Worker (deteccao de cantos + correcao de perspectiva)');
 
-  const worker = new Worker('/omr-worker.js');
-  let workerResult = null;
+  var worker = new Worker('/omr-worker.js');
+  var workerResult = null;
   try {
     setStatus('Executando worker...', 'info');
-    workerResult = await new Promise((resolve, reject) => {
-      const timeout = setTimeout(() => { worker.terminate(); reject(new Error('Worker timeout 90s')); }, 90000);
-      worker.onmessage = (e) => {
+    workerResult = await new Promise(function(resolve, reject) {
+      var timeout = setTimeout(function() { worker.terminate(); reject(new Error('Worker timeout 90s')); }, 90000);
+      worker.onmessage = function(e) {
         if (e.data.type === 'result') { clearTimeout(timeout); resolve(e.data); }
         else if (e.data.type === 'error') { clearTimeout(timeout); reject(new Error(e.data.message)); }
         else if (e.data.type === 'progress') { log('  [progress] ' + e.data.step + ': ' + e.data.label); }
       };
-      // Send the processing-canvas image data
-      const imgData = pCtx.getImageData(0, 0, procW, procH);
+      var imgData = pCtx.getImageData(0, 0, procW, procH);
       worker.postMessage({ type: 'process', imageData: imgData, objectiveCount: OBJECTIVE_COUNT });
     });
 
@@ -763,21 +812,19 @@ async function runDiagnostic() {
     log('Corner markers: ' + (workerResult.cornerMarkers ? JSON.stringify(workerResult.cornerMarkers) : 'NAO ENCONTRADOS'));
     log('Warnings: ' + JSON.stringify(workerResult.warnings));
 
-    // Show corner markers on the processing canvas
     if (workerResult.cornerMarkers) {
-      const cornerCanvas = document.createElement('canvas');
+      var cornerCanvas = document.createElement('canvas');
       cornerCanvas.width = procW;
       cornerCanvas.height = procH;
       cornerCanvas.getContext('2d').drawImage(procCanvas, 0, 0);
       drawCornerOverlay(cornerCanvas, workerResult.cornerMarkers);
       showCanvas(cornerCanvas, 'Marcadores de canto detectados (verde)');
 
-      // Analyze corner positions
-      const cm = workerResult.cornerMarkers;
-      const wTop = Math.hypot(cm.tr.x - cm.tl.x, cm.tr.y - cm.tl.y);
-      const wBot = Math.hypot(cm.br.x - cm.bl.x, cm.br.y - cm.bl.y);
-      const hLeft = Math.hypot(cm.bl.x - cm.tl.x, cm.bl.y - cm.tl.y);
-      const hRight = Math.hypot(cm.br.x - cm.tr.x, cm.br.y - cm.tr.y);
+      var cm = workerResult.cornerMarkers;
+      var wTop = Math.hypot(cm.tr.x - cm.tl.x, cm.tr.y - cm.tl.y);
+      var wBot = Math.hypot(cm.br.x - cm.bl.x, cm.br.y - cm.bl.y);
+      var hLeft = Math.hypot(cm.bl.x - cm.tl.x, cm.bl.y - cm.tl.y);
+      var hRight = Math.hypot(cm.br.x - cm.tr.x, cm.br.y - cm.tr.y);
       log('\nAnalise geometrica dos cantos:');
       log('  Largura topo: ' + wTop.toFixed(1) + 'px');
       log('  Largura base: ' + wBot.toFixed(1) + 'px');
@@ -787,10 +834,8 @@ async function runDiagnostic() {
       log('  Razao altura: ' + (Math.min(hLeft,hRight)/Math.max(hLeft,hRight)).toFixed(3) + ' (min=0.6)');
       log('  Aspecto: ' + ((wTop+wBot)/2 / ((hLeft+hRight)/2)).toFixed(3) + ' (esperado ~0.707 para A4)');
 
-      // Expected corner positions (where they SHOULD be)
-      const expTL = { x: mmToPxProc(13), y: (mmToPxProc(14) / mmToPxProc(210)) * procH };
-      const expTLx = (13 / 210) * procW;
-      const expTLy = (14 / 297) * procH;
+      var expTLx = (13 / 210) * procW;
+      var expTLy = (14 / 297) * procH;
       log('\nPosicoes esperadas dos cantos (centroide do marcador):');
       log('  TL esperado: (' + expTLx.toFixed(1) + ', ' + expTLy.toFixed(1) + ') — real: (' + cm.tl.x.toFixed(1) + ', ' + cm.tl.y.toFixed(1) + ') — erro: (' + (cm.tl.x - expTLx).toFixed(1) + ', ' + (cm.tl.y - expTLy).toFixed(1) + ')');
     } else {
@@ -799,24 +844,23 @@ async function runDiagnostic() {
       log('>>> As coordenadas de leitura serao proporcionais a imagem original.');
     }
 
-    // Show annotated image from worker
     if (workerResult.annotatedImageData) {
-      const annCanvas = document.createElement('canvas');
+      var annCanvas = document.createElement('canvas');
       annCanvas.width = workerResult.annotatedImageData.width;
       annCanvas.height = workerResult.annotatedImageData.height;
       annCanvas.getContext('2d').putImageData(workerResult.annotatedImageData, 0, 0);
       showCanvas(annCanvas, 'Imagem anotada pelo worker (' + annCanvas.width + 'x' + annCanvas.height + ')');
     }
 
-    // Show worker answers
     logSection('4. Respostas do Worker');
-    const ansTbl = document.createElement('table');
+    var ansTbl = document.createElement('table');
     ansTbl.innerHTML = '<thead><tr><th>Q</th><th>Detected</th><th>Status</th><th>Conf</th><th>A%</th><th>B%</th><th>C%</th><th>D%</th><th>E%</th></tr></thead>';
-    const tbody = document.createElement('tbody');
-    for (const ans of workerResult.answers) {
-      const ratios = ans.fillRatios || {};
-      const tr = document.createElement('tr');
-      const cls = ans.status === 'filled' ? 'green' : ans.status === 'blank' ? 'red' : 'amber';
+    var tbody = document.createElement('tbody');
+    for (var ai = 0; ai < workerResult.answers.length; ai++) {
+      var ans = workerResult.answers[ai];
+      var ratios = ans.fillRatios || {};
+      var tr = document.createElement('tr');
+      var cls = ans.status === 'filled' ? 'green' : ans.status === 'blank' ? 'red' : 'amber';
       tr.innerHTML = '<td>' + ans.questionNumber + '</td>' +
         '<td class="' + cls + '">' + (ans.selectedLabel || '—') + '</td>' +
         '<td class="' + cls + '">' + ans.status + '</td>' +
@@ -828,7 +872,7 @@ async function runDiagnostic() {
         '<td>' + ((ratios['E'] || 0) * 100).toFixed(0) + '</td>';
       tbody.appendChild(tr);
       log('Q' + ans.questionNumber + ': detected=' + (ans.selectedLabel || '—') + ' status=' + ans.status + ' conf=' + (ans.confidence * 100).toFixed(0) + '% — ' +
-        LABELS.map(l => l + ':' + ((ratios[l] || 0) * 100).toFixed(0) + '%').join(' '));
+        LABELS.map(function(l) { return l + ':' + ((ratios[l] || 0) * 100).toFixed(0) + '%'; }).join(' '));
     }
     ansTbl.appendChild(tbody);
     output.appendChild(ansTbl);
@@ -839,28 +883,18 @@ async function runDiagnostic() {
     try { worker.terminate(); } catch (e) {}
   }
 
-  // ── 5. Detailed bubble analysis on the working image ──
   logSection('5. Analise detalhada de cada bolha (posicoes de leitura)');
 
-  // Determine which image the worker used for bubble detection
-  let analysisCanvas, analysisW, analysisH, analysisLabel;
+  var analysisCanvas, analysisW, analysisH, analysisLabel;
   if (workerResult && workerResult.annotatedImageData) {
-    // The worker corrected to 1240x1754 — reconstruct the corrected image
-    // We need the corrected image WITHOUT annotations. Re-run perspective manually.
-    // For now, use the annotated image dimensions to know it was corrected.
     analysisW = workerResult.annotatedImageData.width;
     analysisH = workerResult.annotatedImageData.height;
-    // Create a clean canvas from the annotated image data (remove annotations by re-reading)
-    // Actually, we need the corrected image. Let's get it from the worker's output.
-    // The annotated image has circles drawn on it, but the underlying pixels are mostly intact
-    // except where circles were drawn. We'll use it as-is for analysis.
     analysisCanvas = document.createElement('canvas');
     analysisCanvas.width = analysisW;
     analysisCanvas.height = analysisH;
     analysisCanvas.getContext('2d').putImageData(workerResult.annotatedImageData, 0, 0);
     analysisLabel = 'imagem corrigida pelo worker (1240x1754)';
   } else {
-    // No perspective correction — use the processing canvas
     analysisCanvas = procCanvas;
     analysisW = procW;
     analysisH = procH;
@@ -870,34 +904,34 @@ async function runDiagnostic() {
   log('Imagem usada para analise: ' + analysisLabel);
   log('Dimensoes: ' + analysisW + 'x' + analysisH);
 
-  const ctx = analysisCanvas.getContext('2d', { willReadFrequently: true });
-  const analysisImageData = ctx.getImageData(0, 0, analysisW, analysisH);
-  const coords = getReaderCoords(analysisW, analysisH, OBJECTIVE_COUNT);
-  const mmToPxA = (mm) => (mm / 210) * analysisW;
-  const bubbleD = mmToPxA(7);
-  const bubbleR = bubbleD / 2;
+  var ctx = analysisCanvas.getContext('2d', { willReadFrequently: true });
+  var analysisImageData = ctx.getImageData(0, 0, analysisW, analysisH);
+  var coords = getReaderCoords(analysisW, analysisH, OBJECTIVE_COUNT);
+  var mmToPxA = function(mm) { return (mm / 210) * analysisW; };
+  var bubbleD = mmToPxA(7);
+  var bubbleR = bubbleD / 2;
 
-  // Measure every bubble with BOTH algorithms
-  const fillData = [];
-  const detailedTable = document.createElement('table');
+  var fillData = [];
+  var detailedTable = document.createElement('table');
   detailedTable.innerHTML = '<thead><tr><th>Q</th><th>Bolha</th><th>X</th><th>Y</th><th>Fill% Adapt</th><th>Fill% Fixo</th><th>Brilho Interior</th><th>Brilho Fundo</th><th>Threshold Adapt</th><th>Status</th></tr></thead>';
-  const dtBody = document.createElement('tbody');
+  var dtBody = document.createElement('tbody');
 
-  for (let i = 0; i < coords.length; i++) {
-    const rc = coords[i];
-    const ratios = {};
-    for (const b of rc.bubbles) {
-      const adaptive = measureFillRatioAdaptive(analysisImageData, b.bx, b.by, bubbleR, analysisW, analysisH);
-      const fixed = measureFillRatioFixed(analysisImageData, b.bx, b.by, bubbleR, analysisW, analysisH);
-      ratios[b.label] = { adaptive, fixed };
+  for (var ci = 0; ci < coords.length; ci++) {
+    var rc = coords[ci];
+    var ratiosObj = {};
+    for (var bi3 = 0; bi3 < rc.bubbles.length; bi3++) {
+      var b = rc.bubbles[bi3];
+      var adaptive = measureFillRatioAdaptive(analysisImageData, b.bx, b.by, bubbleR, analysisW, analysisH);
+      var fixed = measureFillRatioFixed(analysisImageData, b.bx, b.by, bubbleR, analysisW, analysisH);
+      ratiosObj[b.label] = { adaptive: adaptive, fixed: fixed };
 
-      const adRatio = adaptive.ratio;
-      const fxFatio = fixed.ratio;
-      const status = adRatio >= 0.45 ? 'FILLED' : adRatio >= 0.25 ? 'DOUBTFUL' : 'BLANK';
-      const statusCls = adRatio >= 0.45 ? 'green' : adRatio >= 0.25 ? 'amber' : 'red';
+      var adRatio = adaptive.ratio;
+      var fxFatio = fixed.ratio;
+      var status = adRatio >= 0.45 ? 'FILLED' : adRatio >= 0.25 ? 'DOUBTFUL' : 'BLANK';
+      var statusCls = adRatio >= 0.45 ? 'green' : adRatio >= 0.25 ? 'amber' : 'red';
 
-      const tr = document.createElement('tr');
-      tr.innerHTML = '<td>' + rc.qNum + '</td><td>' + b.label + '</td>' +
+      var tr2 = document.createElement('tr');
+      tr2.innerHTML = '<td>' + rc.qNum + '</td><td>' + b.label + '</td>' +
         '<td>' + b.bx.toFixed(1) + '</td><td>' + b.by.toFixed(1) + '</td>' +
         '<td class="' + statusCls + '">' + (adRatio * 100).toFixed(0) + '%</td>' +
         '<td>' + (fxFatio * 100).toFixed(0) + '%</td>' +
@@ -905,31 +939,29 @@ async function runDiagnostic() {
         '<td>' + adaptive.bgAvg.toFixed(0) + '</td>' +
         '<td>' + adaptive.adaptiveThreshold.toFixed(0) + '</td>' +
         '<td class="' + statusCls + '">' + status + '</td>';
-      dtBody.appendChild(tr);
+      dtBody.appendChild(tr2);
 
       log('Q' + rc.qNum + ' ' + b.label + ' (' + b.bx.toFixed(0) + ',' + b.by.toFixed(0) + '): adapt=' + (adRatio*100).toFixed(0) + '% fixo=' + (fxFatio*100).toFixed(0) + '% innerAvg=' + adaptive.innerAvg.toFixed(0) + ' bgAvg=' + adaptive.bgAvg.toFixed(0) + ' thresh=' + adaptive.adaptiveThreshold.toFixed(0) + ' ' + status);
     }
-    fillData.push(ratios);
+    fillData.push(ratiosObj);
   }
   detailedTable.appendChild(dtBody);
   output.appendChild(detailedTable);
 
-  // ── 6. Draw overlay with reading positions ──
   logSection('6. Overlay com posicoes exatas de leitura');
-  const overlayCanvas = document.createElement('canvas');
+  var overlayCanvas = document.createElement('canvas');
   overlayCanvas.width = analysisW;
   overlayCanvas.height = analysisH;
   overlayCanvas.getContext('2d').drawImage(analysisCanvas, 0, 0);
   drawBubbleOverlay(overlayCanvas, coords, fillData, OBJECTIVE_COUNT);
   showCanvas(overlayCanvas, 'Posicoes de leitura (verde=preenchido, vermelho=vazio, azul=cruzeta)');
 
-  // ── 7. Summary ──
   logSection('7. Diagnostico Final');
 
-  let filledCount = 0, blankCount = 0, doubtfulCount = 0;
-  for (let i = 0; i < coords.length; i++) {
-    const ratios = fillData[i];
-    const sorted = LABELS.map(l => ({ label: l, ratio: ratios[l].adaptive.ratio })).sort((a, b) => b.ratio - a.ratio);
+  var filledCount = 0, blankCount = 0, doubtfulCount = 0;
+  for (var fi = 0; fi < coords.length; fi++) {
+    var ratiosF = fillData[fi];
+    var sorted = LABELS.map(function(l) { return { label: l, ratio: ratiosF[l].adaptive.ratio }; }).sort(function(a, b) { return b.ratio - a.ratio; });
     if (sorted[0].ratio >= 0.45) filledCount++;
     else if (sorted[0].ratio >= 0.25) doubtfulCount++;
     else blankCount++;
@@ -941,23 +973,21 @@ async function runDiagnostic() {
   log('QR Code: ' + (workerResult && workerResult.qrPayload ? 'DETECTADO' : 'NAO DETECTADO'));
   log('Cantos: ' + (workerResult && workerResult.cornerMarkers ? 'ENCONTRADOS' : 'NAO ENCONTRADOS'));
 
-  // Auto-diagnosis
-  log('\n── Analise automatica ──');
+  log('\n-- Analise automatica --');
   if (!workerResult) {
     log('ERRO: Worker falhou completamente.');
   } else if (!workerResult.cornerMarkers) {
     log('PROBLEMA: Marcadores de canto nao encontrados.');
     log('CAUSA PROVAVEL: Os marcadores L nao estao visiveis ou nao passam no filtro de area/geometria.');
-    log('IMPACTO: Sem correcao de perspectiva, as coordenadas de leitura podem estar erradas se a foto nao estiver perfeitamente alinhada.');
+    log('IMPACTO: Sem correcao de perspectiva, as coordenadas de leitura podem estar erradas.');
   } else {
     log('Cantos encontrados — verificando se as posicoes sao plausiveis.');
-    const cm = workerResult.cornerMarkers;
-    const wTop = Math.hypot(cm.tr.x - cm.tl.x, cm.tr.y - cm.tl.y);
-    const hLeft = Math.hypot(cm.bl.x - cm.tl.x, cm.bl.y - cm.tl.y);
-    const aspect = wTop / hLeft;
+    var cm2 = workerResult.cornerMarkers;
+    var wTop2 = Math.hypot(cm2.tr.x - cm2.tl.x, cm2.tr.y - cm2.tl.y);
+    var hLeft2 = Math.hypot(cm2.bl.x - cm2.tl.x, cm2.bl.y - cm2.tl.y);
+    var aspect = wTop2 / hLeft2;
     if (aspect < 0.5 || aspect > 1.0) {
-      log('ALERTA: Aspecto dos cantos (' + aspect.toFixed(3) + ') esta fora do esperado (~0.707).');
-      log('Isso pode indicar que marcadores errados foram detectados.');
+      log('ALERTA: Aspecto dos cantos (' + aspect.toFixed(3) + ') fora do esperado (~0.707).');
     }
   }
 
@@ -974,30 +1004,29 @@ async function runDiagnostic() {
     log('  - O brilho interior (b=XXX) das bolhas preenchidas e significativamente menor que o fundo?');
   }
 
-  // Check brightness stats
-  let minInnerAvg = 255, maxInnerAvg = 0;
-  let minBgAvg = 255, maxBgAvg = 0;
-  for (const fd of fillData) {
-    for (const l of LABELS) {
-      minInnerAvg = Math.min(minInnerAvg, fd[l].adaptive.innerAvg);
-      maxInnerAvg = Math.max(maxInnerAvg, fd[l].adaptive.innerAvg);
-      minBgAvg = Math.min(minBgAvg, fd[l].adaptive.bgAvg);
-      maxBgAvg = Math.max(maxBgAvg, fd[l].adaptive.bgAvg);
+  var minInnerAvg = 255, maxInnerAvg = 0, minBgAvg = 255, maxBgAvg = 0;
+  for (var fdi = 0; fdi < fillData.length; fdi++) {
+    for (var li2 = 0; li2 < LABELS.length; li2++) {
+      var fdVal = fillData[fdi][LABELS[li2]].adaptive;
+      minInnerAvg = Math.min(minInnerAvg, fdVal.innerAvg);
+      maxInnerAvg = Math.max(maxInnerAvg, fdVal.innerAvg);
+      minBgAvg = Math.min(minBgAvg, fdVal.bgAvg);
+      maxBgAvg = Math.max(maxBgAvg, fdVal.bgAvg);
     }
   }
   log('\nEstatisticas de brilho:');
-  log('  Interior das bolhas: min=' + minInnerAvg.toFixed(0) + ' max=' + maxInnerAvg.toFixed(0) + ' (preenchido deveria ser < fundo)');
+  log('  Interior das bolhas: min=' + minInnerAvg.toFixed(0) + ' max=' + maxInnerAvg.toFixed(0));
   log('  Fundo (anel): min=' + minBgAvg.toFixed(0) + ' max=' + maxBgAvg.toFixed(0));
   log('  Diferenca max: ' + (maxBgAvg - minInnerAvg).toFixed(0) + ' (precisa > 80 para detectar)');
 
   if (maxInnerAvg - minInnerAvg < 20) {
     log('\nALERTA: Pouca variacao de brilho entre bolhas (' + (maxInnerAvg - minInnerAvg).toFixed(0) + ').');
-    log('Isso sugere que as marcacoes nao estao sendo captadas — possivel problema de coordenadas ou foco.');
+    log('Isso sugere que as marcacoes nao estao sendo captadas.');
   }
 
   if (minBgAvg < 100) {
     log('\nALERTA: Fundo muito escuro (min=' + minBgAvg.toFixed(0) + ').');
-    log('A foto pode estar subexposta. O threshold adaptativo pode nao conseguir distinguir marcacoes.');
+    log('A foto pode estar subexposta.');
   }
 
   setStatus('Diagnostico concluido. Verifique as evidencias acima.', 'ok');
@@ -1005,9 +1034,9 @@ async function runDiagnostic() {
 
 runBtn.addEventListener('click', runDiagnostic);
 
-downloadBtn.addEventListener('click', () => {
-  const blob = new Blob([reportLines.join('\n')], { type: 'text/plain' });
-  const a = document.createElement('a');
+downloadBtn.addEventListener('click', function() {
+  var blob = new Blob([reportLines.join('\n')], { type: 'text/plain' });
+  var a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'omr-diagnostic-report.txt';
   a.click();
