@@ -115,22 +115,29 @@ function logSection(title) {
   output.appendChild(h);
   reportLines.push('\n═══ ' + title + ' ═══');
 }
-function showCanvas(canvas, label) {
+function showCanvas(srcCanvas, label) {
+  // cloneNode does NOT copy canvas bitmap data — must drawImage to a fresh canvas
+  const c = document.createElement('canvas');
+  c.width = srcCanvas.width;
+  c.height = srcCanvas.height;
+  c.getContext('2d').drawImage(srcCanvas, 0, 0);
+  c.style.maxWidth = '100%';
+  c.style.height = 'auto';
+
   const wrapper = document.createElement('div');
   wrapper.style.marginBottom = '16px';
   const h = document.createElement('h3');
   h.textContent = label;
   wrapper.appendChild(h);
-  const c = canvas.cloneNode(true);
   wrapper.appendChild(c);
   if (label) {
     const lbl = document.createElement('div');
     lbl.className = 'canvas-label';
-    lbl.textContent = canvas.width + 'x' + canvas.height + 'px';
+    lbl.textContent = srcCanvas.width + 'x' + srcCanvas.height + 'px';
     wrapper.appendChild(lbl);
   }
   output.appendChild(wrapper);
-  reportLines.push('[' + label + ': canvas ' + canvas.width + 'x' + canvas.height + ']');
+  reportLines.push('[' + label + ': canvas ' + srcCanvas.width + 'x' + srcCanvas.height + ']');
 }
 
 // ═══ FILE UPLOAD ═══
@@ -148,30 +155,148 @@ fileInput.addEventListener('change', (e) => {
   if (file) handleFile(file);
 });
 
+var SUPPORTED_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif', 'image/bmp'];
+var HEIC_TYPES = ['image/heic', 'image/heif', 'image/heic-sequence', 'image/heif-sequence'];
+
 function handleFile(file) {
+  output.innerHTML = '';
+  reportLines = [];
+  uploadedImage = null;
+  controls.style.display = 'none';
+
   setStatus('Carregando imagem: ' + file.name + ' (' + (file.size / 1024).toFixed(0) + 'KB)...', 'info');
-  const reader = new FileReader();
-  reader.onload = (e) => {
-    const img = new Image();
-    img.onload = () => {
+
+  // Check file type
+  var fileType = (file.type || '').toLowerCase();
+  var fileName = (file.name || '').toLowerCase();
+  var isHEIC = HEIC_TYPES.indexOf(fileType) >= 0 || fileName.endsWith('.heic') || fileName.endsWith('.heif');
+
+  if (isHEIC) {
+    setStatus('Formato HEIC/HEIF detectado. Este formato do iPhone nao e suportado diretamente pelo navegador. Converta para JPG ou PNG e tente novamente.', 'err');
+    logSection('0. Erro de Formato');
+    log('Arquivo: ' + file.name);
+    log('Tipo MIME: ' + (file.type || 'desconhecido'));
+    log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
+    log('');
+    log('>>> FORMATO NAO SUPORTADO: HEIC/HEIF');
+    log('>>> Navegadores nao conseguem decodificar HEIC nativamente.');
+    log('>>> SOLUCAO: Abra a foto no app Fotos do iPhone, toque em Compartilhar > Opcoes > Formato > Mais compativel (JPEG).');
+    log('>>> Ou use um conversor online de HEIC para JPG.');
+    return;
+  }
+
+  // Accept common image types; also accept empty type (some browsers don't set it)
+  if (fileType && SUPPORTED_TYPES.indexOf(fileType) < 0) {
+    setStatus('Formato nao suportado: ' + file.type + '. Use JPG, PNG, WebP, GIF ou BMP.', 'err');
+    logSection('0. Erro de Formato');
+    log('Arquivo: ' + file.name);
+    log('Tipo MIME: ' + file.type);
+    log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
+    log('');
+    log('>>> FORMATO NAO SUPORTADO: ' + file.type);
+    log('>>> Formatos aceitos: JPG, PNG, WebP, GIF, BMP');
+    return;
+  }
+
+  var reader = new FileReader();
+
+  reader.onerror = function() {
+    setStatus('Erro ao ler o arquivo. Tente novamente.', 'err');
+    logSection('0. Erro de Leitura');
+    log('FileReader falhou ao ler: ' + file.name);
+  };
+
+  reader.onload = function(e) {
+    var dataUrl = e.target.result;
+
+    // Immediate preview using <img> element (before canvas processing)
+    var img = new Image();
+
+    img.onload = function() {
+      // Verify the image actually has pixels (naturalWidth > 0)
+      if (img.naturalWidth === 0 || img.naturalHeight === 0) {
+        setStatus('A imagem foi carregada mas esta vazia (0x0 pixels). O arquivo pode estar corrompido.', 'err');
+        logSection('0. Erro de Decodificacao');
+        log('Imagem decodificada com dimensoes 0x0 — arquivo corrompido ou formato invalido.');
+        return;
+      }
+
       uploadedImage = img;
-      setStatus('Imagem carregada: ' + img.naturalWidth + 'x' + img.naturalHeight + 'px. Clique em "Executar Diagnóstico".', 'info');
+      setStatus('Imagem carregada: ' + img.naturalWidth + 'x' + img.naturalHeight + 'px (' + file.type + '). Clique em "Executar Diagnostico".', 'ok');
       controls.style.display = 'block';
-      // Show original image
+
+      // Show original image preview
       logSection('0. Imagem Original Recebida');
-      const c = document.createElement('canvas');
+
+      // Show <img> element directly for immediate visual preview
+      var previewWrapper = document.createElement('div');
+      previewWrapper.style.marginBottom = '12px';
+      var previewLabel = document.createElement('h3');
+      previewLabel.textContent = 'Pre-visualizacao da imagem original';
+      previewWrapper.appendChild(previewLabel);
+      var previewImg = document.createElement('img');
+      previewImg.src = dataUrl;
+      previewImg.style.maxWidth = '100%';
+      previewImg.style.height = 'auto';
+      previewImg.style.border = '1px solid #334155';
+      previewWrapper.appendChild(previewImg);
+      output.appendChild(previewWrapper);
+      reportLines.push('[Pre-visualizacao: img ' + img.naturalWidth + 'x' + img.naturalHeight + ']');
+
+      // Also show canvas version to verify pixel extraction works
+      var c = document.createElement('canvas');
       c.width = img.naturalWidth;
       c.height = img.naturalHeight;
-      c.getContext('2d').drawImage(img, 0, 0);
-      showCanvas(c, 'Imagem original (' + img.naturalWidth + 'x' + img.naturalHeight + ')');
+      var cCtx = c.getContext('2d');
+      cCtx.drawImage(img, 0, 0);
+
+      // Verify canvas has actual pixel data by coarse-scanning the entire image
+      // (sampling fixed regions can miss content if they land on white gaps between bubbles)
+      var fullData = cCtx.getImageData(0, 0, c.width, c.height).data;
+      var nonWhiteCount = 0, totalSampled = 0;
+      var step = Math.max(4, Math.floor(c.width / 300)); // sample ~300px wide grid
+      for (var py = 0; py < c.height; py += step) {
+        for (var px = 0; px < c.width; px += step) {
+          var idx = (py * c.width + px) * 4;
+          totalSampled++;
+          if (fullData[idx] < 250 || fullData[idx+1] < 250 || fullData[idx+2] < 250) nonWhiteCount++;
+        }
+      }
+      var hasNonWhitePixels = nonWhiteCount > 0;
+
+      showCanvas(c, 'Canvas extraido da imagem (' + img.naturalWidth + 'x' + img.naturalHeight + ')');
+
       log('Arquivo: ' + file.name);
-      log('Tipo: ' + file.type);
+      log('Tipo MIME: ' + (file.type || 'desconhecido'));
       log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
       log('Dimensoes: ' + img.naturalWidth + 'x' + img.naturalHeight + ' px');
       log('Proporcao (w/h): ' + (img.naturalWidth / img.naturalHeight).toFixed(3) + ' (A4 esperado: ' + (210/297).toFixed(3) + ')');
+      log('Pixels nao-brancos encontrados: ' + nonWhiteCount + '/' + totalSampled + ' em 3 regioes amostradas');
+      log('Canvas tem pixels validos: ' + (hasNonWhitePixels ? 'SIM' : 'NAO (tudo branco — verificar se a foto esta superexposta ou em branco)'));
     };
-    img.src = e.target.result;
+
+    img.onerror = function() {
+      setStatus('Erro ao decodificar a imagem. O formato pode nao ser suportado pelo navegador. Se for HEIC/HEIF do iPhone, converta para JPG.', 'err');
+      logSection('0. Erro de Decodificacao');
+      log('Arquivo: ' + file.name);
+      log('Tipo MIME: ' + (file.type || 'desconhecido'));
+      log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
+      log('');
+      log('>>> ERRO: Image.onerror disparado — o navegador nao conseguiu decodificar a imagem.');
+      if (!file.type) {
+        log('>>> O tipo MIME esta vazio. O arquivo pode ser HEIC/HEIF sem tipo detectado.');
+        log('>>> SOLUCAO: Converta a foto para JPG ou PNG no iPhone (Compartilhar > Opcoes > Mais compativel).');
+      } else if (HEIC_TYPES.indexOf(file.type) >= 0) {
+        log('>>> Formato HEIC/HEIF nao suportado por navegadores.');
+        log('>>> SOLUCAO: Converta para JPG no iPhone ou use um conversor online.');
+      } else {
+        log('>>> O arquivo pode estar corrompido ou usar um subformato nao suportado.');
+      }
+    };
+
+    img.src = dataUrl;
   };
+
   reader.readAsDataURL(file);
 }
 
