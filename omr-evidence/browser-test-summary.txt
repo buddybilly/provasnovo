@@ -6,20 +6,20 @@
 | ID  | Test Name                                     | Status | Duration |
 +-----+-----------------------------------------------+--------+----------+
 | T1  | 1. Worker initialization                      | PASS   | 0ms      |
-| T2  | 2. OpenCV.js + WASM loading                   | PASS   | 2750ms   |
-| T3  | 3. Image transfer to worker                   | PASS   | 2684ms   |
-| T4  | 4. Processing + accuracy                      | PASS   | 2495ms   |
-| T5  | 5. Cancel + worker termination                | PASS   | 3321ms   |
-| T6  | 6. Timeout + recovery                         | PASS   | 3419ms   |
-| T7  | 7. Retry after failure                        | PASS   | 4895ms   |
-| T8  | 8. Consecutive image processing               | PASS   | 3556ms   |
-| S1  | 9. Rotação 5°                                 | PASS   | 3344ms   |
-| S2  | 10. Rotação -5°                               | PASS   | 3188ms   |
-| S3  | 11. Iluminação irregular                      | PASS   | 2783ms   |
+| T2  | 2. OpenCV.js + WASM loading                   | PASS   | 3554ms   |
+| T3  | 3. Image transfer to worker                   | PASS   | 3512ms   |
+| T4  | 4. Processing + accuracy                      | PASS   | 3379ms   |
+| T5  | 5. Cancel + worker termination                | PASS   | 3316ms   |
+| T6  | 6. Timeout + recovery                         | PASS   | 3900ms   |
+| T7  | 7. Retry after failure                        | PASS   | 4906ms   |
+| T8  | 8. Consecutive image processing               | PASS   | 7291ms   |
+| S1  | 9. Rotação 5°                                 | PASS   | 4881ms   |
+| S2  | 10. Rotação -5°                               | PASS   | 4323ms   |
+| S3  | 11. Iluminação irregular                      | PASS   | 3619ms   |
 +-----+-----------------------------------------------+--------+----------+
 
 Passed: 11
 Failed: 0
 Skipped: 0
 Total: 11
-Duration: 32490ms
+Duration: 42747ms
