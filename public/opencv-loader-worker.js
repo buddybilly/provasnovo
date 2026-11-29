@@ -16,21 +16,42 @@ function mmToPxVal(canvasWidth, mm) {
   return Math.round((mm / 210) * canvasWidth);
 }
 
-function findCornerMarkers(cv, srcMat) {
+function findCornerMarkers(cv, srcMat, returnDiagnostics) {
   const gray = new cv.Mat();
   const binary = new cv.Mat();
   const contours = new cv.MatVector();
   const hierarchy = new cv.Mat();
   cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY);
-  cv.threshold(gray, binary, 128, 255, cv.THRESH_BINARY);
+
+  // DIAGNOSTIC: compute brightness stats to understand the image
+  let minBrightness = 255, maxBrightness = 0, avgBrightness = 0;
+  const sampleStep = Math.max(1, Math.floor(gray.cols / 500));
+  let sampleCount = 0;
+  for (let y = 0; y < gray.rows; y += sampleStep) {
+    for (let x = 0; x < gray.cols; x += sampleStep) {
+      const val = gray.ucharPtr(y, x)[0];
+      if (val < minBrightness) minBrightness = val;
+      if (val > maxBrightness) maxBrightness = val;
+      avgBrightness += val;
+      sampleCount++;
+    }
+  }
+  avgBrightness = sampleCount > 0 ? avgBrightness / sampleCount : 128;
+
+  // ADAPTIVE THRESHOLD: use Otsu's method instead of fixed 128.
+  // Fixed 128 fails on dark photos where background brightness is ~51.
+  // Otsu automatically finds the optimal threshold between background and foreground.
+  const threshResult = cv.threshold(gray, binary, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+  const otsuThreshold = threshResult;
+  // Also try a second threshold at the midpoint between avg and max
+  // to catch cases where Otsu fails due to uneven lighting
+
   cv.findContours(binary, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
   const imgW = srcMat.cols, imgH = srcMat.rows;
   const scale = imgW / 1240;
 
   // Proportional thresholds based on image resolution
-  // At 1240px: marker L-shape is ~59px wide, ~236px² area
-  // Scale thresholds down for smaller images, up for larger
   const minArea = Math.max(30, Math.round(200 * scale * scale * 0.3));
   const maxArea = Math.round(5000 * scale * scale);
   const minWidth = Math.max(8, Math.round(20 * scale * 0.5));
@@ -38,27 +59,38 @@ function findCornerMarkers(cv, srcMat) {
 
   const contourCount = contours.size();
   const candidates = [];
+  const allContours = []; // diagnostic: ALL contours with rejection reasons
+
   for (let i = 0; i < contourCount; i++) {
     const contour = contours.get(i);
     const area = cv.contourArea(contour);
-    if (area < minArea || area > maxArea) { contour.delete(); continue; }
     const rect = cv.boundingRect(contour);
-    const aspectRatio = rect.width / rect.height;
-    if (aspectRatio < 0.3 || aspectRatio > 3.0) { contour.delete(); continue; }
-    if (rect.width < minWidth || rect.width > maxWidth) { contour.delete(); continue; }
-    if (rect.height < minWidth || rect.height > maxWidth) { contour.delete(); continue; }
+    const aspectRatio = rect.height > 0 ? rect.width / rect.height : 0;
     const moments = cv.moments(contour);
-    const cx = moments.m10 / moments.m00;
-    const cy = moments.m01 / moments.m00;
+    const cx = moments.m00 !== 0 ? moments.m10 / moments.m00 : rect.x + rect.width / 2;
+    const cy = moments.m00 !== 0 ? moments.m01 / moments.m00 : rect.y + rect.height / 2;
+
+    // Determine rejection reason for diagnostic
+    let rejectReason = null;
+    if (area < minArea) rejectReason = 'area<' + minArea.toFixed(0);
+    else if (area > maxArea) rejectReason = 'area>' + maxArea.toFixed(0);
+    else if (aspectRatio < 0.3 || aspectRatio > 3.0) rejectReason = 'aspect=' + aspectRatio.toFixed(2);
+    else if (rect.width < minWidth || rect.width > maxWidth) rejectReason = 'width=' + rect.width;
+    else if (rect.height < minWidth || rect.height > maxWidth) rejectReason = 'height=' + rect.height;
+
+    allContours.push({
+      idx: i, cx: cx, cy: cy, area: area, w: rect.width, h: rect.height,
+      aspect: aspectRatio, reject: rejectReason
+    });
+
+    if (rejectReason) { contour.delete(); continue; }
+
     candidates.push({ cx, cy, area, w: rect.width, h: rect.height });
     contour.delete();
   }
   gray.delete(); binary.delete(); contours.delete(); hierarchy.delete();
 
-  if (candidates.length < 4) return null;
-
-  // Region-based corner search: only look in the outer 25% of the image for each corner.
-  // This prevents QR code modules, text, and bubbles from being selected as markers.
+  // Region-based corner search
   const marginX = imgW * 0.25;
   const marginY = imgH * 0.20;
   const cornerRegions = {
@@ -75,16 +107,20 @@ function findCornerMarkers(cv, srcMat) {
   };
 
   const corners = {};
+  const regionInfo = {};
   for (const pos of ['tl', 'tr', 'bl', 'br']) {
     const region = cornerRegions[pos];
     const target = cornerTargets[pos];
-    // Filter candidates within this corner region
     const inRegion = candidates.filter(c =>
       c.cx >= region.x0 && c.cx <= region.x1 &&
       c.cy >= region.y0 && c.cy <= region.y1
     );
+    regionInfo[pos] = {
+      region: { x0: region.x0.toFixed(0), y0: region.y0.toFixed(0), x1: region.x1.toFixed(0), y1: region.y1.toFixed(0) },
+      candidatesInRegion: inRegion.length,
+      candidates: inRegion.map(c => ({ cx: c.cx.toFixed(0), cy: c.cy.toFixed(0), area: c.area.toFixed(0), w: c.w, h: c.h }))
+    };
     if (inRegion.length === 0) continue;
-    // Sort by distance to the actual corner
     inRegion.sort((a, b) =>
       Math.hypot(a.cx - target.x, a.cy - target.y) -
       Math.hypot(b.cx - target.x, b.cy - target.y)
@@ -92,34 +128,66 @@ function findCornerMarkers(cv, srcMat) {
     corners[pos] = { x: inRegion[0].cx, y: inRegion[0].cy };
   }
 
-  if (!corners.tl || !corners.tr || !corners.bl || !corners.br) return null;
+  // Build diagnostic data
+  const diagnostics = {
+    imgW: imgW, imgH: imgH, scale: scale,
+    minBrightness: minBrightness, maxBrightness: maxBrightness, avgBrightness: avgBrightness.toFixed(0),
+    otsuThreshold: otsuThreshold,
+    totalContours: contourCount,
+    passedFilters: candidates.length,
+    allContours: allContours.slice(0, 50), // cap for transfer
+    candidates: candidates.map(c => ({ cx: c.cx.toFixed(0), cy: c.cy.toFixed(0), area: c.area.toFixed(0), w: c.w, h: c.h })),
+    regionInfo: regionInfo,
+    corners: corners,
+    minArea: minArea, maxArea: maxArea, minWidth: minWidth, maxWidth: maxWidth
+  };
 
-  // Geometric validation: check that the 4 corners form a reasonable quadrilateral
-  // 1. TL should be above TR, BL should be below BR
-  // 2. TL should be left of BL, TR should be left of BR
-  // 3. The width/height ratio should be roughly A4 (210/297 ≈ 0.707)
+  if (!corners.tl || !corners.tr || !corners.bl || !corners.br) {
+    if (returnDiagnostics) return { corners: null, diagnostics };
+    return null;
+  }
+
+  // Geometric validation
   const wTop = Math.hypot(corners.tr.x - corners.tl.x, corners.tr.y - corners.tl.y);
   const wBot = Math.hypot(corners.br.x - corners.bl.x, corners.br.y - corners.bl.y);
   const hLeft = Math.hypot(corners.bl.x - corners.tl.x, corners.bl.y - corners.tl.y);
   const hRight = Math.hypot(corners.br.x - corners.tr.x, corners.br.y - corners.tr.y);
 
-  // Top and bottom widths should be similar (within 40%)
   const widthRatio = Math.min(wTop, wBot) / Math.max(wTop, wBot);
-  if (widthRatio < 0.6) return null;
-
-  // Left and right heights should be similar (within 40%)
   const heightRatio = Math.min(hLeft, hRight) / Math.max(hLeft, hRight);
-  if (heightRatio < 0.6) return null;
-
-  // Aspect ratio should be roughly A4 (0.5 to 1.0 allows some perspective distortion)
   const avgW = (wTop + wBot) / 2;
   const avgH = (hLeft + hRight) / 2;
   const aspect = avgW / avgH;
-  if (aspect < 0.4 || aspect > 1.2) return null;
 
-  // TL must be the topmost-leftmost, BR the bottommost-rightmost
-  if (corners.tl.y > corners.bl.y * 0.7 + corners.tl.y * 0.3) return null;
+  diagnostics.geomCheck = {
+    wTop: wTop.toFixed(1), wBot: wBot.toFixed(1),
+    hLeft: hLeft.toFixed(1), hRight: hRight.toFixed(1),
+    widthRatio: widthRatio.toFixed(3), heightRatio: heightRatio.toFixed(3),
+    aspect: aspect.toFixed(3)
+  };
 
+  if (widthRatio < 0.6) {
+    diagnostics.geomCheck.reject = 'widthRatio<0.6';
+    if (returnDiagnostics) return { corners: null, diagnostics };
+    return null;
+  }
+  if (heightRatio < 0.6) {
+    diagnostics.geomCheck.reject = 'heightRatio<0.6';
+    if (returnDiagnostics) return { corners: null, diagnostics };
+    return null;
+  }
+  if (aspect < 0.4 || aspect > 1.2) {
+    diagnostics.geomCheck.reject = 'aspect out of range';
+    if (returnDiagnostics) return { corners: null, diagnostics };
+    return null;
+  }
+  if (corners.tl.y > corners.bl.y * 0.7 + corners.tl.y * 0.3) {
+    diagnostics.geomCheck.reject = 'TL not above BL';
+    if (returnDiagnostics) return { corners: null, diagnostics };
+    return null;
+  }
+
+  if (returnDiagnostics) return { corners, diagnostics };
   return corners;
 }
 
@@ -170,15 +238,22 @@ self.onmessage = function (e) {
     return;
   }
   if (msg.type === 'process') {
-    const { imageData } = msg;
+    const { imageData, returnDiagnostics } = msg;
     if (cvReady && cvInstance) {
       try {
         const srcMat = cvInstance.matFromImageData(imageData);
-        const cornerMarkers = findCornerMarkers(cvInstance, srcMat);
+        const result = findCornerMarkers(cvInstance, srcMat, returnDiagnostics);
+        let cornerMarkers, diagnostics = null;
+        if (returnDiagnostics) {
+          cornerMarkers = result.corners;
+          diagnostics = result.diagnostics;
+        } else {
+          cornerMarkers = result;
+        }
         let correctedImageData = null;
         if (cornerMarkers) { correctedImageData = correctPerspective(cvInstance, srcMat, cornerMarkers); }
         srcMat.delete();
-        self.postMessage({ type: 'result', cornerMarkers, correctedImageData }, correctedImageData ? [correctedImageData.data.buffer] : []);
+        self.postMessage({ type: 'result', cornerMarkers, correctedImageData, diagnostics }, correctedImageData ? [correctedImageData.data.buffer] : []);
       } catch (err) { self.postMessage({ type: 'error', message: 'OpenCV processing failed: ' + err.message }); }
     } else { self.postMessage({ type: 'error', message: 'OpenCV not ready' }); }
     return;

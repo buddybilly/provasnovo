@@ -64,17 +64,17 @@ function initOpenCVWorker() {
   return opencvWorkerReady;
 }
 
-function processWithOpenCV(imageData) {
+function processWithOpenCV(imageData, returnDiagnostics) {
   return new Promise((resolve, reject) => {
     if (!opencvWorker) { reject(new Error('OpenCV worker not initialized')); return; }
     const timeout = setTimeout(() => reject(new Error('OpenCV processing timeout (30s)')), 30000);
     const handler = (e) => {
-      if (e.data.type === 'result') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); resolve({ cornerMarkers: e.data.cornerMarkers, correctedImageData: e.data.correctedImageData }); }
+      if (e.data.type === 'result') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); resolve({ cornerMarkers: e.data.cornerMarkers, correctedImageData: e.data.correctedImageData, diagnostics: e.data.diagnostics }); }
       else if (e.data.type === 'error') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); reject(new Error(e.data.message)); }
     };
     opencvWorker.addEventListener('message', handler);
     const copy = new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
-    opencvWorker.postMessage({ type: 'process', imageData: copy }, [copy.data.buffer]);
+    opencvWorker.postMessage({ type: 'process', imageData: copy, returnDiagnostics: !!returnDiagnostics }, [copy.data.buffer]);
   });
 }
 
@@ -415,7 +415,7 @@ self.onmessage = function (e) {
   }
   if (msg.type !== 'process') return;
   cancelRequested = false;
-  const { imageData, objectiveCount } = msg;
+  const { imageData, objectiveCount, returnDiagnostics } = msg;
   const warnings = [];
   const sendProgress = (step, label) => self.postMessage({ type: 'progress', step, label });
 
@@ -445,14 +445,16 @@ self.onmessage = function (e) {
       // OpenCV perspective correction
       let workingImageData = imageData;
       let cornerMarkers = null;
+      let cornerDiagnostics = null;
       try {
         sendProgress('opencv_load', 'Carregando OpenCV');
         await initOpenCVWorker();
         sendProgress('opencv_init', 'Inicializando WASM');
         if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
         sendProgress('corners', 'Identificando marcadores');
-        const openCVResult = await processWithOpenCV(imageData);
+        const openCVResult = await processWithOpenCV(imageData, returnDiagnostics);
         cornerMarkers = openCVResult.cornerMarkers;
+        cornerDiagnostics = openCVResult.diagnostics || null;
         if (cornerMarkers) {
           if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
           sendProgress('perspective', 'Corrigindo perspectiva');
@@ -505,7 +507,7 @@ self.onmessage = function (e) {
       self.postMessage({
         type: 'result', success: true, answers, warnings,
         qrPayload: qrResult.payload, examId: qrResult.examId, cardVersion: qrResult.version,
-        cornerMarkers, annotatedImageData,
+        cornerMarkers, annotatedImageData, cornerDiagnostics,
       }, [annotatedImageData.data.buffer]);
     } catch (err) {
       self.postMessage({ type: 'error', message: err.message || String(err) });

@@ -9,7 +9,7 @@ Escala aplicada: 0.912
 
 ## 2. Deteccao de QR Code — todas as tentativas
 Regiao esperada do QR: x=851 y=0 w=259 h=259
-Tamanho do QR esperado: 151px (28mm)
+Tamanho do QR esperado: 151px
 ### Regiao esperada do QR (crop)
 [CANVAS: 259x259]
 259x259px
@@ -31,6 +31,72 @@ Success: true
 QR Payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
 Corner markers: {"tl":{"x":69.49246587484488,"y":73.52088873131241},"tr":{"x":1028,"y":101},"bl":{"x":69.49246587484488,"y":1526.4791112686876},"br":{"x":1061.5075341251552,"y":1526.4791112686876}}
 Warnings: ["Bubble detection used: corrected image"]
+
+## 3a. Diagnostico de deteccao de marcadores (OpenCV)
+Dimensoes da imagem: 1131x1600 (escala=0.912)
+Brilho da imagem: min=0 max=255 media=249
+Threshold Otsu: 138
+Total de contornos encontrados: 294
+Candidatos que passaram filtros de area/geometria: 180
+Filtros: minArea=50 maxArea=4160 minWidth=9 maxWidth=274
+
+Candidatos ACEITOS (32):
+  #0 centro=(1062,1526) area=2821 w=56 h=56 aspect=1.00
+  #1 centro=(69,1526) area=2821 w=56 h=56 aspect=1.00
+  #10 centro=(953,868) area=60 w=9 h=11 aspect=0.82
+  #11 centro=(889,868) area=70 w=9 h=11 aspect=0.82
+  #13 centro=(759,868) area=66 w=9 h=11 aspect=0.82
+  #14 centro=(695,869) area=54 w=10 h=11 aspect=0.91
+  #15 centro=(409,868) area=64 w=9 h=11 aspect=0.82
+  #16 centro=(345,868) area=70 w=9 h=11 aspect=0.82
+  #17 centro=(280,868) area=51 w=9 h=11 aspect=0.82
+  #18 centro=(216,868) area=71 w=9 h=11 aspect=0.82
+
+Candidatos REJEITADOS (18, mostrando primeiros 20):
+  #2 centro=(759,870) area=2 w=2 h=3 REJEITADO: area<50
+  #3 centro=(216,870) area=2 w=3 h=2 REJEITADO: area<50
+  #4 centro=(695,868) area=1 w=2 h=2 REJEITADO: area<50
+  #5 centro=(152,868) area=0 w=1 h=2 REJEITADO: area<50
+  #6 centro=(889,868) area=7 w=3 h=5 REJEITADO: area<50
+  #7 centro=(346,868) area=4 w=2 h=5 REJEITADO: area<50
+  #8 centro=(759,866) area=1 w=2 h=3 REJEITADO: area<50
+  #9 centro=(216,866) area=1 w=2 h=2 REJEITADO: area<50
+  #12 centro=(824,868) area=50 w=9 h=11 REJEITADO: area<50
+  #20 centro=(639,841) area=10 w=4 h=5 REJEITADO: area<50
+  #21 centro=(82,841) area=10 w=4 h=5 REJEITADO: area<50
+  #22 centro=(639,842) area=25 w=4 h=10 REJEITADO: area<50
+  #23 centro=(82,842) area=30 w=5 h=10 REJEITADO: area<50
+  #45 centro=(760,805) area=2 w=2 h=3 REJEITADO: area<50
+  #46 centro=(216,805) area=3 w=3 h=3 REJEITADO: area<50
+  #47 centro=(695,804) area=1 w=2 h=2 REJEITADO: area<50
+  #48 centro=(152,804) area=0 w=1 h=2 REJEITADO: area<50
+  #49 centro=(889,803) area=7 w=3 h=5 REJEITADO: area<50
+
+Analise por regiao (busca de cantos):
+  TL regiao=[0,0 -> 283,320]
+    Candidatos na regiao: 1
+    -> (69,74) area=2821 w=56 h=56
+  TR regiao=[848,0 -> 1131,320]
+    Candidatos na regiao: 29
+    -> (909,220) area=222 w=16 h=16
+    -> (909,220) area=484 w=23 h=23
+    -> (910,220) area=1087 w=34 h=34
+  BL regiao=[0,1280 -> 283,1600]
+    Candidatos na regiao: 1
+    -> (69,1526) area=2821 w=56 h=56
+  BR regiao=[848,1280 -> 1131,1600]
+    Candidatos na regiao: 1
+    -> (1062,1526) area=2821 w=56 h=56
+
+Validacao geometrica:
+  Largura topo: 958.9px, base: 992.0px
+  Altura esq: 1453.0px, dir: 1425.9px
+  Razao largura: 0.967 (min=0.6)
+  Razao altura: 0.981 (min=0.6)
+  Aspecto: 0.678 (esperado ~0.707)
+### Candidatos a marcador (verde=aceito, amareho=regiao de busca, verde grosso=canto detectado)
+[CANVAS: 1131x1600]
+1131x1600px
 ### Marcadores de canto detectados (verde)
 [CANVAS: 1131x1600]
 1131x1600px
@@ -190,10 +256,10 @@ Questoes duvidosas: 0/10
 QR Code: DETECTADO
 Cantos: ENCONTRADOS
 
-── Analise automatica ──
+-- Analise automatica --
 Cantos encontrados — verificando se as posicoes sao plausiveis.
 
 Estatisticas de brilho:
-  Interior das bolhas: min=15 max=247 (preenchido deveria ser < fundo)
+  Interior das bolhas: min=15 max=247
   Fundo (anel): min=125 max=242
   Diferenca max: 227 (precisa > 80 para detectar)

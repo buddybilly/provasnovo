@@ -804,13 +804,105 @@ async function runDiagnostic() {
         else if (e.data.type === 'progress') { log('  [progress] ' + e.data.step + ': ' + e.data.label); }
       };
       var imgData = pCtx.getImageData(0, 0, procW, procH);
-      worker.postMessage({ type: 'process', imageData: imgData, objectiveCount: OBJECTIVE_COUNT });
+      worker.postMessage({ type: 'process', imageData: imgData, objectiveCount: OBJECTIVE_COUNT, returnDiagnostics: true });
     });
 
     log('Success: ' + workerResult.success);
     log('QR Payload: ' + (workerResult.qrPayload || 'NAO DETECTADO'));
     log('Corner markers: ' + (workerResult.cornerMarkers ? JSON.stringify(workerResult.cornerMarkers) : 'NAO ENCONTRADOS'));
     log('Warnings: ' + JSON.stringify(workerResult.warnings));
+
+    // ── 3a. Corner marker diagnostic (pre-filter candidates) ──
+    if (workerResult.cornerDiagnostics) {
+      var cd = workerResult.cornerDiagnostics;
+      logSection('3a. Diagnostico de deteccao de marcadores (OpenCV)');
+      log('Dimensoes da imagem: ' + cd.imgW + 'x' + cd.imgH + ' (escala=' + cd.scale.toFixed(3) + ')');
+      log('Brilho da imagem: min=' + cd.minBrightness + ' max=' + cd.maxBrightness + ' media=' + cd.avgBrightness);
+      log('Threshold Otsu: ' + cd.otsuThreshold.toFixed(0));
+      log('Total de contornos encontrados: ' + cd.totalContours);
+      log('Candidatos que passaram filtros de area/geometria: ' + cd.passedFilters);
+      log('Filtros: minArea=' + cd.minArea.toFixed(0) + ' maxArea=' + cd.maxArea.toFixed(0) + ' minWidth=' + cd.minWidth.toFixed(0) + ' maxWidth=' + cd.maxWidth.toFixed(0));
+      log('');
+
+      // Show rejected contours (up to 20)
+      var rejected = cd.allContours.filter(function(c) { return c.reject; });
+      var accepted = cd.allContours.filter(function(c) { return !c.reject; });
+      log('Candidatos ACEITOS (' + accepted.length + '):');
+      for (var ai = 0; ai < Math.min(accepted.length, 10); ai++) {
+        var a = accepted[ai];
+        log('  #' + a.idx + ' centro=(' + a.cx.toFixed(0) + ',' + a.cy.toFixed(0) + ') area=' + a.area.toFixed(0) + ' w=' + a.w + ' h=' + a.h + ' aspect=' + a.aspect.toFixed(2));
+      }
+      log('');
+      log('Candidatos REJEITADOS (' + rejected.length + ', mostrando primeiros 20):');
+      for (var ri = 0; ri < Math.min(rejected.length, 20); ri++) {
+        var r = rejected[ri];
+        log('  #' + r.idx + ' centro=(' + r.cx.toFixed(0) + ',' + r.cy.toFixed(0) + ') area=' + r.area.toFixed(0) + ' w=' + r.w + ' h=' + r.h + ' REJEITADO: ' + r.reject);
+      }
+      log('');
+
+      // Show region analysis
+      log('Analise por regiao (busca de cantos):');
+      for (var pos2 in cd.regionInfo) {
+        var ri2 = cd.regionInfo[pos2];
+        log('  ' + pos2.toUpperCase() + ' regiao=[' + ri2.region.x0 + ',' + ri2.region.y0 + ' -> ' + ri2.region.x1 + ',' + ri2.region.y1 + ']');
+        log('    Candidatos na regiao: ' + ri2.candidatesInRegion);
+        for (var ci2 = 0; ci2 < Math.min(ri2.candidates.length, 3); ci2++) {
+          log('    -> (' + ri2.candidates[ci2].cx + ',' + ri2.candidates[ci2].cy + ') area=' + ri2.candidates[ci2].area + ' w=' + ri2.candidates[ci2].w + ' h=' + ri2.candidates[ci2].h);
+        }
+      }
+      log('');
+
+      // Show geometric check results
+      if (cd.geomCheck) {
+        log('Validacao geometrica:');
+        log('  Largura topo: ' + cd.geomCheck.wTop + 'px, base: ' + cd.geomCheck.wBot + 'px');
+        log('  Altura esq: ' + cd.geomCheck.hLeft + 'px, dir: ' + cd.geomCheck.hRight + 'px');
+        log('  Razao largura: ' + cd.geomCheck.widthRatio + ' (min=0.6)');
+        log('  Razao altura: ' + cd.geomCheck.heightRatio + ' (min=0.6)');
+        log('  Aspecto: ' + cd.geomCheck.aspect + ' (esperado ~0.707)');
+        if (cd.geomCheck.reject) log('  >>> REJEITADO: ' + cd.geomCheck.reject);
+      }
+
+      // Draw candidate overlay on processing canvas
+      var diagCanvas = document.createElement('canvas');
+      diagCanvas.width = procW;
+      diagCanvas.height = procH;
+      var dCtx = diagCanvas.getContext('2d');
+      dCtx.drawImage(procCanvas, 0, 0);
+
+      // Draw region boundaries
+      var marginX = procW * 0.25, marginY = procH * 0.20;
+      dCtx.strokeStyle = '#ffff00';
+      dCtx.lineWidth = 1;
+      dCtx.setLineDash([5, 5]);
+      // TL region
+      dCtx.strokeRect(0, 0, marginX, marginY);
+      // TR region
+      dCtx.strokeRect(procW - marginX, 0, marginX, marginY);
+      // BL region
+      dCtx.strokeRect(0, procH - marginY, marginX, marginY);
+      // BR region
+      dCtx.strokeRect(procW - marginX, procH - marginY, marginX, marginY);
+      dCtx.setLineDash([]);
+
+      // Draw all accepted candidates in green
+      dCtx.font = '10px Courier New';
+      for (var di = 0; di < accepted.length; di++) {
+        var ac = accepted[di];
+        dCtx.strokeStyle = '#00ff00';
+        dCtx.lineWidth = 2;
+        dCtx.strokeRect(ac.cx - ac.w/2, ac.cy - ac.h/2, ac.w, ac.h);
+        dCtx.fillStyle = '#00ff00';
+        dCtx.fillText('A', ac.cx, ac.cy);
+      }
+
+      // Draw detected corners in thick green
+      if (workerResult.cornerMarkers) {
+        drawCornerOverlay(diagCanvas, workerResult.cornerMarkers);
+      }
+
+      showCanvas(diagCanvas, 'Candidatos a marcador (verde=aceito, amareho=regiao de busca, verde grosso=canto detectado)');
+    }
 
     if (workerResult.cornerMarkers) {
       var cornerCanvas = document.createElement('canvas');
