@@ -1,0 +1,199 @@
+
+## 1. Imagem no canvas de processamento
+### Canvas de processamento (1131x1600, escala=0.912)
+[CANVAS: 1131x1600]
+1131x1600px
+Dimensoes originais: 1240x1754
+Dimensoes processamento: 1131x1600 (max 1600px)
+Escala aplicada: 0.912
+
+## 2. Deteccao de QR Code — todas as tentativas
+Regiao esperada do QR: x=851 y=0 w=259 h=259
+Tamanho do QR esperado: 151px (28mm)
+### Regiao esperada do QR (crop)
+[CANVAS: 259x259]
+259x259px
+
+Tentativa 1: imagem completa original
+  Resultado: DETECTADO — ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+
+## 3. Pipeline do Worker (deteccao de cantos + correcao de perspectiva)
+  [progress] qr: Detectando QR Code (imagem original)
+  [progress] qr_found: QR Code detectado na imagem original
+  [progress] opencv_load: Carregando OpenCV
+  [progress] opencv_init: Inicializando WASM
+  [progress] corners: Identificando marcadores
+  [progress] perspective: Corrigindo perspectiva
+  [progress] bubbles: Lendo bolhas
+  [progress] annotation: Gerando visualização
+  [progress] done: Concluído
+Success: true
+QR Payload: ODONTOPROVAS|exam=a1b2c3d4-e5f6-7890-abcd-ef1234567890|v=1.0
+Corner markers: {"tl":{"x":69.49246587484488,"y":73.52088873131241},"tr":{"x":1028,"y":101},"bl":{"x":69.49246587484488,"y":1526.4791112686876},"br":{"x":1061.5075341251552,"y":1526.4791112686876}}
+Warnings: ["Bubble detection used: corrected image"]
+### Marcadores de canto detectados (verde)
+[CANVAS: 1131x1600]
+1131x1600px
+
+Analise geometrica dos cantos:
+  Largura topo: 958.9px
+  Largura base: 992.0px
+  Altura esq: 1453.0px
+  Altura dir: 1425.9px
+  Razao largura: 0.967 (min=0.6)
+  Razao altura: 0.981 (min=0.6)
+  Aspecto: 0.678 (esperado ~0.707 para A4)
+
+Posicoes esperadas dos cantos (centroide do marcador):
+  TL esperado: (70.0, 75.4) — real: (69.5, 73.5) — erro: (-0.5, -1.9)
+### Imagem anotada pelo worker (1240x1754)
+[CANVAS: 1240x1754]
+1240x1754px
+
+## 4. Respostas do Worker
+Q1: detected=A status=filled conf=86% — A:86% B:8% C:7% D:5% E:4%
+Q2: detected=B status=filled conf=88% — A:9% B:88% C:8% D:7% E:6%
+Q3: detected=C status=filled conf=90% — A:9% B:9% C:90% D:7% E:7%
+Q4: detected=D status=filled conf=92% — A:9% B:9% C:8% D:92% E:7%
+Q5: detected=E status=filled conf=94% — A:9% B:9% C:9% D:8% E:94%
+Q6: detected=A status=filled conf=91% — A:91% B:9% C:11% D:10% E:9%
+Q7: detected=B status=filled conf=88% — A:8% B:88% C:10% D:11% E:10%
+Q8: detected=C status=filled conf=84% — A:6% B:8% C:84% D:10% E:10%
+Q9: detected=D status=filled conf=80% — A:5% B:7% C:10% D:80% E:10%
+Q10: detected=E status=filled conf=76% — A:4% B:5% C:8% D:10% E:76%
+Q | Detected | Status | Conf | A% | B% | C% | D% | E%
+1 | A | filled | 86% | 86 | 8 | 7 | 5 | 4
+2 | B | filled | 88% | 9 | 88 | 8 | 7 | 6
+3 | C | filled | 90% | 9 | 9 | 90 | 7 | 7
+4 | D | filled | 92% | 9 | 9 | 8 | 92 | 7
+5 | E | filled | 94% | 9 | 9 | 9 | 8 | 94
+6 | A | filled | 91% | 91 | 9 | 11 | 10 | 9
+7 | B | filled | 88% | 8 | 88 | 10 | 11 | 10
+8 | C | filled | 84% | 6 | 8 | 84 | 10 | 10
+9 | D | filled | 80% | 5 | 7 | 10 | 80 | 10
+10 | E | filled | 76% | 4 | 5 | 8 | 10 | 76
+
+## 5. Analise detalhada de cada bolha (posicoes de leitura)
+Imagem usada para analise: imagem corrigida pelo worker (1240x1754)
+Dimensoes: 1240x1754
+Q1 A (170,635): adapt=86% fixo=87% innerAvg=36 bgAvg=134 thresh=80 FILLED
+Q1 B (241,635): adapt=7% fixo=4% innerAvg=239 bgAvg=236 thresh=156 BLANK
+Q1 C (312,635): adapt=6% fixo=4% innerAvg=241 bgAvg=234 thresh=154 BLANK
+Q1 D (383,635): adapt=5% fixo=3% innerAvg=244 bgAvg=231 thresh=151 BLANK
+Q1 E (454,635): adapt=4% fixo=2% innerAvg=247 bgAvg=228 thresh=148 BLANK
+Q2 A (170,706): adapt=9% fixo=5% innerAvg=238 bgAvg=235 thresh=155 BLANK
+Q2 B (241,706): adapt=88% fixo=89% innerAvg=30 bgAvg=128 thresh=80 FILLED
+Q2 C (312,706): adapt=8% fixo=4% innerAvg=240 bgAvg=234 thresh=154 BLANK
+Q2 D (383,706): adapt=6% fixo=3% innerAvg=242 bgAvg=233 thresh=153 BLANK
+Q2 E (454,706): adapt=6% fixo=3% innerAvg=244 bgAvg=231 thresh=151 BLANK
+Q3 A (170,776): adapt=9% fixo=4% innerAvg=237 bgAvg=236 thresh=156 BLANK
+Q3 B (241,776): adapt=8% fixo=3% innerAvg=238 bgAvg=235 thresh=155 BLANK
+Q3 C (312,776): adapt=90% fixo=90% innerAvg=25 bgAvg=127 thresh=80 FILLED
+Q3 D (383,776): adapt=7% fixo=2% innerAvg=241 bgAvg=233 thresh=153 BLANK
+Q3 E (454,776): adapt=7% fixo=2% innerAvg=242 bgAvg=232 thresh=152 BLANK
+Q4 A (170,847): adapt=8% fixo=4% innerAvg=237 bgAvg=236 thresh=156 BLANK
+Q4 B (241,847): adapt=8% fixo=4% innerAvg=237 bgAvg=235 thresh=155 BLANK
+Q4 C (312,847): adapt=7% fixo=4% innerAvg=239 bgAvg=235 thresh=155 BLANK
+Q4 D (383,847): adapt=92% fixo=93% innerAvg=20 bgAvg=125 thresh=80 FILLED
+Q4 E (454,847): adapt=7% fixo=3% innerAvg=242 bgAvg=233 thresh=153 BLANK
+Q5 A (170,918): adapt=9% fixo=5% innerAvg=237 bgAvg=236 thresh=156 BLANK
+Q5 B (241,918): adapt=8% fixo=5% innerAvg=237 bgAvg=235 thresh=155 BLANK
+Q5 C (312,918): adapt=8% fixo=5% innerAvg=238 bgAvg=235 thresh=155 BLANK
+Q5 D (383,918): adapt=8% fixo=4% innerAvg=239 bgAvg=234 thresh=154 BLANK
+Q5 E (454,918): adapt=94% fixo=95% innerAvg=15 bgAvg=125 thresh=80 FILLED
+Q6 A (767,635): adapt=91% fixo=92% innerAvg=21 bgAvg=128 thresh=80 FILLED
+Q6 B (838,635): adapt=9% fixo=5% innerAvg=236 bgAvg=239 thresh=159 BLANK
+Q6 C (908,635): adapt=11% fixo=5% innerAvg=236 bgAvg=241 thresh=161 BLANK
+Q6 D (979,635): adapt=10% fixo=4% innerAvg=236 bgAvg=242 thresh=162 BLANK
+Q6 E (1050,635): adapt=9% fixo=4% innerAvg=237 bgAvg=242 thresh=162 BLANK
+Q7 A (767,706): adapt=7% fixo=3% innerAvg=240 bgAvg=235 thresh=155 BLANK
+Q7 B (838,706): adapt=88% fixo=88% innerAvg=30 bgAvg=131 thresh=80 FILLED
+Q7 C (908,706): adapt=10% fixo=5% innerAvg=235 bgAvg=240 thresh=160 BLANK
+Q7 D (979,706): adapt=10% fixo=4% innerAvg=237 bgAvg=241 thresh=161 BLANK
+Q7 E (1050,706): adapt=10% fixo=4% innerAvg=237 bgAvg=242 thresh=162 BLANK
+Q8 A (767,776): adapt=6% fixo=2% innerAvg=243 bgAvg=233 thresh=153 BLANK
+Q8 B (838,776): adapt=8% fixo=4% innerAvg=239 bgAvg=237 thresh=157 BLANK
+Q8 C (908,776): adapt=84% fixo=85% innerAvg=39 bgAvg=132 thresh=80 FILLED
+Q8 D (979,776): adapt=9% fixo=4% innerAvg=237 bgAvg=240 thresh=160 BLANK
+Q8 E (1050,776): adapt=10% fixo=4% innerAvg=236 bgAvg=241 thresh=161 BLANK
+Q9 A (767,847): adapt=5% fixo=2% innerAvg=245 bgAvg=231 thresh=151 BLANK
+Q9 B (838,847): adapt=7% fixo=3% innerAvg=241 bgAvg=234 thresh=154 BLANK
+Q9 C (908,847): adapt=9% fixo=4% innerAvg=238 bgAvg=238 thresh=158 BLANK
+Q9 D (979,847): adapt=80% fixo=81% innerAvg=50 bgAvg=135 thresh=80 FILLED
+Q9 E (1050,847): adapt=10% fixo=4% innerAvg=236 bgAvg=241 thresh=161 BLANK
+Q10 A (767,918): adapt=4% fixo=2% innerAvg=247 bgAvg=229 thresh=149 BLANK
+Q10 B (838,918): adapt=5% fixo=4% innerAvg=243 bgAvg=232 thresh=152 BLANK
+Q10 C (908,918): adapt=8% fixo=4% innerAvg=239 bgAvg=236 thresh=156 BLANK
+Q10 D (979,918): adapt=9% fixo=3% innerAvg=238 bgAvg=239 thresh=159 BLANK
+Q10 E (1050,918): adapt=76% fixo=77% innerAvg=59 bgAvg=136 thresh=80 FILLED
+Q | Bolha | X | Y | Fill% Adapt | Fill% Fixo | Brilho Interior | Brilho Fundo | Threshold Adapt | Status
+1 | A | 170.4 | 634.8 | 86% | 87% | 36 | 134 | 80 | FILLED
+1 | B | 241.2 | 634.8 | 7% | 4% | 239 | 236 | 156 | BLANK
+1 | C | 312.1 | 634.8 | 6% | 4% | 241 | 234 | 154 | BLANK
+1 | D | 383.0 | 634.8 | 5% | 3% | 244 | 231 | 151 | BLANK
+1 | E | 453.8 | 634.8 | 4% | 2% | 247 | 228 | 148 | BLANK
+2 | A | 170.4 | 705.6 | 9% | 5% | 238 | 235 | 155 | BLANK
+2 | B | 241.2 | 705.6 | 88% | 89% | 30 | 128 | 80 | FILLED
+2 | C | 312.1 | 705.6 | 8% | 4% | 240 | 234 | 154 | BLANK
+2 | D | 383.0 | 705.6 | 6% | 3% | 242 | 233 | 153 | BLANK
+2 | E | 453.8 | 705.6 | 6% | 3% | 244 | 231 | 151 | BLANK
+3 | A | 170.4 | 776.5 | 9% | 4% | 237 | 236 | 156 | BLANK
+3 | B | 241.2 | 776.5 | 8% | 3% | 238 | 235 | 155 | BLANK
+3 | C | 312.1 | 776.5 | 90% | 90% | 25 | 127 | 80 | FILLED
+3 | D | 383.0 | 776.5 | 7% | 2% | 241 | 233 | 153 | BLANK
+3 | E | 453.8 | 776.5 | 7% | 2% | 242 | 232 | 152 | BLANK
+4 | A | 170.4 | 847.3 | 8% | 4% | 237 | 236 | 156 | BLANK
+4 | B | 241.2 | 847.3 | 8% | 4% | 237 | 235 | 155 | BLANK
+4 | C | 312.1 | 847.3 | 7% | 4% | 239 | 235 | 155 | BLANK
+4 | D | 383.0 | 847.3 | 92% | 93% | 20 | 125 | 80 | FILLED
+4 | E | 453.8 | 847.3 | 7% | 3% | 242 | 233 | 153 | BLANK
+5 | A | 170.4 | 918.2 | 9% | 5% | 237 | 236 | 156 | BLANK
+5 | B | 241.2 | 918.2 | 8% | 5% | 237 | 235 | 155 | BLANK
+5 | C | 312.1 | 918.2 | 8% | 5% | 238 | 235 | 155 | BLANK
+5 | D | 383.0 | 918.2 | 8% | 4% | 239 | 234 | 154 | BLANK
+5 | E | 453.8 | 918.2 | 94% | 95% | 15 | 125 | 80 | FILLED
+6 | A | 766.8 | 634.8 | 91% | 92% | 21 | 128 | 80 | FILLED
+6 | B | 837.6 | 634.8 | 9% | 5% | 236 | 239 | 159 | BLANK
+6 | C | 908.5 | 634.8 | 11% | 5% | 236 | 241 | 161 | BLANK
+6 | D | 979.3 | 634.8 | 10% | 4% | 236 | 242 | 162 | BLANK
+6 | E | 1050.2 | 634.8 | 9% | 4% | 237 | 242 | 162 | BLANK
+7 | A | 766.8 | 705.6 | 7% | 3% | 240 | 235 | 155 | BLANK
+7 | B | 837.6 | 705.6 | 88% | 88% | 30 | 131 | 80 | FILLED
+7 | C | 908.5 | 705.6 | 10% | 5% | 235 | 240 | 160 | BLANK
+7 | D | 979.3 | 705.6 | 10% | 4% | 237 | 241 | 161 | BLANK
+7 | E | 1050.2 | 705.6 | 10% | 4% | 237 | 242 | 162 | BLANK
+8 | A | 766.8 | 776.5 | 6% | 2% | 243 | 233 | 153 | BLANK
+8 | B | 837.6 | 776.5 | 8% | 4% | 239 | 237 | 157 | BLANK
+8 | C | 908.5 | 776.5 | 84% | 85% | 39 | 132 | 80 | FILLED
+8 | D | 979.3 | 776.5 | 9% | 4% | 237 | 240 | 160 | BLANK
+8 | E | 1050.2 | 776.5 | 10% | 4% | 236 | 241 | 161 | BLANK
+9 | A | 766.8 | 847.3 | 5% | 2% | 245 | 231 | 151 | BLANK
+9 | B | 837.6 | 847.3 | 7% | 3% | 241 | 234 | 154 | BLANK
+9 | C | 908.5 | 847.3 | 9% | 4% | 238 | 238 | 158 | BLANK
+9 | D | 979.3 | 847.3 | 80% | 81% | 50 | 135 | 80 | FILLED
+9 | E | 1050.2 | 847.3 | 10% | 4% | 236 | 241 | 161 | BLANK
+10 | A | 766.8 | 918.2 | 4% | 2% | 247 | 229 | 149 | BLANK
+10 | B | 837.6 | 918.2 | 5% | 4% | 243 | 232 | 152 | BLANK
+10 | C | 908.5 | 918.2 | 8% | 4% | 239 | 236 | 156 | BLANK
+10 | D | 979.3 | 918.2 | 9% | 3% | 238 | 239 | 159 | BLANK
+10 | E | 1050.2 | 918.2 | 76% | 77% | 59 | 136 | 80 | FILLED
+
+## 6. Overlay com posicoes exatas de leitura
+### Posicoes de leitura (verde=preenchido, vermelho=vazio, azul=cruzeta)
+[CANVAS: 1240x1754]
+1240x1754px
+
+## 7. Diagnostico Final
+Questoes preenchidas: 10/10
+Questoes em branco: 0/10
+Questoes duvidosas: 0/10
+QR Code: DETECTADO
+Cantos: ENCONTRADOS
+
+── Analise automatica ──
+Cantos encontrados — verificando se as posicoes sao plausiveis.
+
+Estatisticas de brilho:
+  Interior das bolhas: min=15 max=247 (preenchido deveria ser < fundo)
+  Fundo (anel): min=125 max=242
+  Diferenca max: 227 (precisa > 80 para detectar)

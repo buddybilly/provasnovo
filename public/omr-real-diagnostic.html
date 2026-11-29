@@ -1,0 +1,789 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Diagnóstico OMR — Fotografia Real</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { font-family: 'Courier New', monospace; background: #0f172a; color: #e2e8f0; padding: 20px; }
+  h1 { font-size: 18px; margin-bottom: 16px; color: #2dd4bf; }
+  h2 { font-size: 14px; margin: 24px 0 10px; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 4px; }
+  h3 { font-size: 13px; margin: 16px 0 8px; color: #2dd4bf; }
+  .row { display: flex; gap: 20px; flex-wrap: wrap; margin-bottom: 16px; }
+  .col { flex: 1; min-width: 300px; }
+  canvas { border: 1px solid #334155; background: #fff; max-width: 100%; height: auto; display: block; }
+  pre { background: #1e293b; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 11px; line-height: 1.6; white-space: pre-wrap; }
+  table { width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 16px; }
+  th, td { border: 1px solid #334155; padding: 4px 8px; text-align: center; }
+  th { background: #1e293b; color: #94a3b8; }
+  .green { color: #4ade80; font-weight: bold; }
+  .red { color: #f87171; font-weight: bold; }
+  .amber { color: #fbbf24; font-weight: bold; }
+  .dim { color: #64748b; }
+  #status { padding: 8px 12px; border-radius: 6px; margin-bottom: 12px; font-size: 12px; }
+  .info { background: #1e3a5f; color: #93c5fd; }
+  .ok { background: #14532d; color: #4ade80; }
+  .err { background: #7f1d1d; color: #fca5a5; }
+  .warn { background: #78350f; color: #fbbf24; }
+  #dropzone {
+    border: 2px dashed #334155; border-radius: 8px; padding: 40px;
+    text-align: center; margin-bottom: 20px; cursor: pointer;
+    transition: border-color 0.2s;
+  }
+  #dropzone:hover, #dropzone.dragover { border-color: #2dd4bf; }
+  #dropzone p { color: #64748b; font-size: 14px; }
+  #fileInput { display: none; }
+  .btn {
+    display: inline-block; padding: 8px 16px; border-radius: 6px;
+    border: none; cursor: pointer; font-size: 13px; font-family: inherit;
+    background: #1e293b; color: #e2e8f0; margin: 4px 0;
+  }
+  .btn:hover { background: #334155; }
+  .btn-primary { background: #0f766e; color: #fff; }
+  .btn-primary:hover { background: #115e59; }
+  .overlay-canvas { position: relative; }
+  .canvas-label { font-size: 11px; color: #64748b; margin-top: 4px; }
+  .stats { display: flex; gap: 16px; flex-wrap: wrap; margin: 12px 0; }
+  .stat { background: #1e293b; padding: 8px 16px; border-radius: 6px; }
+  .stat-label { font-size: 10px; color: #64748b; text-transform: uppercase; }
+  .stat-value { font-size: 18px; color: #2dd4bf; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>Diagnóstico OMR — Fotografia Real — OdontoProvas IA</h1>
+<div id="status" class="info">Aguardando upload de fotografia real do cartão-resposta...</div>
+
+<div id="dropzone">
+  <p>Clique ou arraste uma foto do cartão-resposta aqui (JPG/PNG)</p>
+  <p style="margin-top:8px;font-size:11px">A imagem sera processada localmente no navegador. Nada e enviado para nenhum servidor.</p>
+</div>
+<input type="file" id="fileInput" accept="image/*">
+
+<div id="controls" style="display:none">
+  <button class="btn btn-primary" id="runBtn">Executar Diagnóstico Completo</button>
+  <button class="btn" id="downloadBtn">Baixar Relatório (TXT)</button>
+</div>
+
+<div id="output"></div>
+
+<script src="/qrcode.js"></script>
+<script src="/jsQR.js"></script>
+<script>
+// ═══ LAYOUT CONSTANTS (match omr-test-generator.ts exactly) ═══
+const DPI = 150;
+const MM_TO_PX = (mm) => Math.round((mm / 25.4) * DPI);
+const PAGE_W = MM_TO_PX(210); // 1240
+const PAGE_H = MM_TO_PX(297); // 1754
+const PAD_LEFT = MM_TO_PX(14);
+const PAD_TOP = MM_TO_PX(16);
+const GRID_TOP_OFFSET = MM_TO_PX(88);
+const BUBBLE_D = MM_TO_PX(7);
+const BUBBLE_SPACING = MM_TO_PX(12);
+const ROW_HEIGHT = MM_TO_PX(12);
+const COL_GAP = MM_TO_PX(20);
+const QNUM_WIDTH = MM_TO_PX(10);
+const BUBBLE_GAP_PX = 8;
+const LABELS = ['A', 'B', 'C', 'D', 'E'];
+const COLS = 2;
+const CORNER_OFFSET_X = MM_TO_PX(5);
+const CORNER_OFFSET_Y = MM_TO_PX(6);
+const CORNER_INNER_OFFSET = MM_TO_PX(3);
+const CORNER_INNER_SIZE = MM_TO_PX(10);
+
+const output = document.getElementById('output');
+const statusEl = document.getElementById('status');
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('fileInput');
+const controls = document.getElementById('controls');
+const runBtn = document.getElementById('runBtn');
+const downloadBtn = document.getElementById('downloadBtn');
+
+let uploadedImage = null; // HTMLImageElement
+let reportLines = []; // For downloadable report
+
+function setStatus(msg, cls) { statusEl.textContent = msg; statusEl.className = cls; }
+function log(msg) {
+  const div = document.createElement('pre');
+  div.textContent = msg;
+  output.appendChild(div);
+  reportLines.push(msg);
+}
+function logSection(title) {
+  const h = document.createElement('h2');
+  h.textContent = title;
+  output.appendChild(h);
+  reportLines.push('\n═══ ' + title + ' ═══');
+}
+function showCanvas(canvas, label) {
+  const wrapper = document.createElement('div');
+  wrapper.style.marginBottom = '16px';
+  const h = document.createElement('h3');
+  h.textContent = label;
+  wrapper.appendChild(h);
+  const c = canvas.cloneNode(true);
+  wrapper.appendChild(c);
+  if (label) {
+    const lbl = document.createElement('div');
+    lbl.className = 'canvas-label';
+    lbl.textContent = canvas.width + 'x' + canvas.height + 'px';
+    wrapper.appendChild(lbl);
+  }
+  output.appendChild(wrapper);
+  reportLines.push('[' + label + ': canvas ' + canvas.width + 'x' + canvas.height + ']');
+}
+
+// ═══ FILE UPLOAD ═══
+dropzone.addEventListener('click', () => fileInput.click());
+dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('dragover'); });
+dropzone.addEventListener('dragleave', () => dropzone.classList.remove('dragover'));
+dropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('dragover');
+  const file = e.dataTransfer.files[0];
+  if (file) handleFile(file);
+});
+fileInput.addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (file) handleFile(file);
+});
+
+function handleFile(file) {
+  setStatus('Carregando imagem: ' + file.name + ' (' + (file.size / 1024).toFixed(0) + 'KB)...', 'info');
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const img = new Image();
+    img.onload = () => {
+      uploadedImage = img;
+      setStatus('Imagem carregada: ' + img.naturalWidth + 'x' + img.naturalHeight + 'px. Clique em "Executar Diagnóstico".', 'info');
+      controls.style.display = 'block';
+      // Show original image
+      logSection('0. Imagem Original Recebida');
+      const c = document.createElement('canvas');
+      c.width = img.naturalWidth;
+      c.height = img.naturalHeight;
+      c.getContext('2d').drawImage(img, 0, 0);
+      showCanvas(c, 'Imagem original (' + img.naturalWidth + 'x' + img.naturalHeight + ')');
+      log('Arquivo: ' + file.name);
+      log('Tipo: ' + file.type);
+      log('Tamanho: ' + (file.size / 1024).toFixed(0) + ' KB');
+      log('Dimensoes: ' + img.naturalWidth + 'x' + img.naturalHeight + ' px');
+      log('Proporcao (w/h): ' + (img.naturalWidth / img.naturalHeight).toFixed(3) + ' (A4 esperado: ' + (210/297).toFixed(3) + ')');
+    };
+    img.src = e.target.result;
+  };
+  reader.readAsDataURL(file);
+}
+
+// ═══ READER COORDINATES (same as omr-worker.js) ═══
+function getReaderCoords(imageW, imageH, objectiveCount) {
+  const mmToPx = (mm) => (mm / 210) * imageW;
+  const padLeft = mmToPx(14);
+  const padTop = mmToPx(16);
+  const contentWidth = imageW - padLeft - mmToPx(14);
+  const gridTopOffset = mmToPx(88);
+  const bubbleD = mmToPx(7);
+  const bubbleSpacing = mmToPx(12);
+  const rowHeight = mmToPx(12);
+  const colGap = mmToPx(20);
+  const colWidth = (contentWidth - colGap) / 2;
+  const perCol = Math.ceil(objectiveCount / 2);
+  const qNumWidth = mmToPx(10);
+  const gap = imageW >= 1240 ? 8 : Math.round(8 * imageW / 1240);
+
+  const coords = [];
+  for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
+    const col = Math.floor(qIdx / perCol);
+    const rowInCol = qIdx % perCol;
+    const colX = padLeft + col * (colWidth + colGap);
+    const bubblesStartX = colX + qNumWidth + gap;
+    const rowY = padTop + gridTopOffset + rowInCol * rowHeight;
+    const bubbles = [];
+    for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleD / 2;
+      const by = rowY + bubbleD / 2;
+      bubbles.push({ label: LABELS[bIdx], bx, by });
+    }
+    coords.push({ qNum: qIdx + 1, col, rowInCol, bubbles });
+  }
+  return coords;
+}
+
+// ═══ ADAPTIVE FILL RATIO (same as omr-worker.js measureFillRatioAdaptive) ═══
+function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
+  const r = Math.max(3, radius * 0.7);
+  const x0 = Math.max(0, Math.floor(cx - r));
+  const y0 = Math.max(0, Math.floor(cy - r));
+  const x1 = Math.min(canvasW, Math.ceil(cx + r));
+  const y1 = Math.min(canvasH, Math.ceil(cy + r));
+  const w = x1 - x0, h = y1 - y0;
+  if (w <= 0 || h <= 0) return { ratio: 0, innerAvg: 255, bgAvg: 240, adaptiveThreshold: 160, innerCount: 0, bgCount: 0 };
+
+  const data = imageData.data;
+  const brightnessValues = [];
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const dx = px - (cx - x0), dy = py - (cy - y0);
+      if (dx * dx + dy * dy > r * r) continue;
+      const idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
+      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      brightnessValues.push(brightness);
+    }
+  }
+  if (brightnessValues.length === 0) return { ratio: 0, innerAvg: 255, bgAvg: 240, adaptiveThreshold: 160, innerCount: 0, bgCount: 0 };
+
+  const bgR = r * 1.8;
+  const bgX0 = Math.max(0, Math.floor(cx - bgR));
+  const bgY0 = Math.max(0, Math.floor(cy - bgR));
+  const bgX1 = Math.min(canvasW, Math.ceil(cx + bgR));
+  const bgY1 = Math.min(canvasH, Math.ceil(cy + bgR));
+  const bgBrightness = [];
+  for (let py = bgY0; py < bgY1; py++) {
+    for (let px = bgX0; px < bgX1; px++) {
+      const dx = px - cx, dy = py - cy;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < r * r || distSq > bgR * bgR) continue;
+      const idx = (py * canvasW + px) * 4;
+      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      bgBrightness.push(brightness);
+    }
+  }
+
+  const innerAvg = brightnessValues.reduce((a, b) => a + b, 0) / brightnessValues.length;
+  const bgAvg = bgBrightness.length > 0 ? bgBrightness.reduce((a, b) => a + b, 0) / bgBrightness.length : 240;
+  const adaptiveThreshold = Math.max(80, bgAvg - 80);
+
+  let darkPixels = 0;
+  for (const b of brightnessValues) {
+    if (b < adaptiveThreshold) darkPixels++;
+  }
+  return {
+    ratio: darkPixels / brightnessValues.length,
+    innerAvg: innerAvg,
+    bgAvg: bgAvg,
+    adaptiveThreshold: adaptiveThreshold,
+    innerCount: brightnessValues.length,
+    bgCount: bgBrightness.length
+  };
+}
+
+// ═══ FIXED THRESHOLD FILL RATIO (old algorithm — for comparison) ═══
+function measureFillRatioFixed(imageData, cx, cy, radius, canvasW, canvasH) {
+  const r = Math.max(3, radius * 0.7);
+  const x0 = Math.max(0, Math.floor(cx - r));
+  const y0 = Math.max(0, Math.floor(cy - r));
+  const x1 = Math.min(canvasW, Math.ceil(cx + r));
+  const y1 = Math.min(canvasH, Math.ceil(cy + r));
+  const w = x1 - x0, h = y1 - y0;
+  if (w <= 0 || h <= 0) return { ratio: 0, innerAvg: 255, darkCount: 0, totalCount: 0 };
+  const data = imageData.data;
+  let darkPixels = 0, totalPixels = 0;
+  let brightSum = 0;
+  for (let py = 0; py < h; py++) {
+    for (let px = 0; px < w; px++) {
+      const dx = px - (cx - x0), dy = py - (cy - y0);
+      if (dx * dx + dy * dy > r * r) continue;
+      totalPixels++;
+      const idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
+      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      brightSum += brightness;
+      if (brightness < 100) darkPixels++;
+    }
+  }
+  return {
+    ratio: totalPixels > 0 ? darkPixels / totalPixels : 0,
+    innerAvg: totalPixels > 0 ? brightSum / totalPixels : 255,
+    darkCount: darkPixels,
+    totalCount: totalPixels
+  };
+}
+
+// ═══ DRAW OVERLAY ═══
+function drawBubbleOverlay(canvas, coords, fillData, objectiveCount) {
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const mmToPx = (mm) => (mm / 210) * W;
+  const bubbleR = mmToPx(7) / 2;
+
+  for (let i = 0; i < coords.length; i++) {
+    const rc = coords[i];
+    const fd = fillData[i] || {};
+
+    for (const b of rc.bubbles) {
+      const info = fd[b.label] || {};
+      const ratio = info.adaptive ? info.adaptive.ratio : 0;
+      const innerAvg = info.adaptive ? info.adaptive.innerAvg : 255;
+
+      // Circle color based on fill ratio
+      let color = '#ef4444'; // red = empty
+      if (ratio >= 0.45) color = '#22c55e'; // green = filled
+      else if (ratio >= 0.25) color = '#f59e0b'; // amber = doubtful
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(b.bx, b.by, bubbleR + 4, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Draw crosshair at exact reading position
+      ctx.strokeStyle = '#0000ff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(b.bx - 5, b.by);
+      ctx.lineTo(b.bx + 5, b.by);
+      ctx.moveTo(b.bx, b.by - 5);
+      ctx.lineTo(b.bx, b.by + 5);
+      ctx.stroke();
+
+      // Label with fill ratio
+      ctx.fillStyle = '#000088';
+      ctx.font = 'bold 10px Courier New';
+      ctx.textAlign = 'center';
+      ctx.fillText(b.label + ':' + (ratio * 100).toFixed(0) + '%', b.bx, b.by - bubbleR - 6);
+
+      // Inner brightness
+      ctx.fillStyle = '#880000';
+      ctx.font = '9px Courier New';
+      ctx.fillText('b=' + innerAvg.toFixed(0), b.bx, b.by + bubbleR + 12);
+    }
+
+    // Question number
+    const firstBubble = rc.bubbles[0];
+    ctx.fillStyle = '#ff0000';
+    ctx.font = 'bold 11px Courier New';
+    ctx.textAlign = 'left';
+    ctx.fillText('Q' + rc.qNum, firstBubble.bx - bubbleR - 25, firstBubble.by + 4);
+  }
+  ctx.textAlign = 'left';
+}
+
+function drawCornerOverlay(canvas, corners) {
+  if (!corners) return;
+  const ctx = canvas.getContext('2d');
+  ctx.strokeStyle = '#00ff00';
+  ctx.lineWidth = 4;
+  const pts = [corners.tl, corners.tr, corners.br, corners.bl, corners.tl];
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+  ctx.stroke();
+
+  for (const [label, pt] of [['TL', corners.tl], ['TR', corners.tr], ['BL', corners.bl], ['BR', corners.br]]) {
+    ctx.fillStyle = '#00ff00';
+    ctx.font = 'bold 16px Courier New';
+    ctx.fillText(label + ' (' + pt.x.toFixed(0) + ',' + pt.y.toFixed(0) + ')', pt.x + 8, pt.y - 8);
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 6, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+// ═══ MAIN DIAGNOSTIC ═══
+async function runDiagnostic() {
+  if (!uploadedImage) return;
+  output.innerHTML = '';
+  reportLines = [];
+  setStatus('Executando diagnostico...', 'info');
+
+  const OBJECTIVE_COUNT = 10;
+
+  // ── 1. Draw image to processing canvas ──
+  logSection('1. Imagem no canvas de processamento');
+  const maxDim = 1600;
+  const iw = uploadedImage.naturalWidth, ih = uploadedImage.naturalHeight;
+  const scale = Math.min(1, maxDim / Math.max(iw, ih));
+  const procW = Math.round(iw * scale), procH = Math.round(ih * scale);
+  const procCanvas = document.createElement('canvas');
+  procCanvas.width = procW;
+  procCanvas.height = procH;
+  const pCtx = procCanvas.getContext('2d', { willReadFrequently: true });
+  pCtx.drawImage(uploadedImage, 0, 0, procW, procH);
+  showCanvas(procCanvas, 'Canvas de processamento (' + procW + 'x' + procH + ', escala=' + scale.toFixed(3) + ')');
+  log('Dimensoes originais: ' + iw + 'x' + ih);
+  log('Dimensoes processamento: ' + procW + 'x' + procH + ' (max 1600px)');
+  log('Escala aplicada: ' + scale.toFixed(3));
+
+  const procImageData = pCtx.getImageData(0, 0, procW, procH);
+
+  // ── 2. QR Detection (all attempts) ──
+  logSection('2. Deteccao de QR Code — todas as tentativas');
+  const mmToPxProc = (mm) => (mm / 210) * procW;
+  const qrSize = mmToPxProc(28);
+  const qrMargin = Math.round(mmToPxProc(10));
+  const qrX = Math.max(0, Math.round(procW - mmToPxProc(14) - qrSize - qrMargin));
+  const qrY = 0;
+  const qrW = Math.min(procW - qrX, Math.round(qrSize + qrMargin * 2));
+  const qrH = Math.min(procH, Math.round(qrSize + qrMargin * 2));
+
+  log('Regiao esperada do QR: x=' + qrX + ' y=' + qrY + ' w=' + qrW + ' h=' + qrH);
+  log('Tamanho do QR esperado: ' + qrSize.toFixed(0) + 'px (' + qrSize / mmToPxProc(1) + 'mm)');
+
+  // Show QR region crop
+  const qrCropCanvas = document.createElement('canvas');
+  qrCropCanvas.width = qrW;
+  qrCropCanvas.height = qrH;
+  qrCropCanvas.getContext('2d').putImageData(pCtx.getImageData(qrX, qrY, qrW, qrH), 0, 0);
+  showCanvas(qrCropCanvas, 'Regiao esperada do QR (crop)');
+
+  // Attempt 1: full image
+  log('\nTentativa 1: imagem completa original');
+  let qrCode = jsQR(procImageData.data, procW, procH, { inversionAttempts: 'attemptBoth' });
+  log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
+
+  // Attempt 2: QR region crop
+  if (!qrCode) {
+    log('\nTentativa 2: crop da regiao do QR');
+    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
+    qrCode = jsQR(qrCropData.data, qrW, qrH, { inversionAttempts: 'attemptBoth' });
+    log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
+  }
+
+  // Attempt 3: enhanced contrast on QR crop
+  if (!qrCode) {
+    log('\nTentativa 3: contraste aumentado no crop do QR');
+    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
+    // Contrast stretch
+    let minB = 255, maxB = 0;
+    for (let i = 0; i < qrCropData.data.length; i += 4) {
+      const g = qrCropData.data[i] * 0.299 + qrCropData.data[i+1] * 0.587 + qrCropData.data[i+2] * 0.114;
+      if (g < minB) minB = g;
+      if (g > maxB) maxB = g;
+    }
+    log('  Brilho min/max na regiao: ' + minB.toFixed(0) + '/' + maxB.toFixed(0) + ' (contraste=' + (maxB-minB) + ')');
+    const enhanced = new ImageData(qrW, qrH);
+    const range = Math.max(1, maxB - minB);
+    for (let i = 0; i < qrCropData.data.length; i += 4) {
+      const g = qrCropData.data[i] * 0.299 + qrCropData.data[i+1] * 0.587 + qrCropData.data[i+2] * 0.114;
+      const v = Math.round(((g - minB) / range) * 255);
+      enhanced.data[i] = v; enhanced.data[i+1] = v; enhanced.data[i+2] = v; enhanced.data[i+3] = 255;
+    }
+    const enhCanvas = document.createElement('canvas');
+    enhCanvas.width = qrW; enhCanvas.height = qrH;
+    enhCanvas.getContext('2d').putImageData(enhanced, 0, 0);
+    showCanvas(enhCanvas, 'QR com contraste aumentado');
+    qrCode = jsQR(enhanced.data, qrW, qrH, { inversionAttempts: 'attemptBoth' });
+    log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
+  }
+
+  // Attempt 4: binarized at multiple thresholds
+  if (!qrCode) {
+    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
+    for (const thresh of [80, 100, 120, 140, 160]) {
+      log('\nTentativa 4.' + thresh + ': binarizado threshold=' + thresh);
+      const bin = new ImageData(qrW, qrH);
+      for (let i = 0; i < qrCropData.data.length; i += 4) {
+        const g = qrCropData.data[i] * 0.299 + qrCropData.data[i+1] * 0.587 + qrCropData.data[i+2] * 0.114;
+        const v = g < thresh ? 0 : 255;
+        bin.data[i] = v; bin.data[i+1] = v; bin.data[i+2] = v; bin.data[i+3] = 255;
+      }
+      qrCode = jsQR(bin.data, qrW, qrH, { inversionAttempts: 'attemptBoth' });
+      log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
+      if (qrCode) {
+        const binCanvas = document.createElement('canvas');
+        binCanvas.width = qrW; binCanvas.height = qrH;
+        binCanvas.getContext('2d').putImageData(bin, 0, 0);
+        showCanvas(binCanvas, 'QR binarizado (threshold=' + thresh + ') — DETECTADO');
+        break;
+      }
+    }
+  }
+
+  // Attempt 5: upscale 2x
+  if (!qrCode && qrW < 300) {
+    log('\nTentativa 5: upscale 2x do crop do QR');
+    const qrCropData = pCtx.getImageData(qrX, qrY, qrW, qrH);
+    const upW = qrW * 2, upH = qrH * 2;
+    const upCanvas = document.createElement('canvas');
+    upCanvas.width = upW; upCanvas.height = upH;
+    upCanvas.getContext('2d').drawImage(qrCropCanvas, 0, 0, upW, upH);
+    const upData = upCanvas.getContext('2d').getImageData(0, 0, upW, upH);
+    showCanvas(upCanvas, 'QR upscale 2x');
+    qrCode = jsQR(upData.data, upW, upH, { inversionAttempts: 'attemptBoth' });
+    log('  Resultado: ' + (qrCode ? 'DETECTADO — ' + qrCode.data : 'NAO DETECTADO'));
+  }
+
+  if (!qrCode) {
+    log('\n>>> QR Code NAO detectado em nenhuma tentativa');
+    log('>>> Possiveis causas:');
+    log('    - QR muito borrado ou com baixo contraste na foto');
+    log('    - Regiao do QR com reflexo/brilho');
+    log('    - QR fora da posicao esperada (canto superior direito)');
+    log('    - Resolucao insuficiente para o QR (modulos muito pequenos)');
+  }
+
+  // ── 3. Run worker pipeline to get corners + perspective ──
+  logSection('3. Pipeline do Worker (deteccao de cantos + correcao de perspectiva)');
+
+  const worker = new Worker('/omr-worker.js');
+  let workerResult = null;
+  try {
+    setStatus('Executando worker...', 'info');
+    workerResult = await new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { worker.terminate(); reject(new Error('Worker timeout 90s')); }, 90000);
+      worker.onmessage = (e) => {
+        if (e.data.type === 'result') { clearTimeout(timeout); resolve(e.data); }
+        else if (e.data.type === 'error') { clearTimeout(timeout); reject(new Error(e.data.message)); }
+        else if (e.data.type === 'progress') { log('  [progress] ' + e.data.step + ': ' + e.data.label); }
+      };
+      // Send the processing-canvas image data
+      const imgData = pCtx.getImageData(0, 0, procW, procH);
+      worker.postMessage({ type: 'process', imageData: imgData, objectiveCount: OBJECTIVE_COUNT });
+    });
+
+    log('Success: ' + workerResult.success);
+    log('QR Payload: ' + (workerResult.qrPayload || 'NAO DETECTADO'));
+    log('Corner markers: ' + (workerResult.cornerMarkers ? JSON.stringify(workerResult.cornerMarkers) : 'NAO ENCONTRADOS'));
+    log('Warnings: ' + JSON.stringify(workerResult.warnings));
+
+    // Show corner markers on the processing canvas
+    if (workerResult.cornerMarkers) {
+      const cornerCanvas = document.createElement('canvas');
+      cornerCanvas.width = procW;
+      cornerCanvas.height = procH;
+      cornerCanvas.getContext('2d').drawImage(procCanvas, 0, 0);
+      drawCornerOverlay(cornerCanvas, workerResult.cornerMarkers);
+      showCanvas(cornerCanvas, 'Marcadores de canto detectados (verde)');
+
+      // Analyze corner positions
+      const cm = workerResult.cornerMarkers;
+      const wTop = Math.hypot(cm.tr.x - cm.tl.x, cm.tr.y - cm.tl.y);
+      const wBot = Math.hypot(cm.br.x - cm.bl.x, cm.br.y - cm.bl.y);
+      const hLeft = Math.hypot(cm.bl.x - cm.tl.x, cm.bl.y - cm.tl.y);
+      const hRight = Math.hypot(cm.br.x - cm.tr.x, cm.br.y - cm.tr.y);
+      log('\nAnalise geometrica dos cantos:');
+      log('  Largura topo: ' + wTop.toFixed(1) + 'px');
+      log('  Largura base: ' + wBot.toFixed(1) + 'px');
+      log('  Altura esq: ' + hLeft.toFixed(1) + 'px');
+      log('  Altura dir: ' + hRight.toFixed(1) + 'px');
+      log('  Razao largura: ' + (Math.min(wTop,wBot)/Math.max(wTop,wBot)).toFixed(3) + ' (min=0.6)');
+      log('  Razao altura: ' + (Math.min(hLeft,hRight)/Math.max(hLeft,hRight)).toFixed(3) + ' (min=0.6)');
+      log('  Aspecto: ' + ((wTop+wBot)/2 / ((hLeft+hRight)/2)).toFixed(3) + ' (esperado ~0.707 para A4)');
+
+      // Expected corner positions (where they SHOULD be)
+      const expTL = { x: mmToPxProc(13), y: (mmToPxProc(14) / mmToPxProc(210)) * procH };
+      const expTLx = (13 / 210) * procW;
+      const expTLy = (14 / 297) * procH;
+      log('\nPosicoes esperadas dos cantos (centroide do marcador):');
+      log('  TL esperado: (' + expTLx.toFixed(1) + ', ' + expTLy.toFixed(1) + ') — real: (' + cm.tl.x.toFixed(1) + ', ' + cm.tl.y.toFixed(1) + ') — erro: (' + (cm.tl.x - expTLx).toFixed(1) + ', ' + (cm.tl.y - expTLy).toFixed(1) + ')');
+    } else {
+      log('\n>>> MARCADORES DE CANTO NAO ENCONTRADOS');
+      log('>>> O worker processou sem correcao de perspectiva.');
+      log('>>> As coordenadas de leitura serao proporcionais a imagem original.');
+    }
+
+    // Show annotated image from worker
+    if (workerResult.annotatedImageData) {
+      const annCanvas = document.createElement('canvas');
+      annCanvas.width = workerResult.annotatedImageData.width;
+      annCanvas.height = workerResult.annotatedImageData.height;
+      annCanvas.getContext('2d').putImageData(workerResult.annotatedImageData, 0, 0);
+      showCanvas(annCanvas, 'Imagem anotada pelo worker (' + annCanvas.width + 'x' + annCanvas.height + ')');
+    }
+
+    // Show worker answers
+    logSection('4. Respostas do Worker');
+    const ansTbl = document.createElement('table');
+    ansTbl.innerHTML = '<thead><tr><th>Q</th><th>Detected</th><th>Status</th><th>Conf</th><th>A%</th><th>B%</th><th>C%</th><th>D%</th><th>E%</th></tr></thead>';
+    const tbody = document.createElement('tbody');
+    for (const ans of workerResult.answers) {
+      const ratios = ans.fillRatios || {};
+      const tr = document.createElement('tr');
+      const cls = ans.status === 'filled' ? 'green' : ans.status === 'blank' ? 'red' : 'amber';
+      tr.innerHTML = '<td>' + ans.questionNumber + '</td>' +
+        '<td class="' + cls + '">' + (ans.selectedLabel || '—') + '</td>' +
+        '<td class="' + cls + '">' + ans.status + '</td>' +
+        '<td>' + (ans.confidence * 100).toFixed(0) + '%</td>' +
+        '<td>' + ((ratios['A'] || 0) * 100).toFixed(0) + '</td>' +
+        '<td>' + ((ratios['B'] || 0) * 100).toFixed(0) + '</td>' +
+        '<td>' + ((ratios['C'] || 0) * 100).toFixed(0) + '</td>' +
+        '<td>' + ((ratios['D'] || 0) * 100).toFixed(0) + '</td>' +
+        '<td>' + ((ratios['E'] || 0) * 100).toFixed(0) + '</td>';
+      tbody.appendChild(tr);
+      log('Q' + ans.questionNumber + ': detected=' + (ans.selectedLabel || '—') + ' status=' + ans.status + ' conf=' + (ans.confidence * 100).toFixed(0) + '% — ' +
+        LABELS.map(l => l + ':' + ((ratios[l] || 0) * 100).toFixed(0) + '%').join(' '));
+    }
+    ansTbl.appendChild(tbody);
+    output.appendChild(ansTbl);
+
+    worker.terminate();
+  } catch (err) {
+    log('ERRO DO WORKER: ' + err.message);
+    try { worker.terminate(); } catch (e) {}
+  }
+
+  // ── 5. Detailed bubble analysis on the working image ──
+  logSection('5. Analise detalhada de cada bolha (posicoes de leitura)');
+
+  // Determine which image the worker used for bubble detection
+  let analysisCanvas, analysisW, analysisH, analysisLabel;
+  if (workerResult && workerResult.annotatedImageData) {
+    // The worker corrected to 1240x1754 — reconstruct the corrected image
+    // We need the corrected image WITHOUT annotations. Re-run perspective manually.
+    // For now, use the annotated image dimensions to know it was corrected.
+    analysisW = workerResult.annotatedImageData.width;
+    analysisH = workerResult.annotatedImageData.height;
+    // Create a clean canvas from the annotated image data (remove annotations by re-reading)
+    // Actually, we need the corrected image. Let's get it from the worker's output.
+    // The annotated image has circles drawn on it, but the underlying pixels are mostly intact
+    // except where circles were drawn. We'll use it as-is for analysis.
+    analysisCanvas = document.createElement('canvas');
+    analysisCanvas.width = analysisW;
+    analysisCanvas.height = analysisH;
+    analysisCanvas.getContext('2d').putImageData(workerResult.annotatedImageData, 0, 0);
+    analysisLabel = 'imagem corrigida pelo worker (1240x1754)';
+  } else {
+    // No perspective correction — use the processing canvas
+    analysisCanvas = procCanvas;
+    analysisW = procW;
+    analysisH = procH;
+    analysisLabel = 'imagem original (' + procW + 'x' + procH + ')';
+  }
+
+  log('Imagem usada para analise: ' + analysisLabel);
+  log('Dimensoes: ' + analysisW + 'x' + analysisH);
+
+  const ctx = analysisCanvas.getContext('2d', { willReadFrequently: true });
+  const analysisImageData = ctx.getImageData(0, 0, analysisW, analysisH);
+  const coords = getReaderCoords(analysisW, analysisH, OBJECTIVE_COUNT);
+  const mmToPxA = (mm) => (mm / 210) * analysisW;
+  const bubbleD = mmToPxA(7);
+  const bubbleR = bubbleD / 2;
+
+  // Measure every bubble with BOTH algorithms
+  const fillData = [];
+  const detailedTable = document.createElement('table');
+  detailedTable.innerHTML = '<thead><tr><th>Q</th><th>Bolha</th><th>X</th><th>Y</th><th>Fill% Adapt</th><th>Fill% Fixo</th><th>Brilho Interior</th><th>Brilho Fundo</th><th>Threshold Adapt</th><th>Status</th></tr></thead>';
+  const dtBody = document.createElement('tbody');
+
+  for (let i = 0; i < coords.length; i++) {
+    const rc = coords[i];
+    const ratios = {};
+    for (const b of rc.bubbles) {
+      const adaptive = measureFillRatioAdaptive(analysisImageData, b.bx, b.by, bubbleR, analysisW, analysisH);
+      const fixed = measureFillRatioFixed(analysisImageData, b.bx, b.by, bubbleR, analysisW, analysisH);
+      ratios[b.label] = { adaptive, fixed };
+
+      const adRatio = adaptive.ratio;
+      const fxFatio = fixed.ratio;
+      const status = adRatio >= 0.45 ? 'FILLED' : adRatio >= 0.25 ? 'DOUBTFUL' : 'BLANK';
+      const statusCls = adRatio >= 0.45 ? 'green' : adRatio >= 0.25 ? 'amber' : 'red';
+
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td>' + rc.qNum + '</td><td>' + b.label + '</td>' +
+        '<td>' + b.bx.toFixed(1) + '</td><td>' + b.by.toFixed(1) + '</td>' +
+        '<td class="' + statusCls + '">' + (adRatio * 100).toFixed(0) + '%</td>' +
+        '<td>' + (fxFatio * 100).toFixed(0) + '%</td>' +
+        '<td>' + adaptive.innerAvg.toFixed(0) + '</td>' +
+        '<td>' + adaptive.bgAvg.toFixed(0) + '</td>' +
+        '<td>' + adaptive.adaptiveThreshold.toFixed(0) + '</td>' +
+        '<td class="' + statusCls + '">' + status + '</td>';
+      dtBody.appendChild(tr);
+
+      log('Q' + rc.qNum + ' ' + b.label + ' (' + b.bx.toFixed(0) + ',' + b.by.toFixed(0) + '): adapt=' + (adRatio*100).toFixed(0) + '% fixo=' + (fxFatio*100).toFixed(0) + '% innerAvg=' + adaptive.innerAvg.toFixed(0) + ' bgAvg=' + adaptive.bgAvg.toFixed(0) + ' thresh=' + adaptive.adaptiveThreshold.toFixed(0) + ' ' + status);
+    }
+    fillData.push(ratios);
+  }
+  detailedTable.appendChild(dtBody);
+  output.appendChild(detailedTable);
+
+  // ── 6. Draw overlay with reading positions ──
+  logSection('6. Overlay com posicoes exatas de leitura');
+  const overlayCanvas = document.createElement('canvas');
+  overlayCanvas.width = analysisW;
+  overlayCanvas.height = analysisH;
+  overlayCanvas.getContext('2d').drawImage(analysisCanvas, 0, 0);
+  drawBubbleOverlay(overlayCanvas, coords, fillData, OBJECTIVE_COUNT);
+  showCanvas(overlayCanvas, 'Posicoes de leitura (verde=preenchido, vermelho=vazio, azul=cruzeta)');
+
+  // ── 7. Summary ──
+  logSection('7. Diagnostico Final');
+
+  let filledCount = 0, blankCount = 0, doubtfulCount = 0;
+  for (let i = 0; i < coords.length; i++) {
+    const ratios = fillData[i];
+    const sorted = LABELS.map(l => ({ label: l, ratio: ratios[l].adaptive.ratio })).sort((a, b) => b.ratio - a.ratio);
+    if (sorted[0].ratio >= 0.45) filledCount++;
+    else if (sorted[0].ratio >= 0.25) doubtfulCount++;
+    else blankCount++;
+  }
+
+  log('Questoes preenchidas: ' + filledCount + '/' + OBJECTIVE_COUNT);
+  log('Questoes em branco: ' + blankCount + '/' + OBJECTIVE_COUNT);
+  log('Questoes duvidosas: ' + doubtfulCount + '/' + OBJECTIVE_COUNT);
+  log('QR Code: ' + (workerResult && workerResult.qrPayload ? 'DETECTADO' : 'NAO DETECTADO'));
+  log('Cantos: ' + (workerResult && workerResult.cornerMarkers ? 'ENCONTRADOS' : 'NAO ENCONTRADOS'));
+
+  // Auto-diagnosis
+  log('\n── Analise automatica ──');
+  if (!workerResult) {
+    log('ERRO: Worker falhou completamente.');
+  } else if (!workerResult.cornerMarkers) {
+    log('PROBLEMA: Marcadores de canto nao encontrados.');
+    log('CAUSA PROVAVEL: Os marcadores L nao estao visiveis ou nao passam no filtro de area/geometria.');
+    log('IMPACTO: Sem correcao de perspectiva, as coordenadas de leitura podem estar erradas se a foto nao estiver perfeitamente alinhada.');
+  } else {
+    log('Cantos encontrados — verificando se as posicoes sao plausiveis.');
+    const cm = workerResult.cornerMarkers;
+    const wTop = Math.hypot(cm.tr.x - cm.tl.x, cm.tr.y - cm.tl.y);
+    const hLeft = Math.hypot(cm.bl.x - cm.tl.x, cm.bl.y - cm.tl.y);
+    const aspect = wTop / hLeft;
+    if (aspect < 0.5 || aspect > 1.0) {
+      log('ALERTA: Aspecto dos cantos (' + aspect.toFixed(3) + ') esta fora do esperado (~0.707).');
+      log('Isso pode indicar que marcadores errados foram detectados.');
+    }
+  }
+
+  if (blankCount === OBJECTIVE_COUNT) {
+    log('\nPROBLEMA CRITICO: Todas as 10 questoes classificadas como em branco.');
+    log('Causas possiveis:');
+    log('  1. Coordenadas de leitura estao fora das bolhas reais (ver overlay)');
+    log('  2. Brilho das marcacoes esta acima do threshold adaptativo');
+    log('  3. Correcao de perspectiva distorceu a imagem incorretamente');
+    log('  4. Marcadores errados foram detectados como cantos');
+    log('\nVerifique o overlay na secao 6:');
+    log('  - As cruzetas azuis estao dentro das bolhas do cartao?');
+    log('  - Os circulos vermelhos estao sobre bolhas que deveriam estar preenchidas?');
+    log('  - O brilho interior (b=XXX) das bolhas preenchidas e significativamente menor que o fundo?');
+  }
+
+  // Check brightness stats
+  let minInnerAvg = 255, maxInnerAvg = 0;
+  let minBgAvg = 255, maxBgAvg = 0;
+  for (const fd of fillData) {
+    for (const l of LABELS) {
+      minInnerAvg = Math.min(minInnerAvg, fd[l].adaptive.innerAvg);
+      maxInnerAvg = Math.max(maxInnerAvg, fd[l].adaptive.innerAvg);
+      minBgAvg = Math.min(minBgAvg, fd[l].adaptive.bgAvg);
+      maxBgAvg = Math.max(maxBgAvg, fd[l].adaptive.bgAvg);
+    }
+  }
+  log('\nEstatisticas de brilho:');
+  log('  Interior das bolhas: min=' + minInnerAvg.toFixed(0) + ' max=' + maxInnerAvg.toFixed(0) + ' (preenchido deveria ser < fundo)');
+  log('  Fundo (anel): min=' + minBgAvg.toFixed(0) + ' max=' + maxBgAvg.toFixed(0));
+  log('  Diferenca max: ' + (maxBgAvg - minInnerAvg).toFixed(0) + ' (precisa > 80 para detectar)');
+
+  if (maxInnerAvg - minInnerAvg < 20) {
+    log('\nALERTA: Pouca variacao de brilho entre bolhas (' + (maxInnerAvg - minInnerAvg).toFixed(0) + ').');
+    log('Isso sugere que as marcacoes nao estao sendo captadas — possivel problema de coordenadas ou foco.');
+  }
+
+  if (minBgAvg < 100) {
+    log('\nALERTA: Fundo muito escuro (min=' + minBgAvg.toFixed(0) + ').');
+    log('A foto pode estar subexposta. O threshold adaptativo pode nao conseguir distinguir marcacoes.');
+  }
+
+  setStatus('Diagnostico concluido. Verifique as evidencias acima.', 'ok');
+}
+
+runBtn.addEventListener('click', runDiagnostic);
+
+downloadBtn.addEventListener('click', () => {
+  const blob = new Blob([reportLines.join('\n')], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'omr-diagnostic-report.txt';
+  a.click();
+});
+</script>
+</body>
+</html>
