@@ -41,6 +41,8 @@
   .btn-primary { background: #0f766e; color: #fff; }
   .btn-primary:hover { background: #115e59; }
   .canvas-label { font-size: 11px; color: #64748b; margin-top: 4px; }
+  .canvas-download { display: inline-block; margin-top: 8px; padding: 6px 10px; border-radius: 5px; background: #0f766e; color: #fff; text-decoration: none; font-size: 11px; }
+  .canvas-download:hover { background: #115e59; }
   #pageLoaded { font-size: 11px; color: #4ade80; margin-bottom: 16px; }
   #globalError {
     display: none; background: #7f1d1d; color: #fca5a5; padding: 12px;
@@ -158,6 +160,19 @@ function showCanvas(srcCanvas, label) {
     lbl.className = 'canvas-label';
     lbl.textContent = srcCanvas.width + 'x' + srcCanvas.height + 'px';
     wrapper.appendChild(lbl);
+  }
+  var downloadName = null;
+  if (label.indexOf('Canvas de processamento') >= 0) downloadName = 'IMG_4098-original.png';
+  else if (label.indexOf('Marcadores de canto detectados') >= 0) downloadName = 'IMG_4098-marcadores.png';
+  else if (label.indexOf('Imagem anotada pelo worker') >= 0) downloadName = 'IMG_4098-corrigida.png';
+  else if (label.indexOf('Posicoes de leitura') >= 0) downloadName = 'IMG_4098-bolhas.png';
+  if (downloadName) {
+    var download = document.createElement('a');
+    download.className = 'canvas-download';
+    download.textContent = 'Baixar imagem PNG';
+    download.download = downloadName;
+    download.href = c.toDataURL('image/png');
+    wrapper.appendChild(download);
   }
   output.appendChild(wrapper);
   reportLines.push('[' + label + ': canvas ' + srcCanvas.width + 'x' + srcCanvas.height + ']');
