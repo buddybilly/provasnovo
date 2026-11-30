@@ -1,0 +1,305 @@
+Launching Chromium headless for real-photo diagnostic...
+Navigating to http://localhost:4173/omr-real-diagnostic.html ...
+Page loaded.
+Uploading test image: /tmp/cc-agent/73271949/project/public/images/IMG_4098.jpeg
+Controls visible. Running diagnostic...
+Waiting for diagnostic completion...
+  ...waiting (5s)
+Diagnostic completed at ~10s
+Status: Diagnostico concluido. Verifique as evidencias acima.
+
+═══════════════════════════════════════════════════════════════
+  REAL PHOTO DIAGNOSTIC RESULTS — OdontoProvas IA
+═══════════════════════════════════════════════════════════════
+
+
+## 1. Imagem no canvas de processamento
+### Canvas de processamento (1600x1200, escala=0.397)
+[CANVAS: 1600x1200]
+1600x1200px
+Dimensoes originais: 4032x3024
+Dimensoes processamento: 1600x1200 (max 1600px)
+Escala aplicada: 0.397
+
+## 2. Deteccao de QR Code — todas as tentativas
+Regiao esperada do QR: x=1204 y=0 w=365 h=365
+Tamanho do QR esperado: 213px
+### Regiao esperada do QR (crop)
+[CANVAS: 365x365]
+365x365px
+
+Tentativa 1: imagem completa original
+  Resultado: NAO DETECTADO
+
+Tentativa 2: crop da regiao do QR
+  Resultado: NAO DETECTADO
+
+Tentativa 3: contraste aumentado no crop do QR
+  Brilho min/max: 12/226 (contraste=214.61399999999998)
+### QR com contraste aumentado
+[CANVAS: 365x365]
+365x365px
+  Resultado: NAO DETECTADO
+
+Tentativa 4.80: binarizado threshold=80
+  Resultado: NAO DETECTADO
+
+Tentativa 4.100: binarizado threshold=100
+  Resultado: NAO DETECTADO
+
+Tentativa 4.120: binarizado threshold=120
+  Resultado: NAO DETECTADO
+
+Tentativa 4.140: binarizado threshold=140
+  Resultado: NAO DETECTADO
+
+Tentativa 4.160: binarizado threshold=160
+  Resultado: NAO DETECTADO
+
+>>> QR Code NAO detectado em nenhuma tentativa
+>>> Possiveis causas:
+    - QR muito borrado ou com baixo contraste na foto
+    - Regiao do QR com reflexo/brilho
+    - QR fora da posicao esperada (canto superior direito)
+    - Resolucao insuficiente para o QR (modulos muito pequenos)
+
+## 3. Pipeline do Worker (deteccao de cantos + correcao de perspectiva)
+  [progress] qr: Detectando QR Code (imagem original)
+  [progress] opencv_load: Carregando OpenCV
+  [progress] opencv_init: Inicializando WASM
+  [progress] corners: Identificando marcadores
+  [progress] perspective: Corrigindo perspectiva
+  [progress] qr_retry: Tentando QR na imagem corrigida
+  [progress] bubbles: Lendo bolhas
+  [progress] annotation: Gerando visualização
+  [progress] done: Concluído
+Success: true
+QR Payload: NAO DETECTADO
+Corner markers: {"tl":{"x":121.07178217821782,"y":1052.1080858085807},"tr":{"x":36.04679144385027,"y":92.25445632798574},"br":{"x":1490.7277323998442,"y":83.01555814858031},"bl":{"x":1475.4364986322782,"y":1066.8737788198514}}
+Warnings: ["QR Code não detectado na imagem original.","QR Code também não detectado após correção de perspectiva.","Bubble detection used: corrected image"]
+
+## 3a. Diagnostico de deteccao de marcadores (OpenCV)
+Dimensoes da imagem: 1600x1200 (escala=1.290)
+Brilho da imagem: min=0 max=248 media=180
+Threshold Otsu: 126
+Total de contornos encontrados: 1349
+Candidatos que passaram filtros de area/geometria: 149
+Filtros: minArea=100 maxArea=8325 minWidth=13 maxWidth=387
+
+Deteccao da folha:
+  Metodo: approxPolyDP (4 vertices)
+  Area do contorno: 1856113px
+  Cantos ordenados (TL,TR,BL,BR):
+    TL: (0,13)
+    TR: (1599,0)
+    BL: (0,1156)
+    BR: (1599,1199)
+  Largura da folha: 1600px, altura: 1199px
+  Aspecto da folha: 1.334 (A4 esperado ~0.707 ou ~1.414 se rotacionada)
+
+Busca de marcadores nos cantos da folha (distancia max=216px):
+  TL canto da folha=(0,13)
+    Candidatos proximos: 11
+    SELECIONADO: (36,92)
+    -> candidato (36,92) area=374 distancia=87
+    -> candidato (77,136) area=241 distancia=145
+    -> candidato (77,136) area=423 distancia=145
+  TR canto da folha=(1599,0)
+    Candidatos proximos: 1
+    SELECIONADO: (1491,83)
+    -> candidato (1491,83) area=429 distancia=136
+  BR canto da folha=(1599,1199)
+    Candidatos proximos: 2
+    SELECIONADO: (1475,1067)
+    -> candidato (1475,1067) area=427 distancia=181
+    -> candidato (1454,1040) area=153 distancia=215
+  BL canto da folha=(0,1156)
+    Candidatos proximos: 5
+    SELECIONADO: (121,1052)
+    -> candidato (121,1052) area=202 distancia=160
+    -> candidato (122,1033) area=220 distancia=173
+    -> candidato (119,1015) area=271 distancia=185
+
+Marcadores encontrados: 4/4
+
+Teste de orientacoes (0/90/180/270 graus):
+  0graus: aspect=1.442 wRatio=0.931 hRatio=0.979
+  90graus: aspect=0.693 wRatio=0.979 hRatio=0.931
+  180graus: aspect=1.442 wRatio=0.931 hRatio=0.979
+  270graus: aspect=0.693 wRatio=0.979 hRatio=0.931
+  >>> Orientacao selecionada: 90 graus
+  >>> NOTA: No QR found in any orientation, selected by best A4 aspect ratio match (diff=0.014)
+
+Candidatos ACEITOS (0):
+
+### Diagnostico: folha (amarelo tracejado), candidatos (verde), cantos detectados (verde grosso)
+[CANVAS: 1600x1200]
+1600x1200px
+### Marcadores de canto detectados (verde)
+[CANVAS: 1600x1200]
+1600x1200px
+
+Analise geometrica dos cantos:
+  Largura topo: 963.6px
+  Largura base: 984.0px
+  Altura esq: 1354.4px
+  Altura dir: 1454.7px
+  Razao largura: 0.979 (min=0.6)
+  Razao altura: 0.931 (min=0.6)
+  Aspecto: 0.693 (esperado ~0.707 para A4)
+
+Posicoes esperadas dos cantos (centroide do marcador):
+  TL esperado: (99.0, 56.6) — real: (121.1, 1052.1) — erro: (22.0, 995.5)
+### Imagem anotada pelo worker (1240x1754)
+[CANVAS: 1240x1754]
+1240x1754px
+
+## 4. Respostas do Worker
+Q1: detected=A status=doubtful conf=40% — A:39% B:12% C:9% D:9% E:8%
+Q2: detected=C status=filled conf=62% — A:12% B:10% C:62% D:8% E:7%
+Q3: detected=E status=filled conf=76% — A:11% B:9% C:9% D:8% E:76%
+Q4: detected=B status=doubtful conf=40% — A:10% B:44% C:9% D:9% E:9%
+Q5: detected=D status=filled conf=62% — A:10% B:8% C:8% D:62% E:8%
+Q6: detected=A status=filled conf=83% — A:83% B:4% C:7% D:9% E:8%
+Q7: detected=C status=filled conf=67% — A:0% B:2% C:67% D:9% E:8%
+Q8: detected=E status=doubtful conf=40% — A:0% B:1% C:7% D:9% E:43%
+Q9: detected=B status=filled conf=53% — A:0% B:53% C:6% D:9% E:9%
+Q10: detected=D status=doubtful conf=40% — A:0% B:0% C:4% D:31% E:9%
+Q | Detected | Status | Conf | A% | B% | C% | D% | E%
+1 | A | doubtful | 40% | 39 | 12 | 9 | 9 | 8
+2 | C | filled | 62% | 12 | 10 | 62 | 8 | 7
+3 | E | filled | 76% | 11 | 9 | 9 | 8 | 76
+4 | B | doubtful | 40% | 10 | 44 | 9 | 9 | 9
+5 | D | filled | 62% | 10 | 8 | 8 | 62 | 8
+6 | A | filled | 83% | 83 | 4 | 7 | 9 | 8
+7 | C | filled | 67% | 0 | 2 | 67 | 9 | 8
+8 | E | doubtful | 40% | 0 | 1 | 7 | 9 | 43
+9 | B | filled | 53% | 0 | 53 | 6 | 9 | 9
+10 | D | doubtful | 40% | 0 | 0 | 4 | 31 | 9
+
+## 5. Analise detalhada de cada bolha (posicoes de leitura)
+Imagem usada para analise: imagem corrigida pelo worker (1240x1754)
+Dimensoes: 1240x1754
+Q1 A (170,635): adapt=39% fixo=42% innerAvg=124 bgAvg=139 thresh=80 DOUBTFUL
+Q1 B (241,635): adapt=12% fixo=12% innerAvg=172 bgAvg=182 thresh=102 BLANK
+Q1 C (312,635): adapt=10% fixo=9% innerAvg=178 bgAvg=184 thresh=104 BLANK
+Q1 D (383,635): adapt=9% fixo=9% innerAvg=175 bgAvg=180 thresh=100 BLANK
+Q1 E (454,635): adapt=9% fixo=9% innerAvg=177 bgAvg=181 thresh=101 BLANK
+Q2 A (170,706): adapt=12% fixo=11% innerAvg=172 bgAvg=183 thresh=103 BLANK
+Q2 B (241,706): adapt=10% fixo=10% innerAvg=176 bgAvg=183 thresh=103 BLANK
+Q2 C (312,706): adapt=62% fixo=66% innerAvg=95 bgAvg=123 thresh=80 FILLED
+Q2 D (383,706): adapt=9% fixo=8% innerAvg=179 bgAvg=182 thresh=102 BLANK
+Q2 E (454,706): adapt=8% fixo=7% innerAvg=178 bgAvg=182 thresh=102 BLANK
+Q3 A (170,776): adapt=11% fixo=11% innerAvg=170 bgAvg=180 thresh=100 BLANK
+Q3 B (241,776): adapt=10% fixo=9% innerAvg=176 bgAvg=181 thresh=101 BLANK
+Q3 C (312,776): adapt=9% fixo=9% innerAvg=176 bgAvg=181 thresh=101 BLANK
+Q3 D (383,776): adapt=9% fixo=8% innerAvg=180 bgAvg=183 thresh=103 BLANK
+Q3 E (454,776): adapt=76% fixo=79% innerAvg=78 bgAvg=125 thresh=80 FILLED
+Q4 A (170,847): adapt=10% fixo=10% innerAvg=170 bgAvg=179 thresh=99 BLANK
+Q4 B (241,847): adapt=44% fixo=49% innerAvg=115 bgAvg=137 thresh=80 DOUBTFUL
+Q4 C (312,847): adapt=9% fixo=9% innerAvg=177 bgAvg=181 thresh=101 BLANK
+Q4 D (383,847): adapt=9% fixo=9% innerAvg=177 bgAvg=182 thresh=102 BLANK
+Q4 E (454,847): adapt=9% fixo=9% innerAvg=179 bgAvg=183 thresh=103 BLANK
+Q5 A (170,918): adapt=10% fixo=10% innerAvg=175 bgAvg=183 thresh=103 BLANK
+Q5 B (241,918): adapt=8% fixo=8% innerAvg=177 bgAvg=181 thresh=101 BLANK
+Q5 C (312,918): adapt=9% fixo=8% innerAvg=179 bgAvg=184 thresh=104 BLANK
+Q5 D (383,918): adapt=62% fixo=68% innerAvg=95 bgAvg=124 thresh=80 FILLED
+Q5 E (454,918): adapt=8% fixo=8% innerAvg=178 bgAvg=184 thresh=104 BLANK
+Q6 A (767,635): adapt=83% fixo=94% innerAvg=67 bgAvg=123 thresh=80 FILLED
+Q6 B (838,635): adapt=4% fixo=4% innerAvg=188 bgAvg=177 thresh=97 BLANK
+Q6 C (908,635): adapt=7% fixo=7% innerAvg=180 bgAvg=184 thresh=104 BLANK
+Q6 D (979,635): adapt=9% fixo=9% innerAvg=176 bgAvg=185 thresh=105 BLANK
+Q6 E (1050,635): adapt=8% fixo=7% innerAvg=179 bgAvg=184 thresh=104 BLANK
+Q7 A (767,706): adapt=0% fixo=0% innerAvg=192 bgAvg=174 thresh=94 BLANK
+Q7 B (838,706): adapt=3% fixo=3% innerAvg=190 bgAvg=176 thresh=96 BLANK
+Q7 C (908,706): adapt=67% fixo=85% innerAvg=78 bgAvg=126 thresh=80 FILLED
+Q7 D (979,706): adapt=9% fixo=9% innerAvg=177 bgAvg=185 thresh=105 BLANK
+Q7 E (1050,706): adapt=8% fixo=7% innerAvg=178 bgAvg=186 thresh=106 BLANK
+Q8 A (767,776): adapt=0% fixo=0% innerAvg=192 bgAvg=175 thresh=95 BLANK
+Q8 B (838,776): adapt=1% fixo=1% innerAvg=193 bgAvg=174 thresh=94 BLANK
+Q8 C (908,776): adapt=7% fixo=7% innerAvg=181 bgAvg=182 thresh=102 BLANK
+Q8 D (979,776): adapt=9% fixo=8% innerAvg=179 bgAvg=186 thresh=106 BLANK
+Q8 E (1050,776): adapt=43% fixo=54% innerAvg=117 bgAvg=143 thresh=80 DOUBTFUL
+Q9 A (767,847): adapt=0% fixo=0% innerAvg=194 bgAvg=176 thresh=96 BLANK
+Q9 B (838,847): adapt=53% fixo=85% innerAvg=84 bgAvg=122 thresh=80 FILLED
+Q9 C (908,847): adapt=6% fixo=6% innerAvg=183 bgAvg=180 thresh=100 BLANK
+Q9 D (979,847): adapt=9% fixo=9% innerAvg=180 bgAvg=187 thresh=107 BLANK
+Q9 E (1050,847): adapt=9% fixo=7% innerAvg=180 bgAvg=187 thresh=107 BLANK
+Q10 A (767,918): adapt=0% fixo=0% innerAvg=194 bgAvg=174 thresh=94 BLANK
+Q10 B (838,918): adapt=0% fixo=0% innerAvg=193 bgAvg=176 thresh=96 BLANK
+Q10 C (908,918): adapt=5% fixo=5% innerAvg=187 bgAvg=178 thresh=98 BLANK
+Q10 D (979,918): adapt=31% fixo=71% innerAvg=97 bgAvg=148 thresh=80 DOUBTFUL
+Q10 E (1050,918): adapt=9% fixo=8% innerAvg=180 bgAvg=187 thresh=107 BLANK
+Q | Bolha | X | Y | Fill% Adapt | Fill% Fixo | Brilho Interior | Brilho Fundo | Threshold Adapt | Status
+1 | A | 170.4 | 634.8 | 39% | 42% | 124 | 139 | 80 | DOUBTFUL
+1 | B | 241.2 | 634.8 | 12% | 12% | 172 | 182 | 102 | BLANK
+1 | C | 312.1 | 634.8 | 10% | 9% | 178 | 184 | 104 | BLANK
+1 | D | 383.0 | 634.8 | 9% | 9% | 175 | 180 | 100 | BLANK
+1 | E | 453.8 | 634.8 | 9% | 9% | 177 | 181 | 101 | BLANK
+2 | A | 170.4 | 705.6 | 12% | 11% | 172 | 183 | 103 | BLANK
+2 | B | 241.2 | 705.6 | 10% | 10% | 176 | 183 | 103 | BLANK
+2 | C | 312.1 | 705.6 | 62% | 66% | 95 | 123 | 80 | FILLED
+2 | D | 383.0 | 705.6 | 9% | 8% | 179 | 182 | 102 | BLANK
+2 | E | 453.8 | 705.6 | 8% | 7% | 178 | 182 | 102 | BLANK
+3 | A | 170.4 | 776.5 | 11% | 11% | 170 | 180 | 100 | BLANK
+3 | B | 241.2 | 776.5 | 10% | 9% | 176 | 181 | 101 | BLANK
+3 | C | 312.1 | 776.5 | 9% | 9% | 176 | 181 | 101 | BLANK
+3 | D | 383.0 | 776.5 | 9% | 8% | 180 | 183 | 103 | BLANK
+3 | E | 453.8 | 776.5 | 76% | 79% | 78 | 125 | 80 | FILLED
+4 | A | 170.4 | 847.3 | 10% | 10% | 170 | 179 | 99 | BLANK
+4 | B | 241.2 | 847.3 | 44% | 49% | 115 | 137 | 80 | DOUBTFUL
+4 | C | 312.1 | 847.3 | 9% | 9% | 177 | 181 | 101 | BLANK
+4 | D | 383.0 | 847.3 | 9% | 9% | 177 | 182 | 102 | BLANK
+4 | E | 453.8 | 847.3 | 9% | 9% | 179 | 183 | 103 | BLANK
+5 | A | 170.4 | 918.2 | 10% | 10% | 175 | 183 | 103 | BLANK
+5 | B | 241.2 | 918.2 | 8% | 8% | 177 | 181 | 101 | BLANK
+5 | C | 312.1 | 918.2 | 9% | 8% | 179 | 184 | 104 | BLANK
+5 | D | 383.0 | 918.2 | 62% | 68% | 95 | 124 | 80 | FILLED
+5 | E | 453.8 | 918.2 | 8% | 8% | 178 | 184 | 104 | BLANK
+6 | A | 766.8 | 634.8 | 83% | 94% | 67 | 123 | 80 | FILLED
+6 | B | 837.6 | 634.8 | 4% | 4% | 188 | 177 | 97 | BLANK
+6 | C | 908.5 | 634.8 | 7% | 7% | 180 | 184 | 104 | BLANK
+6 | D | 979.3 | 634.8 | 9% | 9% | 176 | 185 | 105 | BLANK
+6 | E | 1050.2 | 634.8 | 8% | 7% | 179 | 184 | 104 | BLANK
+7 | A | 766.8 | 705.6 | 0% | 0% | 192 | 174 | 94 | BLANK
+7 | B | 837.6 | 705.6 | 3% | 3% | 190 | 176 | 96 | BLANK
+7 | C | 908.5 | 705.6 | 67% | 85% | 78 | 126 | 80 | FILLED
+7 | D | 979.3 | 705.6 | 9% | 9% | 177 | 185 | 105 | BLANK
+7 | E | 1050.2 | 705.6 | 8% | 7% | 178 | 186 | 106 | BLANK
+8 | A | 766.8 | 776.5 | 0% | 0% | 192 | 175 | 95 | BLANK
+8 | B | 837.6 | 776.5 | 1% | 1% | 193 | 174 | 94 | BLANK
+8 | C | 908.5 | 776.5 | 7% | 7% | 181 | 182 | 102 | BLANK
+8 | D | 979.3 | 776.5 | 9% | 8% | 179 | 186 | 106 | BLANK
+8 | E | 1050.2 | 776.5 | 43% | 54% | 117 | 143 | 80 | DOUBTFUL
+9 | A | 766.8 | 847.3 | 0% | 0% | 194 | 176 | 96 | BLANK
+9 | B | 837.6 | 847.3 | 53% | 85% | 84 | 122 | 80 | FILLED
+9 | C | 908.5 | 847.3 | 6% | 6% | 183 | 180 | 100 | BLANK
+9 | D | 979.3 | 847.3 | 9% | 9% | 180 | 187 | 107 | BLANK
+9 | E | 1050.2 | 847.3 | 9% | 7% | 180 | 187 | 107 | BLANK
+10 | A | 766.8 | 918.2 | 0% | 0% | 194 | 174 | 94 | BLANK
+10 | B | 837.6 | 918.2 | 0% | 0% | 193 | 176 | 96 | BLANK
+10 | C | 908.5 | 918.2 | 5% | 5% | 187 | 178 | 98 | BLANK
+10 | D | 979.3 | 918.2 | 31% | 71% | 97 | 148 | 80 | DOUBTFUL
+10 | E | 1050.2 | 918.2 | 9% | 8% | 180 | 187 | 107 | BLANK
+
+## 6. Overlay com posicoes exatas de leitura
+### Posicoes de leitura (verde=preenchido, vermelho=vazio, azul=cruzeta)
+[CANVAS: 1240x1754]
+1240x1754px
+
+## 7. Diagnostico Final
+Questoes preenchidas: 6/10
+Questoes em branco: 0/10
+Questoes duvidosas: 4/10
+QR Code: NAO DETECTADO
+Cantos: ENCONTRADOS
+
+-- Analise automatica --
+Cantos encontrados — verificando se as posicoes sao plausiveis.
+
+Estatisticas de brilho:
+  Interior das bolhas: min=67 max=194
+  Fundo (anel): min=122 max=187
+  Diferenca max: 120 (precisa > 80 para detectar)
+
+Evidence files written to /tmp/cc-agent/73271949/project/omr-evidence/
