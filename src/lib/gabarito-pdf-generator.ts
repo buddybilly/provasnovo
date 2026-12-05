@@ -53,8 +53,18 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   };
 
   // ── Header ──
-  writeText(data.exam.professor_name ? 'UNIVERSIDADE' : 'INSTITUIÇÃO DE ENSINO', { fontSize: 13, bold: true });
-  writeText(data.discipline?.name ?? 'Odontologia', { fontSize: 10, color: [85, 85, 85] });
+  // Usa o cabeçalho institucional padrão quando existe; senão, o
+  // cabeçalho simples anterior.
+  const headerName =
+    data.header?.header_text?.trim() ||
+    data.institution?.name ||
+    (data.exam.professor_name ? 'UNIVERSIDADE' : 'INSTITUIÇÃO DE ENSINO');
+  const headerSub =
+    data.institution?.acronym && data.discipline?.name
+      ? `${data.institution.acronym} · ${data.discipline.name}`
+      : (data.discipline?.name ?? 'Odontologia');
+  writeText(headerName.toUpperCase(), { fontSize: 13, bold: true });
+  writeText(headerSub, { fontSize: 10, color: [85, 85, 85] });
   y += 2;
   writeText(data.exam.name, { fontSize: 12, bold: true });
   if (data.exam.professor_name) {

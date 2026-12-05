@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question } from '@/types/database';
+import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question, InstitutionalHeader, Institution } from '@/types/database';
 
 export type PdfQuestion = Question & {
   alternatives: Alternative[];
@@ -15,6 +15,10 @@ export type PdfExamData = {
   objectiveCount: number;
   discursiveCount: number;
   maxScore: number;
+  /** Cabeçalho institucional padrão do professor, quando existe. */
+  header: InstitutionalHeader | null;
+  /** Instituição da avaliação (ou do cabeçalho padrão), quando existe. */
+  institution: Institution | null;
 };
 
 export async function loadExamForPdf(examId: string): Promise<PdfExamData | null> {
@@ -99,6 +103,30 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
   const objectiveCount = pdfQuestions.filter((q) => q.question_type === 'objetiva').length;
   const discursiveCount = pdfQuestions.filter((q) => q.question_type === 'discursiva').length;
 
+  // Cabeçalho institucional padrão do professor (quando existe) e a
+  // instituição da avaliação. Sem cabeçalho padrão, ambos são null e o
+  // PDF usa o cabeçalho simples atual.
+  let header: InstitutionalHeader | null = null;
+  const { data: headerData } = await supabase
+    .from('institutional_headers')
+    .select('*')
+    .eq('is_default', true)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  header = (headerData as InstitutionalHeader | null) ?? null;
+
+  let institution: Institution | null = null;
+  const institutionId = exam.institution_id ?? header?.institution_id ?? null;
+  if (institutionId) {
+    const { data: inst } = await supabase
+      .from('institutions')
+      .select('*')
+      .eq('id', institutionId)
+      .maybeSingle();
+    institution = (inst as Institution | null) ?? null;
+  }
+
   return {
     exam: exam as Exam,
     discipline,
@@ -106,5 +134,7 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     objectiveCount,
     discursiveCount,
     maxScore: Number(exam.max_score),
+    header,
+    institution,
   };
 }

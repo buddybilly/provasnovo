@@ -27,15 +27,32 @@ function formatDate(dateStr: string | null): string {
 
 function PageHeader({ data }: { data: PdfExamData }) {
   const { exam, discipline } = data;
+  const header = data.header ?? null;
+  const institution = data.institution ?? null;
+  // Texto do cabeçalho padrão, senão o nome da instituição, senão o
+  // cabeçalho simples anterior.
+  const institutionName =
+    header?.header_text?.trim() ||
+    institution?.name ||
+    (exam.professor_name ? 'Universidade' : 'Instituição de Ensino');
+  const institutionSub =
+    institution?.acronym && discipline?.name
+      ? `${institution.acronym} · ${discipline.name}`
+      : (discipline?.name ?? 'Odontologia');
+  const logoUrl = header?.logo_url || institution?.logo_url || null;
+
   return (
     <div className="pdf-header">
       <div className="pdf-institution-box">
-        <div className="pdf-institution-name">
-          {exam.professor_name ? 'Universidade' : 'Instituição de Ensino'}
-        </div>
-        <div className="pdf-institution-sub">
-          {discipline?.name ?? 'Odontologia'}
-        </div>
+        {logoUrl && (
+          <img
+            src={logoUrl}
+            alt="Logotipo da instituição"
+            style={{ maxHeight: 48, maxWidth: 140, objectFit: 'contain', marginBottom: 6 }}
+          />
+        )}
+        <div className="pdf-institution-name">{institutionName}</div>
+        <div className="pdf-institution-sub">{institutionSub}</div>
       </div>
       <div className="pdf-exam-title">
         <h1>{exam.name}</h1>
@@ -47,33 +64,77 @@ function PageHeader({ data }: { data: PdfExamData }) {
   );
 }
 
-function StudentInfoFields() {
+const FIELD_LABELS: Record<string, string> = {
+  Nome: 'Nome do aluno(a):',
+  'Professor(a)': 'Professor(a):',
+};
+
+function fieldLabel(field: string): string {
+  return FIELD_LABELS[field] ?? `${field}:`;
+}
+
+function StudentInfoFields({ fields }: { fields?: string[] | null }) {
+  // Sem cabeçalho padrão (ou sem campos configurados): layout atual.
+  if (!fields || fields.length === 0) {
+    return (
+      <div className="pdf-student-info">
+        <div className="pdf-field-line">
+          <span className="pdf-field-label">Nome do aluno(a):</span>
+          <span className="pdf-field-fill" />
+        </div>
+        <div className="pdf-field-row">
+          <div className="pdf-field-line pdf-field-flex1">
+            <span className="pdf-field-label">Matrícula:</span>
+            <span className="pdf-field-fill" />
+          </div>
+          <div className="pdf-field-line pdf-field-flex2">
+            <span className="pdf-field-label">Turma:</span>
+            <span className="pdf-field-fill" />
+          </div>
+        </div>
+        <div className="pdf-field-row">
+          <div className="pdf-field-line pdf-field-flex1">
+            <span className="pdf-field-label">Data:</span>
+            <span className="pdf-field-fill" />
+          </div>
+          <div className="pdf-field-line pdf-field-flex1">
+            <span className="pdf-field-label">Nota:</span>
+            <span className="pdf-field-fill" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Campos do cabeçalho padrão: "Nome" ocupa a linha inteira, os demais
+  // em pares, como no layout atual.
+  const [first, ...rest] = fields;
+  const rows: string[][] = [];
+  if (first === 'Nome') {
+    for (let i = 0; i < rest.length; i += 2) rows.push(rest.slice(i, i + 2));
+  } else {
+    rows.push([first]);
+    for (let i = 0; i < rest.length; i += 2) rows.push(rest.slice(i, i + 2));
+  }
+
   return (
     <div className="pdf-student-info">
-      <div className="pdf-field-line">
-        <span className="pdf-field-label">Nome do aluno(a):</span>
-        <span className="pdf-field-fill" />
-      </div>
-      <div className="pdf-field-row">
-        <div className="pdf-field-line pdf-field-flex1">
-          <span className="pdf-field-label">Matrícula:</span>
+      {first === 'Nome' && (
+        <div className="pdf-field-line">
+          <span className="pdf-field-label">{fieldLabel(first)}</span>
           <span className="pdf-field-fill" />
         </div>
-        <div className="pdf-field-line pdf-field-flex2">
-          <span className="pdf-field-label">Turma:</span>
-          <span className="pdf-field-fill" />
+      )}
+      {rows.map((row, i) => (
+        <div key={i} className="pdf-field-row">
+          {row.map((field) => (
+            <div key={field} className="pdf-field-line pdf-field-flex1">
+              <span className="pdf-field-label">{fieldLabel(field)}</span>
+              <span className="pdf-field-fill" />
+            </div>
+          ))}
         </div>
-      </div>
-      <div className="pdf-field-row">
-        <div className="pdf-field-line pdf-field-flex1">
-          <span className="pdf-field-label">Data:</span>
-          <span className="pdf-field-fill" />
-        </div>
-        <div className="pdf-field-line pdf-field-flex1">
-          <span className="pdf-field-label">Nota:</span>
-          <span className="pdf-field-fill" />
-        </div>
-      </div>
+      ))}
     </div>
   );
 }
@@ -152,7 +213,7 @@ function ExamPaper({ data }: { data: PdfExamData }) {
   return (
     <div className="pdf-document pdf-page">
       <PageHeader data={data} />
-      <StudentInfoFields />
+      <StudentInfoFields fields={data.header?.identification_fields} />
       <div className="pdf-instructions">
         <p>
           <strong>Instruções:</strong> Leia atentamente cada questão. Para questões objetivas, marque
