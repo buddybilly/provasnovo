@@ -22,6 +22,8 @@ interface GenerateRequest {
   questionItems: QuestionItemConfig[];
   existingQuestions: string[];
   provider?: "gemini" | "groq";
+  /** Texto extraído de materiais de base enviados pelo professor (opcional). */
+  sourceMaterial?: string;
 }
 
 interface GeneratedObjective {
@@ -84,11 +86,17 @@ function buildPrompt(req: GenerateRequest): string {
       ? `\nEvite duplicar ou parafrasear estas questões já existentes:\n${req.existingQuestions.map((q) => `- ${q}`).join("\n")}`
       : "";
 
+  const sourceMaterial = (req.sourceMaterial ?? "").trim();
+  const materialText = sourceMaterial
+    ? `\nMaterial de base (use apenas este conteúdo como fonte das questões, quando fornecido):\n${sourceMaterial.slice(0, 12000)}`
+    : "";
+
   return `Você é um professor de Odontologia criando questões para uma prova acadêmica.
 
 Disciplina: ${req.disciplineName}
 Avaliação: ${req.examName}
 ${contentsText}
+${materialText}
 
 Gere exatamente as seguintes questões:
 ${questionList}
@@ -97,6 +105,7 @@ ${avoidText}
 Regras:
 - Cada questão objetiva deve ter exatamente 5 alternativas (A, B, C, D, E), com apenas uma correta.
 - O enunciado deve ser claro, clinicamente relevante e no nível de dificuldade especificado.
+- Quando houver material de base, baseie as questões somente no conteúdo dele, sem inventar informações fora dele.
 - Para objetivas, inclua uma justificativa explicando por que a alternativa correta está certa.
 - Para discursivas, inclua uma resposta esperada e critérios de correção.
 - Não altere a quantidade, dificuldade ou pontuação das questões.

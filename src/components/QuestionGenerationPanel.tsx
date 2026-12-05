@@ -14,9 +14,35 @@ import {
   ListChecks,
   Layers,
   Cpu,
+  PenLine,
+  Upload,
+  FileText,
+  Plus,
+  BookOpen,
 } from 'lucide-react';
 import type { QuestionItem, GeneratedQuestion, Question, Alternative } from '@/types/database';
 import { loadSettings } from '@/lib/settings';
+import {
+  extractTextFromFile,
+  combineSourceMaterial,
+  kindFromFileName,
+  kindLabel,
+  MAX_SOURCE_MATERIAL_CHARS,
+  ACCEPTED_EXTENSIONS,
+  type SourceMaterialFile,
+} from '@/lib/source-material';
+
+type GenerationMode = 'ia' | 'manual';
+
+type ManualDiscursive = {
+  key: string;
+  index: number;
+  content: string;
+  expected_answer: string;
+  correction_criteria: string;
+  difficulty: 'facil' | 'intermediaria' | 'avancada';
+  score: string;
+};
 
 type Props = {
   examId: string;
@@ -133,6 +159,19 @@ export function QuestionGenerationPanel({
   const [provider, setProvider] = useState<'gemini' | 'groq'>(() => loadSettings().aiProvider);
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
 
+  // Modo de geração: "100% por IA" (padrão) ou "Discursivas do professor".
+  const [generationMode, setGenerationMode] = useState<GenerationMode>('ia');
+  const [manualDiscursive, setManualDiscursive] = useState<ManualDiscursive[]>([]);
+  const [savingManual, setSavingManual] = useState(false);
+
+  // Material de base enviado pelo professor (PDF, PPTX, DOCX, TXT, MD).
+  const [materials, setMaterials] = useState<SourceMaterialFile[]>([]);
+  const [extracting, setExtracting] = useState(false);
+  const [materialError, setMaterialError] = useState<string | null>(null);
+  const [previewFileId, setPreviewFileId] = useState<string | null>(null);
+  const materialsRef = useRef<SourceMaterialFile[]>([]);
+  materialsRef.current = materials;
+
   const generatedRef = useRef<GeneratedQuestion[]>([]);
   generatedRef.current = generated;
 
@@ -143,6 +182,87 @@ export function QuestionGenerationPanel({
       return (difficultyOrder[a.difficulty] ?? 1) - (difficultyOrder[b.difficulty] ?? 1);
     });
   }, [questionItems]);
+
+  const objectiveItems = useMemo(
+    () => sortedQuestionItems.filter((i) => i.type === 'objetiva'),
+    [sortedQuestionItems],
+  );
+  const discursiveItems = useMemo(
+    () => sortedQuestionItems.filter((i) => i.type === 'discursiva'),
+    [sortedQuestionItems],
+  );
+  /** Itens enviados à IA: no modo manual, só as objetivas. */
+  const aiItems = generationMode === 'manual' ? objectiveItems : sortedQuestionItems;
+
+  // Pré-preenche uma questão discursiva manual para cada item discursivo configurado.
+  useEffect(() => {
+    setManualDiscursive((prev) => {
+      if (prev.length > 0) return prev;
+      return discursiveItems.map((item) => ({
+        key: `manual-${item.index}`,
+        index: item.index,
+        content: '',
+        expected_answer: '',
+        correction_criteria: '',
+        difficulty: item.difficulty,
+        score: item.score,
+      }));
+    });
+  }, [discursiveItems]);
+
+  const materialStorageKey = `odonto_material_${examId}`;
+
+  const persistMaterials = useCallback(async (files: SourceMaterialFile[]) => {
+    // Fallback local (sempre): sobrevive a recarregamentos do navegador.
+    try {
+      localStorage.setItem(materialStorageKey, JSON.stringify(files));
+    } catch { /* armazenamento cheio ou indisponível: ignora */ }
+    // Preferencial: exam_configs.distribution (JSONB, sem migração). O campo não
+    // é lido nem escrito por nenhuma outra tela, então é seguro usá-lo aqui.
+    try {
+      const { data: cfg } = await supabase
+        .from('exam_configs')
+        .select('id, distribution')
+        .eq('exam_id', examId)
+        .maybeSingle();
+      if (cfg) {
+        const prev = ((cfg as { distribution?: Record<string, unknown> | null }).distribution ?? {}) as Record<string, unknown>;
+        await supabase
+          .from('exam_configs')
+          .update({ distribution: { ...prev, source_material_files: files } })
+          .eq('id', (cfg as { id: string }).id);
+      }
+    } catch { /* sem linha de config ou sem acesso: o localStorage já guardou */ }
+  }, [examId, materialStorageKey]);
+
+  // Carrega o material de base salvo (banco primeiro, localStorage como fallback).
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const { data: cfg } = await supabase
+          .from('exam_configs')
+          .select('distribution')
+          .eq('exam_id', examId)
+          .maybeSingle();
+        const fromDb = (cfg as { distribution?: { source_material_files?: SourceMaterialFile[] } | null } | null)
+          ?.distribution?.source_material_files;
+        if (!cancelled && Array.isArray(fromDb) && fromDb.length > 0) {
+          setMaterials(fromDb);
+          return;
+        }
+      } catch { /* ignora e tenta o localStorage */ }
+      if (cancelled) return;
+      try {
+        const raw = localStorage.getItem(materialStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw) as SourceMaterialFile[];
+          if (Array.isArray(parsed) && parsed.length > 0) setMaterials(parsed);
+        }
+      } catch { /* ignora */ }
+    })();
+    return () => { cancelled = true; };
+  }, [examId, materialStorageKey]);
 
   async function loadAlternativesForQuestions(questions: Question[]): Promise<SavedQuestion[]> {
     const objQuestions = questions.filter((q) => q.question_type === 'objetiva');
@@ -365,6 +485,113 @@ export function QuestionGenerationPanel({
     setSaveProgress({ current: questions.length, total: questions.length });
   }
 
+  const sourceMaterial = useMemo(
+    () => combineSourceMaterial(materials).slice(0, MAX_SOURCE_MATERIAL_CHARS),
+    [materials],
+  );
+
+  const handleMaterialFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setExtracting(true);
+    setMaterialError(null);
+    const next = [...materialsRef.current];
+    for (const file of Array.from(files)) {
+      if (!kindFromFileName(file.name)) {
+        setMaterialError(`Formato não suportado: ${file.name}. Use PDF, PPTX, DOCX, TXT ou MD.`);
+        continue;
+      }
+      try {
+        const text = await extractTextFromFile(file);
+        if (!text) {
+          setMaterialError(`Não foi possível extrair texto de ${file.name}. Verifique se o arquivo tem texto selecionável.`);
+          continue;
+        }
+        next.push({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+          name: file.name,
+          kind: kindFromFileName(file.name)!,
+          charCount: text.length,
+          text,
+        });
+      } catch (err) {
+        setMaterialError(err instanceof Error ? err.message : `Erro ao ler ${file.name}.`);
+      }
+    }
+    setMaterials(next);
+    await persistMaterials(next);
+    setExtracting(false);
+  };
+
+  const handleRemoveMaterial = async (id: string) => {
+    const next = materialsRef.current.filter((f) => f.id !== id);
+    setMaterials(next);
+    setPreviewFileId((prev) => (prev === id ? null : prev));
+    await persistMaterials(next);
+  };
+
+  const updateManual = (key: string, patch: Partial<ManualDiscursive>) => {
+    setManualDiscursive((prev) => prev.map((m) => (m.key === key ? { ...m, ...patch } : m)));
+  };
+
+  const addManualDiscursive = () => {
+    const nextIndex = Math.max(0, ...manualDiscursive.map((m) => m.index), ...sortedQuestionItems.map((i) => i.index)) + 1;
+    const fallback = discursiveItems[0];
+    setManualDiscursive((prev) => [
+      ...prev,
+      {
+        key: `manual-extra-${Date.now()}`,
+        index: nextIndex,
+        content: '',
+        expected_answer: '',
+        correction_criteria: '',
+        difficulty: 'intermediaria',
+        score: fallback?.score ?? '1',
+      },
+    ]);
+  };
+
+  const deleteManualDiscursive = (key: string) => {
+    setManualDiscursive((prev) => prev.filter((m) => m.key !== key));
+  };
+
+  /** Salva as discursivas manuais preenchidas exatamente como as geradas pela IA. */
+  const handleSaveManual = async () => {
+    const filled = manualDiscursive.filter((m) => m.content.trim());
+    if (filled.length === 0) {
+      setError('Preencha ao menos o enunciado de uma questão discursiva antes de salvar.');
+      return;
+    }
+    const incomplete = filled.filter((m) => !m.expected_answer.trim());
+    if (incomplete.length > 0) {
+      setError('Preencha a resposta esperada de todas as questões discursivas que deseja salvar.');
+      return;
+    }
+    setSavingManual(true);
+    setError(null);
+    setSuccess(null);
+    try {
+      const toSave: GeneratedQuestion[] = filled.map((m) => ({
+        index: m.index,
+        type: 'discursiva',
+        content: m.content.trim(),
+        expected_answer: m.expected_answer.trim(),
+        correction_criteria: m.correction_criteria.trim(),
+        difficulty: m.difficulty,
+        score: m.score,
+      } as GeneratedQuestion));
+      await saveQuestionsToDB(toSave);
+      setSuccess(`${toSave.length} questão(ões) discursiva(s) salva(s) com sucesso!`);
+      setManualDiscursive((prev) =>
+        prev.map((m) => (filled.some((f) => f.key === m.key) ? { ...m, content: '', expected_answer: '', correction_criteria: '' } : m)),
+      );
+      await loadSavedQuestions();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar questões discursivas');
+    } finally {
+      setSavingManual(false);
+    }
+  };
+
   const handleGenerate = async (e?: ReactMouseEvent) => {
     e?.preventDefault();
     e?.stopPropagation();
@@ -374,7 +601,17 @@ export function QuestionGenerationPanel({
     setSuccess(null);
     setGenerated([]);
 
-    const batches = createBatches(sortedQuestionItems);
+    if (aiItems.length === 0) {
+      setError(
+        generationMode === 'manual'
+          ? 'Nenhuma questão objetiva configurada. Preencha as questões discursivas abaixo ou volte para a configuração.'
+          : 'Nenhuma questão configurada.',
+      );
+      setGenerating(false);
+      return;
+    }
+
+    const batches = createBatches(aiItems);
     const totalBatches = batches.length;
     const allGenerated: GeneratedQuestion[] = [];
 
@@ -397,6 +634,7 @@ export function QuestionGenerationPanel({
             questionItems: batch,
             existingQuestions: existingContents,
             provider,
+            ...(sourceMaterial ? { sourceMaterial } : {}),
           },
         });
 
@@ -428,11 +666,11 @@ export function QuestionGenerationPanel({
 
       setBatchProgress({ current: 0, total: 0, phase: 'idle' });
 
-      if (allGenerated.length === sortedQuestionItems.length) {
+      if (allGenerated.length === aiItems.length) {
         setSuccess(`${allGenerated.length} questões geradas em ${totalBatches} lote(s). Revise antes de salvar.`);
       } else if (allGenerated.length > 0) {
         setPartialError(
-          `Geração parcial: ${allGenerated.length} de ${sortedQuestionItems.length} questões geradas. Você pode salvar as geradas ou tentar novamente.`,
+          `Geração parcial: ${allGenerated.length} de ${aiItems.length} questões geradas. Você pode salvar as geradas ou tentar novamente.`,
         );
       } else {
         setError('A IA não conseguiu gerar nenhuma questão. Tente novamente.');
@@ -519,6 +757,7 @@ export function QuestionGenerationPanel({
           questionItems: [item],
           existingQuestions: existingContents,
           provider,
+          ...(sourceMaterial ? { sourceMaterial } : {}),
         },
       });
 
@@ -593,7 +832,7 @@ export function QuestionGenerationPanel({
 
   const hasGenerated = generated.length > 0;
   const hasSaved = savedQuestions.length > 0;
-  const totalBatches = Math.ceil(sortedQuestionItems.length / BATCH_SIZE);
+  const totalBatches = Math.ceil(aiItems.length / BATCH_SIZE);
   const progressPercent = batchProgress.total > 0
     ? Math.round(((batchProgress.current - (batchProgress.phase === 'generating' ? 0.5 : 0)) / batchProgress.total) * 100)
     : 0;
@@ -640,16 +879,283 @@ export function QuestionGenerationPanel({
         </div>
       )}
 
+      {/* Modo de geração */}
+      <div className="card p-5">
+        <h3 className="font-display text-base font-semibold text-navy-900">Como as questões serão criadas?</h3>
+        <p className="mt-1 text-sm text-navy-500">
+          Escolha o modo antes de gerar. O material de base, quando enviado, vale para os dois modos.
+        </p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            onClick={() => setGenerationMode('ia')}
+            disabled={generating}
+            className={`rounded-xl border-2 p-4 text-left transition-colors ${
+              generationMode === 'ia'
+                ? 'border-teal-600 bg-teal-50/50'
+                : 'border-navy-200 bg-white hover:border-navy-300'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <Sparkles size={18} className="text-teal-600" />
+              <span className="font-display font-semibold text-navy-900">100% por IA</span>
+              {generationMode === 'ia' && <CheckCircle2 size={16} className="ml-auto text-teal-600" />}
+            </div>
+            <p className="mt-2 text-sm text-navy-600">
+              A IA gera todas as questões: múltipla escolha e discursivas, conforme a configuração.
+            </p>
+          </button>
+          <button
+            type="button"
+            onClick={() => setGenerationMode('manual')}
+            disabled={generating}
+            className={`rounded-xl border-2 p-4 text-left transition-colors ${
+              generationMode === 'manual'
+                ? 'border-teal-600 bg-teal-50/50'
+                : 'border-navy-200 bg-white hover:border-navy-300'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <PenLine size={18} className="text-teal-600" />
+              <span className="font-display font-semibold text-navy-900">Discursivas do professor</span>
+              {generationMode === 'manual' && <CheckCircle2 size={16} className="ml-auto text-teal-600" />}
+            </div>
+            <p className="mt-2 text-sm text-navy-600">
+              Você escreve as questões discursivas. A IA gera apenas as de múltipla escolha.
+            </p>
+          </button>
+        </div>
+        {generationMode === 'manual' && discursiveItems.length === 0 && (
+          <p className="mt-3 text-sm text-amber-700">
+            Nenhuma questão discursiva foi configurada para esta avaliação. Volte para a configuração e
+            aumente o número de discursivas, ou use o modo 100% por IA.
+          </p>
+        )}
+      </div>
+
+      {/* Material de base */}
+      <div className="card p-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
+            <BookOpen size={20} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="font-display text-base font-semibold text-navy-900">Material de base (opcional)</h3>
+            <p className="mt-1 text-sm text-navy-500">
+              Envie apostilas, slides ou textos com o conteúdo específico da prova (PDF, PPTX, DOCX, TXT ou MD).
+              A IA usará apenas esse material como fonte das questões, nos dois modos. O texto é extraído no
+              seu navegador e o material fica salvo nesta avaliação.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <label className="btn-secondary inline-flex cursor-pointer">
+            <Upload size={16} />
+            {extracting ? 'Extraindo texto...' : 'Enviar arquivos'}
+            <input
+              type="file"
+              accept={ACCEPTED_EXTENSIONS.join(',')}
+              multiple
+              className="hidden"
+              disabled={extracting}
+              onChange={(e) => {
+                void handleMaterialFiles(e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </label>
+          {extracting && <Loader2 size={18} className="ml-3 inline animate-spin text-teal-600" />}
+          {materialError && (
+            <p className="mt-2 text-sm text-red-600">{materialError}</p>
+          )}
+        </div>
+
+        {materials.length === 0 ? (
+          <p className="mt-3 text-sm text-navy-400">
+            Nenhum material enviado. Sem material, a IA gera as questões a partir do conhecimento geral da disciplina.
+          </p>
+        ) : (
+          <div className="mt-4 space-y-2">
+            {materials.map((file) => (
+              <div key={file.id} className="rounded-lg border border-navy-100 bg-navy-50/50 p-3">
+                <div className="flex items-center gap-2">
+                  <FileText size={16} className="shrink-0 text-teal-600" />
+                  <span className="min-w-0 flex-1 truncate text-sm font-medium text-navy-800">{file.name}</span>
+                  <span className="badge bg-navy-100 text-navy-700">{kindLabel(file.kind)}</span>
+                  <span className="badge bg-teal-100 text-teal-700">
+                    {file.charCount.toLocaleString('pt-BR')} caracteres
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewFileId((prev) => (prev === file.id ? null : file.id))}
+                    className="rounded-lg px-2 py-1 text-xs font-medium text-teal-700 hover:bg-teal-50"
+                  >
+                    {previewFileId === file.id ? 'Ocultar prévia' : 'Ver prévia'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveMaterial(file.id)}
+                    className="rounded-lg p-1.5 text-navy-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                    title="Remover material"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                {previewFileId === file.id && (
+                  <p className="mt-2 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-lg bg-white p-3 text-xs leading-relaxed text-navy-600">
+                    {file.text.slice(0, 2000)}
+                    {file.text.length > 2000 ? '…' : ''}
+                  </p>
+                )}
+              </div>
+            ))}
+            <p className="text-xs text-navy-400">
+              Total enviado à IA: até {MAX_SOURCE_MATERIAL_CHARS.toLocaleString('pt-BR')} caracteres
+              {materials.length > 1 ? ' (somando todos os arquivos, na ordem enviada)' : ''}.
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* Discursivas do professor */}
+      {generationMode === 'manual' && !generating && (
+        <div className="card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
+                <PenLine size={20} />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-semibold text-navy-900">
+                  Questões discursivas do professor
+                </h3>
+                <p className="text-sm text-navy-500">
+                  {manualDiscursive.filter((m) => m.content.trim()).length} de {manualDiscursive.length} preenchida(s).
+                  Elas são salvas como as questões geradas pela IA.
+                </p>
+              </div>
+            </div>
+            <button type="button" onClick={addManualDiscursive} className="btn-secondary">
+              <Plus size={16} />
+              Adicionar discursiva
+            </button>
+          </div>
+
+          {manualDiscursive.length === 0 ? (
+            <p className="mt-4 text-sm text-navy-500">
+              Nenhuma questão discursiva. Clique em “Adicionar discursiva” para criar uma.
+            </p>
+          ) : (
+            <div className="mt-4 space-y-4">
+              {manualDiscursive.map((m) => (
+                <div key={m.key} className="space-y-3 rounded-xl border border-navy-100 bg-navy-50/40 p-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="badge bg-navy-900 text-white">Questão {m.index} — Discursiva</span>
+                    <button
+                      type="button"
+                      onClick={() => deleteManualDiscursive(m.key)}
+                      className="rounded-lg p-1.5 text-navy-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                      title="Excluir questão discursiva"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                  <div>
+                    <label className="label-field">Enunciado *</label>
+                    <textarea
+                      value={m.content}
+                      onChange={(e) => updateManual(m.key, { content: e.target.value })}
+                      rows={3}
+                      className="input-field"
+                      placeholder="Digite o enunciado da questão discursiva..."
+                    />
+                  </div>
+                  <div>
+                    <label className="label-field">Resposta esperada *</label>
+                    <textarea
+                      value={m.expected_answer}
+                      onChange={(e) => updateManual(m.key, { expected_answer: e.target.value })}
+                      rows={3}
+                      className="input-field"
+                      placeholder="Resposta que o aluno deve apresentar..."
+                    />
+                  </div>
+                  <div>
+                    <label className="label-field">Critérios de correção</label>
+                    <textarea
+                      value={m.correction_criteria}
+                      onChange={(e) => updateManual(m.key, { correction_criteria: e.target.value })}
+                      rows={2}
+                      className="input-field"
+                      placeholder="Ex.: citar 3 sinais clínicos (1 ponto cada)..."
+                    />
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="label-field">Nota</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        value={m.score}
+                        onChange={(e) => updateManual(m.key, { score: e.target.value })}
+                        className="input-field"
+                      />
+                    </div>
+                    <div>
+                      <label className="label-field">Dificuldade</label>
+                      <select
+                        value={m.difficulty}
+                        onChange={(e) => updateManual(m.key, { difficulty: e.target.value as ManualDiscursive['difficulty'] })}
+                        className="input-field"
+                      >
+                        <option value="facil">Fácil</option>
+                        <option value="intermediaria">Média</option>
+                        <option value="avancada">Difícil</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-4 flex justify-end">
+            <button type="button" onClick={() => void handleSaveManual()} disabled={savingManual} className="btn-primary">
+              {savingManual ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
+              Salvar discursivas na avaliação
+            </button>
+          </div>
+        </div>
+      )}
+
       {!hasGenerated && !generating && (
         <div className="card p-8 text-center">
           <Sparkles size={40} className="mx-auto text-teal-500" />
           <h3 className="mt-3 font-display text-lg font-semibold text-navy-900">
-            Gerar questões com inteligência artificial
+            {generationMode === 'manual'
+              ? 'Gerar apenas as questões de múltipla escolha'
+              : 'Gerar questões com inteligência artificial'}
           </h3>
           <p className="mt-2 max-w-lg mx-auto text-sm text-navy-500">
-            A IA criará {questionItems.length} questão(ões) de Odontologia respeitando a disciplina,
-            os conteúdos, a dificuldade e a pontuação que você configurou.
-            A geração é feita em lotes de até {BATCH_SIZE} questões para garantir estabilidade.
+            {generationMode === 'manual' ? (
+              <>
+                A IA criará {aiItems.length} questão(ões) objetiva(s) de Odontologia respeitando a disciplina,
+                os conteúdos, a dificuldade e a pontuação que você configurou.
+                As questões discursivas são as que você escreveu acima
+                {materials.length > 0 ? ' e a IA usará o material de base enviado como fonte' : ''}.
+              </>
+            ) : (
+              <>
+                A IA criará {questionItems.length} questão(ões) de Odontologia respeitando a disciplina,
+                os conteúdos, a dificuldade e a pontuação que você configurou.
+                {materials.length > 0
+                  ? ' O material de base enviado será usado como fonte das questões.'
+                  : ''}
+              </>
+            )}
+            {' '}A geração é feita em lotes de até {BATCH_SIZE} questões para garantir estabilidade.
             Você poderá editar, excluir e regenerar cada questão individualmente antes de salvar.
           </p>
           <div className="mt-3 inline-flex items-center gap-1.5 rounded-lg bg-navy-50 px-3 py-1.5 text-xs text-navy-500">
@@ -686,9 +1192,9 @@ export function QuestionGenerationPanel({
                 </button>
               </div>
             </div>
-            <button type="button" onClick={handleGenerate} className="btn-primary mt-1">
+            <button type="button" onClick={handleGenerate} disabled={aiItems.length === 0} className="btn-primary mt-1">
               <Sparkles size={18} />
-              Gerar {questionItems.length} questão(ões) com {provider === 'gemini' ? 'Gemini' : 'Groq'}
+              Gerar {aiItems.length} questão(ões) {generationMode === 'manual' ? 'objetiva(s)' : ''} com {provider === 'gemini' ? 'Gemini' : 'Groq'}
             </button>
           </div>
         </div>
@@ -703,7 +1209,7 @@ export function QuestionGenerationPanel({
               : 'A IA está gerando as questões...'}
           </p>
           <p className="mt-1 text-xs text-navy-400">
-            {generated.length} de {questionItems.length} questões geradas
+            {generated.length} de {aiItems.length} questões geradas
           </p>
           {batchProgress.total > 0 && (
             <div className="mt-4 h-2 w-64 overflow-hidden rounded-full bg-navy-100">
