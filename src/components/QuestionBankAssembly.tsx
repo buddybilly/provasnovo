@@ -127,6 +127,7 @@ export function QuestionBankAssembly({
   contents,
   questionItems,
   onBack,
+  onComplete,
 }: Props) {
   const [loading, setLoading] = useState(true);
   const [assembling, setAssembling] = useState(false);

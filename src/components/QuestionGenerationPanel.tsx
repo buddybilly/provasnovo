@@ -16,6 +16,7 @@ import {
   Cpu,
 } from 'lucide-react';
 import type { QuestionItem, GeneratedQuestion, Question, Alternative } from '@/types/database';
+import { loadSettings } from '@/lib/settings';
 
 type Props = {
   examId: string;
@@ -129,7 +130,7 @@ export function QuestionGenerationPanel({
   const [editCriteria, setEditCriteria] = useState('');
   const [batchProgress, setBatchProgress] = useState<BatchProgress>({ current: 0, total: 0, phase: 'idle' });
   const [partialError, setPartialError] = useState<string | null>(null);
-  const [provider, setProvider] = useState<'gemini' | 'groq'>('gemini');
+  const [provider, setProvider] = useState<'gemini' | 'groq'>(() => loadSettings().aiProvider);
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
 
   const generatedRef = useRef<GeneratedQuestion[]>([]);
