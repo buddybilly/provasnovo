@@ -32,7 +32,7 @@ const docConfigs: DocConfig[] = [
   {
     type: 'prova',
     label: 'Prova do Aluno',
-    description: 'Cabeçalho institucional, enunciados, alternativas e espaço para respostas discursivas. Sem gabarito.',
+    description: 'Primeira folha: gabarito institucional para o aluno preencher (caneta preta ou azul, uma alternativa por questão). Depois, cabeçalho institucional, enunciados, alternativas e espaço para respostas discursivas. Sem gabarito.',
     icon: FileText,
     color: 'text-blue-700',
     bgColor: 'bg-blue-50',

@@ -1,5 +1,5 @@
 import { supabase } from '@/lib/supabase';
-import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question, InstitutionalHeader, Institution } from '@/types/database';
+import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question, InstitutionalHeader, Institution, ClassRoom, ExamProfessor } from '@/types/database';
 
 export type PdfQuestion = Question & {
   alternatives: Alternative[];
@@ -19,6 +19,10 @@ export type PdfExamData = {
   header: InstitutionalHeader | null;
   /** Instituição da avaliação (ou do cabeçalho padrão), quando existe. */
   institution: Institution | null;
+  /** Turma da avaliação, quando existe. */
+  classRoom: ClassRoom | null;
+  /** Professores da avaliação (responsável + incluídos), sem duplicatas. */
+  professors: string[];
 };
 
 export async function loadExamForPdf(examId: string): Promise<PdfExamData | null> {
@@ -127,6 +131,29 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     institution = (inst as Institution | null) ?? null;
   }
 
+  let classRoom: ClassRoom | null = null;
+  if (exam.class_id) {
+    const { data: cls } = await supabase
+      .from('classes')
+      .select('*')
+      .eq('id', exam.class_id)
+      .maybeSingle();
+    classRoom = (cls as ClassRoom | null) ?? null;
+  }
+
+  const professorNames: string[] = [];
+  if (exam.professor_name) professorNames.push(exam.professor_name);
+  const { data: examProfs } = await supabase
+    .from('exam_professors')
+    .select('*')
+    .eq('exam_id', exam.id)
+    .order('created_at', { ascending: true });
+  for (const p of (examProfs ?? []) as ExamProfessor[]) {
+    if (p.professor_name && !professorNames.includes(p.professor_name)) {
+      professorNames.push(p.professor_name);
+    }
+  }
+
   return {
     exam: exam as Exam,
     discipline,
@@ -136,5 +163,7 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     maxScore: Number(exam.max_score),
     header,
     institution,
+    classRoom,
+    professors: professorNames,
   };
 }

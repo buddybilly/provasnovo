@@ -208,10 +208,156 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
   );
 }
 
+/**
+ * Gabarito institucional — primeira folha de resposta da prova impressa,
+ * conforme o modelo da instituição (CABECALHO_PROVA.docx): cabeçalho com
+ * os dados do aluno, grade de respostas A–E (uma única alternativa por
+ * questão, discursivas marcadas como DISCURSIVA) e as instruções de
+ * preenchimento. O aluno preenche à mão, com caneta preta ou azul,
+ * sem rasuras.
+ */
+function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
+  const { exam, discipline } = data;
+  const header = data.header ?? null;
+  const institution = data.institution ?? null;
+  const institutionName =
+    header?.header_text?.trim() ||
+    institution?.name ||
+    'FACULDADE ANHANGUERA DE SANTA BÁRBARA';
+  const logoUrl = header?.logo_url || institution?.logo_url || null;
+  const maxPoints = Number.isInteger(data.maxScore)
+    ? String(data.maxScore)
+    : data.maxScore.toFixed(2).replace('.', ',');
+  const totalQuestions = data.questions.length;
+  const half = Math.ceil(totalQuestions / 2);
+  const columns: PdfQuestion[][] = [
+    data.questions.slice(0, half),
+    data.questions.slice(half),
+  ];
+
+  return (
+    <div className="pdf-document pdf-page pdf-answer-sheet">
+      <div className="pdf-sheet-top">
+        <div className="pdf-sheet-logo">
+          {logoUrl && (
+            <img
+              src={logoUrl}
+              alt="Logotipo da instituição"
+              style={{ maxHeight: 52, maxWidth: 150, objectFit: 'contain' }}
+            />
+          )}
+        </div>
+        <div className="pdf-sheet-institution">{institutionName}</div>
+        <div className="pdf-sheet-nota">
+          <span>Nota:</span>
+          <span className="pdf-sheet-nota-line" />
+        </div>
+      </div>
+
+      <h2 className="pdf-sheet-title">
+        {exam.name} – {discipline?.name ?? 'Odontologia'} – {maxPoints} PONTOS
+      </h2>
+
+      <div className="pdf-sheet-headerbox">
+        <div className="pdf-sheet-row">
+          <div className="pdf-sheet-field pdf-sheet-flex3">
+            <span className="pdf-sheet-label">Nome</span>
+            <span className="pdf-sheet-fill" />
+          </div>
+          <div className="pdf-sheet-field pdf-sheet-flex2">
+            <span className="pdf-sheet-label">Registro Acadêmico</span>
+            <span className="pdf-sheet-fill" />
+          </div>
+        </div>
+        <div className="pdf-sheet-row">
+          <div className="pdf-sheet-field pdf-sheet-flex3">
+            <span className="pdf-sheet-label">Professor(a): {data.professors.join(' / ') || '—'}</span>
+          </div>
+          <div className="pdf-sheet-field pdf-sheet-flex2">
+            <span className="pdf-sheet-label">Turma: {data.classRoom?.name ?? '—'}</span>
+          </div>
+          <div className="pdf-sheet-field pdf-sheet-flex1">
+            <span className="pdf-sheet-label">Curso: ODONTOLOGIA</span>
+          </div>
+        </div>
+        <div className="pdf-sheet-row">
+          <div className="pdf-sheet-field pdf-sheet-flex2">
+            <span className="pdf-sheet-label">Disciplina: {discipline?.name ?? '—'}</span>
+          </div>
+          <div className="pdf-sheet-field pdf-sheet-flex1">
+            <span className="pdf-sheet-label">Data: {formatDate(exam.exam_date)}</span>
+          </div>
+          <div className="pdf-sheet-field pdf-sheet-flex2">
+            <span className="pdf-sheet-label">Assinatura</span>
+            <span className="pdf-sheet-fill" />
+          </div>
+        </div>
+      </div>
+
+      <div className="pdf-sheet-grid">
+        {columns.map((col, ci) => (
+          <table key={ci} className="pdf-sheet-table">
+            <tbody>
+              {col.map((q, qi) => {
+                const number = ci * half + qi + 1;
+                if (q.question_type === 'discursiva') {
+                  return (
+                    <tr key={q.id}>
+                      <td className="pdf-sheet-num">{number}</td>
+                      <td colSpan={5} className="pdf-sheet-discursiva">DISCURSIVA</td>
+                    </tr>
+                  );
+                }
+                return (
+                  <tr key={q.id}>
+                    <td className="pdf-sheet-num">{number}</td>
+                    {['A', 'B', 'C', 'D', 'E'].map((label) => (
+                      <td key={label} className="pdf-sheet-cell">{label}</td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ))}
+      </div>
+
+      <div className="pdf-sheet-instructions">
+        <p className="pdf-sheet-instructions-title">Prezados Alunos ATENÇÃO:</p>
+        <ol>
+          <li>
+            Preencham corretamente os dados do cabeçalho de forma legível:{' '}
+            <strong>NOME, REGISTRO ACADÊMICO e ASSINATURA</strong>.
+          </li>
+          <li>
+            Preencha o gabarito com <strong>caneta preta ou azul, sem rasuras</strong>.
+          </li>
+          <li>
+            Após o início da prova, ela terá duração de 90 minutos (1 hora e 30 minutos).
+          </li>
+          <li>
+            A prova contém {totalQuestions} questões ({data.objectiveCount} objetivas,{' '}
+            {data.discursiveCount} discursivas). O valor de cada questão está descrito no
+            enunciado.
+          </li>
+          <li>A prova deve ser entregue com o gabarito acima preenchido.</li>
+          <li>Cada pergunta tem apenas uma resposta.</li>
+          <li>
+            Mais de uma resposta assinalada no gabarito, respostas rasuradas e a lápis não
+            serão consideradas.
+          </li>
+        </ol>
+      </div>
+    </div>
+  );
+}
+
 function ExamPaper({ data }: { data: PdfExamData }) {
   let qNum = 0;
   return (
-    <div className="pdf-document pdf-page">
+    <>
+      <InstitutionalAnswerSheet data={data} />
+      <div className="pdf-document pdf-page">
       <PageHeader data={data} />
       <StudentInfoFields fields={data.header?.identification_fields} />
       <div className="pdf-instructions">
@@ -232,7 +378,8 @@ function ExamPaper({ data }: { data: PdfExamData }) {
           );
         })}
       </div>
-    </div>
+      </div>
+    </>
   );
 }
 

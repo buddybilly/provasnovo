@@ -97,6 +97,125 @@
   page-break-after: always;
 }
 
+/* Gabarito institucional — primeira folha de resposta */
+.pdf-answer-sheet {
+  display: flex;
+  flex-direction: column;
+}
+.pdf-sheet-top {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.pdf-sheet-logo {
+  flex: 0 0 150px;
+  min-height: 52px;
+}
+.pdf-sheet-institution {
+  flex: 1;
+  text-align: center;
+  font-weight: bold;
+  font-size: 17px;
+  letter-spacing: 0.5px;
+  padding-top: 14px;
+  text-transform: uppercase;
+}
+.pdf-sheet-nota {
+  flex: 0 0 150px;
+  border: 1.5px solid #1a1a1a;
+  border-radius: 14px;
+  padding: 10px 12px 16px;
+  font-size: 14px;
+  display: flex;
+  gap: 6px;
+}
+.pdf-sheet-nota-line {
+  flex: 1;
+  border-bottom: 1.5px solid #1a1a1a;
+}
+.pdf-sheet-title {
+  text-align: center;
+  font-size: 16px;
+  font-weight: bold;
+  margin: 14px 0;
+}
+.pdf-sheet-headerbox {
+  border: 2px solid #1a1a1a;
+  border-radius: 26px;
+  padding: 10px 20px 14px;
+}
+.pdf-sheet-row {
+  display: flex;
+  gap: 24px;
+  padding: 7px 0;
+  border-bottom: 1.5px solid #1a1a1a;
+}
+.pdf-sheet-row:last-child {
+  border-bottom: none;
+}
+.pdf-sheet-field {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  min-width: 0;
+}
+.pdf-sheet-flex1 { flex: 1; }
+.pdf-sheet-flex2 { flex: 2; }
+.pdf-sheet-flex3 { flex: 3; }
+.pdf-sheet-label {
+  font-size: 14px;
+  white-space: nowrap;
+}
+.pdf-sheet-fill {
+  flex: 1;
+  border-bottom: 1.5px solid #1a1a1a;
+  min-width: 40px;
+}
+.pdf-sheet-grid {
+  display: flex;
+  gap: 48px;
+  justify-content: center;
+  margin: 22px 0;
+}
+.pdf-sheet-table {
+  border-collapse: collapse;
+}
+.pdf-sheet-table td {
+  border: 1px solid #1a1a1a;
+  text-align: center;
+  font-size: 15px;
+  padding: 5px 0;
+  width: 44px;
+  height: 30px;
+}
+.pdf-sheet-table td.pdf-sheet-num {
+  font-weight: bold;
+  width: 40px;
+}
+.pdf-sheet-table td.pdf-sheet-discursiva {
+  font-size: 14px;
+  letter-spacing: 0.5px;
+}
+.pdf-sheet-instructions {
+  border: 3px solid #1a1a1a;
+  padding: 14px 22px 10px;
+  margin-top: auto;
+}
+.pdf-sheet-instructions-title {
+  text-align: center;
+  font-weight: bold;
+  font-size: 16px;
+  margin: 0 0 8px;
+}
+.pdf-sheet-instructions ol {
+  margin: 0;
+  padding-left: 22px;
+  font-size: 14.5px;
+}
+.pdf-sheet-instructions li {
+  margin-bottom: 4px;
+}
+
 .pdf-gabarito {
   /* Gabarito do Professor: flui naturalmente por múltiplas páginas A4 — sem quebra forçada */
 }
