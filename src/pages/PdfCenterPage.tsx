@@ -32,7 +32,7 @@ const docConfigs: DocConfig[] = [
   {
     type: 'prova',
     label: 'Prova do Aluno',
-    description: 'Primeira folha: gabarito institucional para o aluno preencher (caneta preta ou azul, uma alternativa por questão). Depois, cabeçalho institucional, enunciados, alternativas e espaço para respostas discursivas. Sem gabarito.',
+    description: 'Primeira folha: folha de respostas institucional (caneta preta ou azul, uma alternativa por questão, bolhas A–E para correção pelo celular). Depois, cabeçalho institucional, enunciados, alternativas e espaço para respostas discursivas. Sem gabarito.',
     icon: FileText,
     color: 'text-blue-700',
     bgColor: 'bg-blue-50',
@@ -49,8 +49,8 @@ const docConfigs: DocConfig[] = [
   },
   {
     type: 'cartao',
-    label: 'Cartão-Resposta',
-    description: 'Identificação do aluno e marcadores A–E para questões objetivas. Layout para leitura por scanner.',
+    label: 'Folha de Respostas',
+    description: 'A mesma primeira folha da prova: identificação do aluno, valor das questões e bolhas A–E para correção pela câmera do celular.',
     icon: ClipboardList,
     color: 'text-teal-700',
     bgColor: 'bg-teal-50',

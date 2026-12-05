@@ -1,5 +1,5 @@
 /**
- * OMR Processor — Optical Mark Recognition pipeline for cartão-resposta v1.0
+ * OMR Processor — Optical Mark Recognition pipeline for folha de respostas v2.0
  *
  * Pipeline:
  * 1. Load image onto a canvas
@@ -488,7 +488,7 @@ function correctPerspective(
 // ─── Bubble detection (batched getImageData) ─────────────────────────────────
 
 const BUBBLE_LABELS = ['A', 'B', 'C', 'D', 'E'];
-const CARTAO_VERSION = '1.0';
+const CARTAO_VERSION = '2.0';
 const COLS = 2;
 
 function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAnswer[] {
@@ -498,14 +498,15 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
   const A4_W = canvas.width;
   const A4_H = canvas.height;
 
-  // Layout constants matching ExamPdfDocument.tsx (omr-page)
+  // Layout constants matching ExamPdfDocument.tsx (folha de respostas v2.0):
+  // .omr-page padding-top 16mm + .omr-sheet-head fixo de 80mm.
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
 
   const padLeft = mmToPx(14);
   const padRight = mmToPx(14);
   const padTop = mmToPx(16);
   const contentWidth = A4_W - padLeft - padRight;
-  const gridTopOffset = mmToPx(88);
+  const gridTopOffset = mmToPx(96);
   const bubbleDiameter = mmToPx(7);
   const bubbleSpacing = mmToPx(12);
   const rowHeight = mmToPx(12);
