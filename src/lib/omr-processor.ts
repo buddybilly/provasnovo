@@ -498,19 +498,21 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
   const A4_W = canvas.width;
   const A4_H = canvas.height;
 
-  // Layout constants matching ExamPdfDocument.tsx (folha de respostas v2.0):
-  // .omr-page padding-top 16mm + .omr-sheet-head fixo de 80mm.
+  // Layout constants matching ExamPdfDocument.tsx (folha de respostas v2.0,
+  // layout exato do modelo institucional): .omr-page padding 16mm/17mm e
+  // .omr-sheet-head fixo de 108mm, então a grade começa a 124mm do topo e
+  // a primeira bolha (linha de 11mm, bolha de 6mm) tem o centro a 137,5mm.
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
 
-  const padLeft = mmToPx(14);
-  const padRight = mmToPx(14);
+  const padLeft = mmToPx(17);
+  const padRight = mmToPx(17);
   const padTop = mmToPx(16);
   const contentWidth = A4_W - padLeft - padRight;
-  const gridTopOffset = mmToPx(96);
-  const bubbleDiameter = mmToPx(7);
-  const bubbleSpacing = mmToPx(12);
-  const rowHeight = mmToPx(12);
-  const colGap = mmToPx(20);
+  const gridTopOffset = mmToPx(118.5);
+  const bubbleDiameter = mmToPx(6);
+  const bubbleSpacing = mmToPx(12.8);
+  const rowHeight = mmToPx(11);
+  const colGap = mmToPx(28);
   const colWidth = (contentWidth - colGap) / 2;
   const perCol = Math.ceil(objectiveCount / COLS);
 
@@ -525,7 +527,7 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     const col = Math.floor(qIdx / perCol);
     const rowInCol = qIdx % perCol;
     const colX = padLeft + col * (colWidth + colGap);
-    const qNumWidth = mmToPx(10);
+    const qNumWidth = mmToPx(12);
     const bubblesStartX = colX + qNumWidth + 8;
     const rowY = padTop + gridTopOffset + rowInCol * rowHeight;
 
@@ -688,15 +690,15 @@ function drawAnnotations(
   const A4_W = annotated.width;
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
 
-  const padLeft = mmToPx(14);
-  const padRight = mmToPx(14);
+  const padLeft = mmToPx(17);
+  const padRight = mmToPx(17);
   const padTop = mmToPx(16);
   const contentWidth = A4_W - padLeft - padRight;
-  const gridTopOffset = mmToPx(88);
-  const bubbleDiameter = mmToPx(7);
-  const bubbleSpacing = mmToPx(12);
-  const rowHeight = mmToPx(12);
-  const colGap = mmToPx(20);
+  const gridTopOffset = mmToPx(118.5);
+  const bubbleDiameter = mmToPx(6);
+  const bubbleSpacing = mmToPx(12.8);
+  const rowHeight = mmToPx(11);
+  const colGap = mmToPx(28);
   const colWidth = (contentWidth - colGap) / 2;
   const perCol = Math.ceil(objectiveCount / COLS);
 
@@ -704,7 +706,7 @@ function drawAnnotations(
     const col = Math.floor((ans.questionNumber - 1) / perCol);
     const row = (ans.questionNumber - 1) % perCol;
     const colX = padLeft + col * (colWidth + colGap);
-    const qNumWidth = mmToPx(10);
+    const qNumWidth = mmToPx(12);
     const bubblesStartX = colX + qNumWidth + 8;
     const rowY = padTop + gridTopOffset + row * rowHeight;
 

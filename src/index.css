@@ -97,74 +97,137 @@
   page-break-after: always;
 }
 
-/* Folha de respostas institucional v2.0 — alturas fixas para o OMR.
-   .omr-sheet-head tem 80mm; com o padding superior de 16mm do .omr-page,
-   a grade de bolhas começa a 96mm do topo (gridTopOffset do omr-processor).
-   Não altere essas alturas sem atualizar o processador. */
+/* Folha de respostas institucional v2.0 — reproduz o modelo da instituição.
+   .omr-sheet-head tem 108mm; com o padding superior de 16mm do .omr-page,
+   a grade começa a 124mm do topo e a primeira bolha fica a 137,5mm
+   (gridTopOffset 118,5mm no omr-processor). Não altere essas medidas sem
+   atualizar o processador. */
+.omr-page {
+  padding: 16mm 17mm 12mm;
+}
 .omr-sheet-head {
-  height: 80mm;
+  height: 108mm;
   overflow: hidden;
   box-sizing: border-box;
 }
-.omr-sheet-head .omr-top-bar {
-  height: 28mm;
-  margin-bottom: 2mm;
-  box-sizing: border-box;
+.omr-sheet-logo {
+  height: 14mm;
+  display: flex;
+  align-items: center;
 }
-.omr-sheet-brand { flex: 1; }
-.omr-sheet-brand .omr-doc-title { font-size: 17px; }
-.omr-sheet-head .omr-exam-id-bar {
-  height: 6mm;
-  margin-bottom: 2mm;
+.omr-sheet-logo-fallback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: bold;
+}
+.omr-sheet-title {
+  text-align: center;
+  font-size: 17px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  line-height: 1.2;
+  margin: 7mm 0 2mm;
+}
+.omr-sheet-idbox {
+  border: 1px solid #666;
+  height: 37mm;
+  box-sizing: border-box;
+  margin-bottom: 15mm;
+}
+.omr-sheet-idrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 9.25mm;
+  box-sizing: border-box;
   padding: 0 8px;
-  box-sizing: border-box;
+  border-bottom: 1px solid #666;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
 }
-.omr-sheet-head .omr-student-info {
-  height: 24mm;
-  margin-bottom: 2mm;
-  box-sizing: border-box;
+.omr-sheet-idrow:last-child { border-bottom: none; }
+.omr-sheet-idlabel { white-space: nowrap; }
+.omr-sheet-idright { margin-left: auto; }
+.omr-sheet-idline {
+  flex: 1;
+  border-bottom: 1px solid #000;
+  height: 10px;
+  min-width: 20mm;
 }
-.omr-sheet-head .omr-field-line {
-  height: 6mm;
-  margin-bottom: 0;
-  box-sizing: border-box;
-}
-.omr-sheet-head .omr-field-flex2 { flex: 2; }
+.omr-sheet-idline-nota { flex: 0 0 40mm; }
 .omr-sheet-values {
-  height: 16mm;
+  height: 17mm;
   box-sizing: border-box;
+  margin-bottom: 8.8mm;
 }
 .omr-sheet-values p {
   margin: 0;
-  font-size: 10px;
-  line-height: 1.3;
+  font-size: 12px;
+  line-height: 1.25;
 }
 .omr-sheet-values-title {
   font-weight: bold;
-  text-transform: uppercase;
-  font-size: 11px !important;
+  font-size: 12px;
 }
-.omr-sheet-grid { margin-top: 0; }
+.omr-sheet-grid {
+  display: flex;
+  justify-content: space-between;
+}
+.omr-sheet-table {
+  width: 74mm;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.omr-sheet-table th,
+.omr-sheet-table td {
+  border: 1px solid #444;
+  text-align: center;
+  padding: 0;
+}
+.omr-sheet-table th {
+  background: #eef1f4;
+  font-size: 12px;
+  font-weight: bold;
+  height: 8mm;
+}
+.omr-sheet-table td {
+  height: 11mm;
+  font-size: 12px;
+}
+.omr-sheet-table th.omr-sheet-numcol,
+.omr-sheet-table td.omr-sheet-numcol {
+  width: 10mm;
+  font-weight: bold;
+}
+.omr-sheet-bubble {
+  display: inline-block;
+  width: 6mm;
+  height: 6mm;
+  border: 1.5px solid #000;
+  border-radius: 50%;
+  background: white;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
 .omr-sheet-attention {
-  margin: 10px 0 8px;
-  font-size: 11px;
+  margin: 10mm 0 6mm;
+  font-size: 12px;
   line-height: 1.45;
 }
 .omr-sheet-attention p { margin: 0 0 2px; }
-.omr-sheet-attention-title {
-  font-weight: bold;
-  text-transform: uppercase;
-}
-.omr-sheet-discursive { margin: 4px 0 8px; }
+.omr-sheet-attention-title { font-weight: bold; }
+.omr-sheet-discursive { margin: 2mm 0 6mm; }
 .omr-sheet-discursive-title {
   font-weight: bold;
-  text-transform: uppercase;
-  font-size: 12px;
-  margin: 0 0 4px;
+  font-size: 13px;
+  margin: 0 0 3mm;
 }
 .omr-sheet-discursive-row {
   font-size: 12px;
-  margin: 0 0 5px;
+  margin: 0 0 3mm;
   display: flex;
   gap: 8px;
   align-items: flex-end;
@@ -180,6 +243,15 @@
   width: 50mm;
   border-bottom: 1px solid #000;
   height: 12px;
+}
+.omr-sheet-footer {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid #999;
+  margin-top: 8mm;
+  padding-top: 2mm;
+  font-size: 10px;
+  color: #555;
 }
 
 .pdf-gabarito {

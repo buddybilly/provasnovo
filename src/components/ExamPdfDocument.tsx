@@ -210,21 +210,27 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
 
 /**
  * Folha de respostas institucional v2.0 — primeira folha da prova impressa
- * e cartão-resposta (docType 'cartao'), no padrão do modelo da instituição:
- * cabeçalho com os dados do aluno, valor das questões, grade de bolhas
- * A–E para correção pela câmera do celular (OMR) e notas das discursivas.
+ * e cartão-resposta (docType 'cartao'). Reproduz EXATAMENTE o layout da
+ * primeira página do modelo da instituição ("FOLHA DE RESPOSTAS –
+ * AVALIAÇÃO"): logotipo, título, caixa de identificação, valor das
+ * questões, grade de bolhas A–E, atenção e questões discursivas com nota.
  *
- * Geometria OMR: o bloco acima da grade tem altura fixa de 80mm dentro do
- * .omr-page (padding superior 16mm), então a primeira bolha fica a 96mm do
- * topo da folha — exatamente o gridTopOffset do omr-processor (v2.0).
- * Não altere essas alturas sem atualizar o processador.
+ * Correção pelo celular (OMR): a avaliação já é selecionada na tela de
+ * correção antes da foto, por isso a folha não precisa de QR code — só
+ * dos 4 marcadores de canto (nas margens em branco, fora do layout) para
+ * a correção de perspectiva.
+ *
+ * Geometria OMR: .omr-page tem padding superior 16mm e o bloco
+ * .omr-sheet-head tem altura fixa de 108mm; a tabela da grade começa a
+ * 124mm do topo e a primeira bolha (6mm, linha de 11mm) tem o centro a
+ * 137,5mm — gridTopOffset 118,5mm no omr-processor. Não altere essas
+ * medidas sem atualizar o processador.
  */
 function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
   const { exam, discipline } = data;
   const header = data.header ?? null;
   const institution = data.institution ?? null;
   const logoUrl = header?.logo_url || institution?.logo_url || null;
-  const shortId = exam.id.slice(0, 8).toUpperCase();
 
   const objectiveQuestions = data.questions.filter((q) => q.question_type === 'objetiva');
   const discursiveQuestions = data.questions.filter((q) => q.question_type === 'discursiva');
@@ -259,71 +265,53 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
       <CornerMarker position="br" />
 
       <div className="omr-sheet-head">
-        <div className="omr-top-bar">
-          <div className="omr-sheet-brand">
-            {logoUrl && (
-              <img
-                src={logoUrl}
-                alt="Logotipo da instituição"
-                style={{ maxHeight: 26, maxWidth: 110, objectFit: 'contain' }}
-              />
-            )}
-            <div className="omr-doc-title">Folha de Respostas – Avaliação</div>
-            <div className="omr-doc-subtitle">
-              {exam.name} · {discipline?.name ?? 'Odontologia'}
-            </div>
-          </div>
-          <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} />
+        <div className="omr-sheet-logo">
+          {logoUrl ? (
+            <img
+              src={logoUrl}
+              alt="Logotipo da instituição"
+              style={{ maxHeight: 14, maxWidth: 120, objectFit: 'contain' }}
+            />
+          ) : (
+            <span className="omr-sheet-logo-fallback">
+              <svg width="22" height="20" viewBox="0 0 22 20" aria-hidden="true">
+                <polygon points="11,1 21,19 1,19" fill="#f26522" />
+              </svg>
+              Anhanguera
+            </span>
+          )}
         </div>
 
-        <div className="omr-exam-id-bar">
-          <span className="omr-id-label">Avaliação:</span>
-          <span className="omr-id-value">{shortId}</span>
-          <span className="omr-id-sep">|</span>
-          <span className="omr-id-label">Modelo:</span>
-          <span className="omr-id-value">v{CARTAO_VERSION}</span>
-          <span className="omr-id-sep">|</span>
-          <span className="omr-id-label">Objetivas:</span>
-          <span className="omr-id-value">{objectiveQuestions.length}</span>
-          <span className="omr-id-sep">|</span>
-          <span className="omr-id-label">Disciplina:</span>
-          <span className="omr-id-value">{discipline?.name ?? '—'}</span>
-        </div>
+        <h2 className="omr-sheet-title">FOLHA DE RESPOSTAS – AVALIAÇÃO</h2>
 
-        <div className="omr-student-info omr-sheet-info">
-          <div className="omr-field-line">
-            <span className="omr-field-label">Nome:</span>
-            <span className="omr-field-fill" />
+        <div className="omr-sheet-idbox">
+          <div className="omr-sheet-idrow">
+            <span className="omr-sheet-idlabel">Nome:</span>
+            <span className="omr-sheet-idline" />
           </div>
-          <div className="omr-field-row">
-            <div className="omr-field-line omr-field-flex2">
-              <span className="omr-field-label">
-                Professor(a)/Preceptor(a): {data.professors.join(' / ') || '—'}
-              </span>
-            </div>
-            <div className="omr-field-line omr-field-flex1">
-              <span className="omr-field-label">Data: {formatDate(exam.exam_date)}</span>
-            </div>
+          <div className="omr-sheet-idrow">
+            <span className="omr-sheet-idlabel">
+              Professor/Preceptor: {data.professors.join(' / ') || '—'}
+            </span>
+            <span className="omr-sheet-idlabel omr-sheet-idright">
+              Data: {formatDate(exam.exam_date)}
+            </span>
           </div>
-          <div className="omr-field-line">
-            <span className="omr-field-label">Disciplina: {discipline?.name ?? '—'}</span>
+          <div className="omr-sheet-idrow">
+            <span className="omr-sheet-idlabel">
+              Disciplina: {discipline?.name ?? '—'}
+            </span>
           </div>
-          <div className="omr-field-row">
-            <div className="omr-field-line omr-field-flex2">
-              <span className="omr-field-label">
-                Turma/Período: {data.classRoom?.name ?? '—'}
-                {exam.semester ? ` · ${exam.semester}` : ''}
-              </span>
-            </div>
-            <div className="omr-field-line omr-field-flex1">
-              <span className="omr-field-label">Nota:</span>
-              <span className="omr-field-fill" />
-            </div>
+          <div className="omr-sheet-idrow">
+            <span className="omr-sheet-idlabel">Turma/Período:</span>
+            <span className="omr-sheet-idline" />
+            <span className="omr-sheet-idlabel omr-sheet-idright">Nota:</span>
+            <span className="omr-sheet-idline omr-sheet-idline-nota" />
           </div>
         </div>
 
         <div className="omr-sheet-values">
-          <p className="omr-sheet-values-title">Valor das questões</p>
+          <p className="omr-sheet-values-title">VALOR DAS QUESTÕES</p>
           {objectiveQuestions.length > 0 && (
             <p>
               Múltipla escolha: {objEach ? `${objEach} pontos cada ` : ''}
@@ -337,37 +325,43 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
             </p>
           )}
           <p>
-            <strong>Total da avaliação: {fmt(data.maxScore)} pontos</strong>
+            <strong>TOTAL DA AVALIAÇÃO: {fmt(data.maxScore)} PONTOS</strong>
           </p>
         </div>
       </div>
 
-      <div className="omr-grid omr-sheet-grid">
+      <div className="omr-sheet-grid">
         {colData.map((col, ci) => (
-          <div key={ci} className="omr-column">
-            {col.map((q, qi) => {
-              const qIndex = ci * perCol + qi + 1;
-              const alts = ['A', 'B', 'C', 'D', 'E'];
-              return (
-                <div key={q.id} className="omr-row">
-                  <span className="omr-qnum">{qIndex.toString().padStart(2, '0')}</span>
-                  <div className="omr-bubbles">
-                    {alts.map((label) => (
-                      <div key={label} className="omr-bubble-group">
-                        <div className="omr-bubble" />
-                        <span className="omr-bubble-label">{label}</span>
-                      </div>
+          <table key={ci} className="omr-sheet-table">
+            <thead>
+              <tr>
+                <th className="omr-sheet-numcol">Nº</th>
+                {['A', 'B', 'C', 'D', 'E'].map((label) => (
+                  <th key={label}>{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {col.map((q, qi) => {
+                const qIndex = ci * perCol + qi + 1;
+                return (
+                  <tr key={q.id}>
+                    <td className="omr-sheet-numcol">{qIndex}</td>
+                    {['A', 'B', 'C', 'D', 'E'].map((label) => (
+                      <td key={label}>
+                        <span className="omr-sheet-bubble" />
+                      </td>
                     ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         ))}
       </div>
 
       <div className="omr-sheet-attention">
-        <p className="omr-sheet-attention-title">Atenção:</p>
+        <p className="omr-sheet-attention-title">ATENÇÃO:</p>
         <p>
           Marque apenas uma alternativa por questão, preenchendo completamente o círculo.
           Preencha com caneta preta ou azul, sem rasuras.
@@ -377,7 +371,7 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
 
       {discursiveQuestions.length > 0 && (
         <div className="omr-sheet-discursive">
-          <p className="omr-sheet-discursive-title">Questões discursivas</p>
+          <p className="omr-sheet-discursive-title">QUESTÕES DISCURSIVAS</p>
           {discursiveQuestions.map((q, i) => (
             <p key={q.id} className="omr-sheet-discursive-row">
               Questão {discursiveStart + i + 1} – {fmt(q.exam_score)} pontos
@@ -389,13 +383,9 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
         </div>
       )}
 
-      <div className="omr-footer">
-        <div className="omr-footer-left">
-          <p>{discipline?.name ?? 'Odontologia'}</p>
-        </div>
-        <div className="omr-footer-right">
-          <p>Folha de respostas – Página 1</p>
-        </div>
+      <div className="omr-sheet-footer">
+        <span>{discipline?.name ?? 'Odontologia'}</span>
+        <span>Folha de respostas – Página 1</span>
       </div>
     </div>
   );
