@@ -1,2 +1,5 @@
 [functions.generate-questions]
 verify_jwt = true
+
+[functions.correct-discursive]
+verify_jwt = true
