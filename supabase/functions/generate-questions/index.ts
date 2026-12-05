@@ -359,7 +359,15 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (examError || !exam) {
-      return errorResponse("Avaliação não encontrada", 404);
+      console.error("[generate-questions] exam lookup failed", {
+        examId: body.examId,
+        userId: user.id,
+        examError: examError ? { code: examError.code, message: examError.message, details: examError.details, hint: examError.hint } : null,
+      });
+      return errorResponse(
+        `Avaliação não encontrada${examError?.message ? `: ${examError.message}` : ""}`,
+        404,
+      );
     }
 
     if (exam.user_id !== user.id) {
