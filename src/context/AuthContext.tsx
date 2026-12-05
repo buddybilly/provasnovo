@@ -8,9 +8,15 @@ type AuthContextValue = {
   user: User | null;
   profile: Profile | null;
   loading: boolean;
+  /** true quando a sessão atual veio de um link de recuperação de senha */
+  isPasswordRecovery: boolean;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signUp: (email: string, password: string, fullName: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
+  /** Envia o e-mail de redefinição de senha para o endereço informado */
+  resetPassword: (email: string) => Promise<{ error: string | null }>;
+  /** Define a nova senha da sessão de recuperação e encerra essa sessão */
+  updatePassword: (newPassword: string) => Promise<{ error: string | null }>;
 };
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -19,7 +25,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loading, setLoading] = useState(true);
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(false);
   const sessionRef = useRef<Session | null>(null);
+  // Espelho em ref da flag de recuperação: os callbacks do Supabase
+  // (getSession / onAuthStateChange) não enxergam o state mais recente.
+  const recoveryRef = useRef(false);
+
+  const setRecovery = useCallback((value: boolean) => {
+    recoveryRef.current = value;
+    setIsPasswordRecovery(value);
+  }, []);
   const providerMountCount = useRef(0);
 
   providerMountCount.current++;
@@ -49,6 +64,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     supabase.auth.getSession().then(({ data }) => {
       if (!mounted) return;
       console.log(`[AUTH] getSession resolveu — session: ${data.session ? 'presente' : 'null'}`);
+
+      // Sessão vinda de um link de recuperação de senha: guarda a sessão
+      // no ref (o cliente Supabase precisa dela para updateUser), mas NÃO
+      // a expõe como sessão normal — senão o App levaria o usuário direto
+      // ao dashboard sem definir a nova senha.
+      if (data.session?.user && (recoveryRef.current || window.location.hash.includes('type=recovery'))) {
+        console.log('[AUTH] Sessão de recuperação detectada no getSession — aguardando nova senha');
+        recoveryRef.current = true;
+        setIsPasswordRecovery(true);
+        sessionRef.current = data.session;
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        setLoading(false);
+        return;
+      }
+
       sessionRef.current = data.session;
       setSession(data.session);
       if (data.session?.user) {
@@ -76,6 +106,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
 
       if (event === 'INITIAL_SESSION') {
+        return;
+      }
+
+      // Link de recuperação de senha aberto: estabelece a sessão de
+      // recuperação, mas mantém o usuário na tela de redefinição de senha
+      // até que a nova senha seja definida (não vai para o dashboard).
+      if (event === 'PASSWORD_RECOVERY') {
+        console.log('[AUTH] PASSWORD_RECOVERY — sessão de recuperação, aguardando nova senha');
+        recoveryRef.current = true;
+        setIsPasswordRecovery(true);
+        sessionRef.current = newSession;
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        setLoading(false);
         return;
       }
 
@@ -158,7 +201,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await supabase.auth.signOut();
     setProfile(null);
     sessionRef.current = null;
+    // Encerrar a sessão também encerra uma eventual recuperação de senha.
+    setRecovery(false);
+  }, [setRecovery]);
+
+  const resetPassword = useCallback(async (email: string) => {
+    // redirectTo = origem atual do app (ex.: http://localhost:5173 ou a
+    // origem da prévia do StackBlitz). Essa origem precisa estar na lista
+    // de Redirect URLs em Supabase > Authentication > URL Configuration,
+    // senão o link do e-mail volta para a Site URL configurada lá.
+    const { error } = await supabase.auth.resetPasswordForEmail(email, {
+      redirectTo: window.location.origin,
+    });
+    return { error: error?.message ?? null };
   }, []);
+
+  const updatePassword = useCallback(async (newPassword: string) => {
+    const { error } = await supabase.auth.updateUser({ password: newPassword });
+    if (error) return { error: error.message };
+
+    // Senha atualizada: encerra a sessão de recuperação e volta para a
+    // tela de login, para o usuário entrar com a nova senha.
+    setRecovery(false);
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    await supabase.auth.signOut();
+    sessionRef.current = null;
+    setSession(null);
+    setProfile(null);
+    return { error: null };
+  }, [setRecovery]);
 
   const value: AuthContextValue = useMemo(
     () => ({
@@ -166,11 +237,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user: session?.user ?? null,
       profile,
       loading,
+      isPasswordRecovery,
       signIn,
       signUp,
       signOut,
+      resetPassword,
+      updatePassword,
     }),
-    [session, profile, loading, signIn, signUp, signOut],
+    [session, profile, loading, isPasswordRecovery, signIn, signUp, signOut, resetPassword, updatePassword],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
