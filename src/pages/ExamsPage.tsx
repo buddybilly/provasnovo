@@ -34,6 +34,7 @@ export function ExamsPage({ onEditExam, onConfigureExam, onGenerateOmrCard }: Pr
     rascunho: 'bg-navy-100 text-navy-700',
     configurada: 'bg-blue-50 text-blue-700',
     aplicada: 'bg-teal-50 text-teal-700',
+    entregue: 'bg-green-50 text-green-700',
     corrigida: 'bg-green-50 text-green-700',
   };
 
@@ -41,6 +42,7 @@ export function ExamsPage({ onEditExam, onConfigureExam, onGenerateOmrCard }: Pr
     rascunho: 'Rascunho',
     configurada: 'Configurada',
     aplicada: 'Aplicada',
+    entregue: 'Entregue',
     corrigida: 'Corrigida',
   };
 

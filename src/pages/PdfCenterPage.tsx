@@ -62,6 +62,7 @@ const statusLabels: Record<string, string> = {
   rascunho: 'Rascunho',
   configurada: 'Configurada',
   aplicada: 'Aplicada',
+  entregue: 'Entregue',
   corrigida: 'Corrigida',
 };
 
