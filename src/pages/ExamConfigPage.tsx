@@ -178,14 +178,32 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     return counts;
   }, [questionItems]);
 
+  function distributeScores(total: number, max: number): string[] {
+    if (total <= 0) return [];
+    const totalCents = Math.round(max * 100);
+    const base = Math.floor(totalCents / total);
+    const remainder = totalCents - base * total;
+    return Array.from({ length: total }, (_, i) => {
+      const cents = base + (i < remainder ? 1 : 0);
+      return (cents / 100).toFixed(2);
+    });
+  }
+
+  function distributeMaxScore() {
+    if (questionItems.length === 0) return;
+    const scores = distributeScores(questionItems.length, maxScore);
+    setQuestionItems((prev) => prev.map((q, i) => ({ ...q, score: scores[i] ?? q.score })));
+  }
+
   function generateQuestionItems() {
     const items: QuestionItem[] = [];
+    const scores = distributeScores(numObj + numDis, maxScore);
     let globalIdx = 0;
     for (let i = 0; i < numObj; i++) {
       items.push({
         index: i + 1,
         type: 'objetiva',
-        score: String(scoreObj || 0),
+        score: scores[globalIdx] ?? String(scoreObj || 0),
         difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
       });
       globalIdx++;
@@ -194,7 +212,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
       items.push({
         index: numObj + i + 1,
         type: 'discursiva',
-        score: String(scoreDis || 0),
+        score: scores[globalIdx] ?? String(scoreDis || 0),
         difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
       });
       globalIdx++;
@@ -241,8 +259,10 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     if (numDis > 0 && (isNaN(scoreDis) || scoreDis <= 0))
       errors.score_discursive = 'Pontuação inválida.';
 
-    if (!scoreMatches) {
-      errors.total_score = `A soma das pontuações (${totalScore.toFixed(2)}) deve ser igual à nota máxima (${maxScore}). Diferença: ${scoreDifference > 0 ? '+' : ''}${scoreDifference.toFixed(2)}.`;
+    // Sem tabela, os valores são distribuídos igualmente na hora de salvar,
+    // então a soma sempre fecha com a nota máxima; a checagem vale para a tabela.
+    if (questionItems.length > 0 && !scoreMatches) {
+      errors.total_score = `A soma das pontuações (${totalScore.toFixed(2)}) deve ser igual à nota máxima (${maxScore}). Diferença: ${scoreDifference > 0 ? '+' : ''}${scoreDifference.toFixed(2)}. Use "Distribuir nota máxima" para fechar a soma automaticamente.`;
     }
 
     if (totalQuestions > 0 && !difficultyMatches) {
@@ -288,12 +308,13 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
         ? questionItems.map((q) => ({ ...q, score: q.score }))
         : (() => {
             const items: QuestionItem[] = [];
+            const scores = distributeScores(numObj + numDis, maxScore);
             let globalIdx = 0;
             for (let i = 0; i < numObj; i++) {
               items.push({
                 index: i + 1,
                 type: 'objetiva',
-                score: String(scoreObj || 0),
+                score: scores[globalIdx] ?? String(scoreObj || 0),
                 difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
               });
               globalIdx++;
@@ -302,7 +323,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
               items.push({
                 index: numObj + i + 1,
                 type: 'discursiva',
-                score: String(scoreDis || 0),
+                score: scores[globalIdx] ?? String(scoreDis || 0),
                 difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
               });
               globalIdx++;
@@ -402,7 +423,10 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
             showGeneration ? 'bg-teal-600 text-white' : 'bg-navy-100 text-navy-400'
           }`}
         >
-          3. Questões
+          3. Questões e validação
+        </span>
+        <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-400">
+          4. Entrega
         </span>
       </div>
 
@@ -643,8 +667,20 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
             </button>
           )}
           {tableExists && (
+            <button
+              type="button"
+              onClick={distributeMaxScore}
+              className="btn-secondary"
+              title="Divide a nota máxima igualmente entre as questões, fechando a soma exata"
+            >
+              <CheckCircle2 size={18} />
+              Distribuir nota máxima
+            </button>
+          )}
+          {tableExists && (
             <span className="text-sm text-navy-400">
-              {questionItems.length} questão(ões) na tabela
+              {questionItems.length} questão(ões) na tabela — os valores já somam a nota máxima;
+              ajuste cada um se quiser e use “Distribuir nota máxima” para fechar a soma.
             </span>
           )}
         </div>

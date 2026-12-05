@@ -147,6 +147,23 @@ export function QuestionGenerationPanel({
   const [loadingSaved, setLoadingSaved] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
+  const [delivered, setDelivered] = useState(false);
+  const [delivering, setDelivering] = useState(false);
+
+  async function handleDeliver() {
+    setDelivering(true);
+    const { error: deliverError } = await supabase
+      .from('exams')
+      .update({ status: 'entregue' })
+      .eq('id', examId);
+    setDelivering(false);
+    if (deliverError) {
+      setError(deliverError.message);
+      return;
+    }
+    setDelivered(true);
+    setSuccess('Avaliação entregue. Já pode ser aplicada à turma.');
+  }
   const [saving, setSaving] = useState(false);
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editContent, setEditContent] = useState('');
@@ -1561,6 +1578,35 @@ export function QuestionGenerationPanel({
                 </div>
               ))}
             </div>
+          )}
+        </div>
+      )}
+
+      {hasSaved && !generating && (
+        <div className="card border-teal-200 bg-teal-50/50 p-5">
+          <h3 className="font-display text-base font-semibold text-navy-900">
+            {delivered ? 'Avaliação entregue' : 'Validação concluída — pronta para entregar'}
+          </h3>
+          <p className="mt-1 text-sm text-navy-500">
+            {savedQuestions.length} questão(ões) salva(s) e revisada(s).
+            {delivered
+              ? ' A avaliação foi entregue e já pode ser aplicada à turma.'
+              : ' Confira as questões acima e entregue a avaliação quando estiver pronta.'}
+          </p>
+          {!delivered && (
+            <button
+              type="button"
+              onClick={handleDeliver}
+              disabled={delivering}
+              className="btn-primary mt-4"
+            >
+              {delivering ? (
+                <Loader2 size={18} className="animate-spin" />
+              ) : (
+                <CheckCircle2 size={18} />
+              )}
+              Entregar avaliação
+            </button>
           )}
         </div>
       )}

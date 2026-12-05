@@ -227,3 +227,12 @@ export type Profile = {
   created_at: string;
   updated_at: string;
 };
+
+export type ExamProfessor = {
+  id: string;
+  exam_id: string;
+  professor_id: string | null;
+  professor_name: string;
+  user_id: string;
+  created_at: string;
+};

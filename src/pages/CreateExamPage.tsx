@@ -10,8 +10,11 @@ import {
   ArrowLeft,
   ArrowRight,
   Pencil,
+  Plus,
+  X,
+  Users,
 } from 'lucide-react';
-import type { Discipline, Institution, ClassRoom, Exam } from '@/types/database';
+import type { Discipline, Institution, ClassRoom, Exam, Profile, ExamProfessor } from '@/types/database';
 import type { NavKey } from '@/components/Sidebar';
 
 type Props = {
@@ -22,10 +25,18 @@ type Props = {
 };
 
 export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentification }: Props) {
-  const { profile } = useAuth();
+  const { user, profile } = useAuth();
   const [disciplines, setDisciplines] = useState<Discipline[]>([]);
   const [institutions, setInstitutions] = useState<Institution[]>([]);
   const [classes, setClasses] = useState<ClassRoom[]>([]);
+  const [professors, setProfessors] = useState<Profile[]>([]);
+  const [selectedProfessors, setSelectedProfessors] = useState<
+    { professor_id: string | null; professor_name: string }[]
+  >([]);
+  const [newProfessorName, setNewProfessorName] = useState('');
+  const [showNewDiscipline, setShowNewDiscipline] = useState(false);
+  const [newDisciplineName, setNewDisciplineName] = useState('');
+  const [savingDiscipline, setSavingDiscipline] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -50,10 +61,12 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
       supabase.from('disciplines').select('*').order('name'),
       supabase.from('institutions').select('*').order('name'),
       supabase.from('classes').select('*').order('name'),
-    ]).then(([d, i, c]) => {
+      supabase.from('profiles').select('id, full_name, role').eq('role', 'professor').order('full_name'),
+    ]).then(([d, i, c, p]) => {
       if (d.data) setDisciplines(d.data as Discipline[]);
       if (i.data) setInstitutions(i.data as Institution[]);
       if (c.data) setClasses(c.data as ClassRoom[]);
+      if (p.data) setProfessors(p.data as Profile[]);
     });
   }, []);
 
@@ -83,7 +96,98 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
           max_score: String(exam.max_score ?? 10),
         });
       });
+    supabase
+      .from('exam_professors')
+      .select('*')
+      .eq('exam_id', examId)
+      .order('created_at')
+      .then(({ data }) => {
+        if (data) {
+          setSelectedProfessors(
+            (data as ExamProfessor[]).map((p) => ({
+              professor_id: p.professor_id,
+              professor_name: p.professor_name,
+            })),
+          );
+        }
+      });
   }, [examId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function handleCreateDiscipline() {
+    const name = newDisciplineName.trim();
+    if (!name || !user) return;
+    setSavingDiscipline(true);
+    const { data, error: insertError } = await supabase
+      .from('disciplines')
+      .insert({ name, user_id: user.id })
+      .select()
+      .maybeSingle();
+    setSavingDiscipline(false);
+    if (insertError || !data) {
+      setError(insertError?.message ?? 'Não foi possível criar a disciplina.');
+      return;
+    }
+    const created = data as Discipline;
+    setDisciplines((prev) => [...prev, created].sort((a, b) => a.name.localeCompare(b.name)));
+    setForm((prev) => ({ ...prev, discipline_id: created.id }));
+    setNewDisciplineName('');
+    setShowNewDiscipline(false);
+    setFieldErrors((p) => ({ ...p, discipline_id: '' }));
+  }
+
+  function toggleProfessor(p: Profile) {
+    setSelectedProfessors((prev) => {
+      if (prev.some((s) => s.professor_id === p.id)) {
+        return prev.filter((s) => s.professor_id !== p.id);
+      }
+      return [...prev, { professor_id: p.id, professor_name: p.full_name }];
+    });
+  }
+
+  function addProfessorByName() {
+    const name = newProfessorName.trim();
+    if (!name) return;
+    if (selectedProfessors.some((s) => s.professor_name.toLowerCase() === name.toLowerCase())) {
+      setNewProfessorName('');
+      return;
+    }
+    const match = professors.find((p) => p.full_name.toLowerCase() === name.toLowerCase());
+    setSelectedProfessors((prev) => [
+      ...prev,
+      { professor_id: match?.id ?? null, professor_name: name },
+    ]);
+    setNewProfessorName('');
+  }
+
+  async function saveProfessors(examIdToSave: string, responsibleName: string) {
+    const all = [
+      ...selectedProfessors,
+      ...(responsibleName &&
+      !selectedProfessors.some(
+        (s) => s.professor_name.toLowerCase() === responsibleName.toLowerCase(),
+      )
+        ? [
+            {
+              professor_id:
+                professors.find(
+                  (p) => p.full_name.toLowerCase() === responsibleName.toLowerCase(),
+                )?.id ?? null,
+              professor_name: responsibleName,
+            },
+          ]
+        : []),
+    ];
+    await supabase.from('exam_professors').delete().eq('exam_id', examIdToSave);
+    if (all.length > 0) {
+      await supabase.from('exam_professors').insert(
+        all.map((p) => ({
+          exam_id: examIdToSave,
+          professor_id: p.professor_id,
+          professor_name: p.professor_name,
+        })),
+      );
+    }
+  }
 
   function validate(): boolean {
     const errors: Record<string, string> = {};
@@ -139,6 +243,7 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
       if (updateError) {
         setError(updateError.message);
       } else if (data) {
+        await saveProfessors(data.id, payload.professor_name);
         onExamSaved(data.id);
       }
     } else {
@@ -151,6 +256,7 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
       if (insertError) {
         setError(insertError.message);
       } else if (data) {
+        await saveProfessors(data.id, payload.professor_name);
         onExamSaved(data.id);
       }
     }
@@ -160,13 +266,21 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
   return (
     <div className="space-y-6 animate-fade-in">
       {/* Step indicator */}
-      <div className="flex items-center gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2 text-sm">
         <span className="flex items-center gap-2 rounded-lg bg-teal-600 px-3 py-1.5 font-semibold text-white">
           1. Identificação
         </span>
         <ArrowRight size={16} className="text-navy-300" />
         <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-500">
-          2. Configuração
+          2. Configuração e notas
+        </span>
+        <ArrowRight size={16} className="text-navy-300" />
+        <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-500">
+          3. Questões e validação
+        </span>
+        <ArrowRight size={16} className="text-navy-300" />
+        <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-500">
+          4. Entrega
         </span>
       </div>
 
@@ -230,6 +344,49 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
               ))}
             </select>
             {fieldErrors.discipline_id && <p className="mt-1 text-xs text-red-600">{fieldErrors.discipline_id}</p>}
+            {!showNewDiscipline ? (
+              <button
+                type="button"
+                onClick={() => setShowNewDiscipline(true)}
+                className="mt-1.5 inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:text-teal-800"
+              >
+                <Plus size={14} />
+                Nova disciplina
+              </button>
+            ) : (
+              <div className="mt-2 flex gap-2">
+                <input
+                  value={newDisciplineName}
+                  onChange={(e) => setNewDisciplineName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleCreateDiscipline();
+                    }
+                  }}
+                  className="input-field flex-1"
+                  placeholder="Nome da nova disciplina"
+                />
+                <button
+                  type="button"
+                  onClick={handleCreateDiscipline}
+                  disabled={savingDiscipline || !newDisciplineName.trim()}
+                  className="btn-primary px-3 py-2 text-sm"
+                >
+                  {savingDiscipline ? <Loader2 size={16} className="animate-spin" /> : 'Criar'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowNewDiscipline(false);
+                    setNewDisciplineName('');
+                  }}
+                  className="btn-secondary px-3 py-2 text-sm"
+                >
+                  Cancelar
+                </button>
+              </div>
+            )}
           </div>
 
           <div>
@@ -311,7 +468,7 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
           </div>
 
           <div>
-            <label className="label-field" htmlFor="professor">Nome do professor *</label>
+            <label className="label-field" htmlFor="professor">Professor responsável *</label>
             <input
               id="professor"
               value={form.professor_name}
@@ -321,6 +478,83 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
               }}
               className={`input-field ${fieldErrors.professor_name ? 'border-red-400 focus:border-red-400 focus:ring-red-400/20' : ''}`}
             />
+            {fieldErrors.professor_name && <p className="mt-1 text-xs text-red-600">{fieldErrors.professor_name}</p>}
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="label-field">
+              <span className="inline-flex items-center gap-1.5">
+                <Users size={15} className="text-navy-400" />
+                Outros professores da avaliação
+              </span>
+            </label>
+            <p className="mb-2 text-xs text-navy-400">
+              Selecione um ou mais professores cadastrados, ou inclua um nome que ainda não está no sistema.
+            </p>
+            {professors.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-2">
+                {professors
+                  .filter((p) => p.full_name !== form.professor_name)
+                  .map((p) => {
+                    const selected = selectedProfessors.some((s) => s.professor_id === p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => toggleProfessor(p)}
+                        className={`rounded-lg border px-3 py-1.5 text-sm transition-colors ${
+                          selected
+                            ? 'border-teal-500 bg-teal-50 font-medium text-teal-800'
+                            : 'border-navy-200 bg-white text-navy-600 hover:border-teal-300'
+                        }`}
+                      >
+                        {selected ? '✓ ' : ''}{p.full_name}
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
+            <div className="flex gap-2">
+              <input
+                value={newProfessorName}
+                onChange={(e) => setNewProfessorName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addProfessorByName();
+                  }
+                }}
+                className="input-field flex-1"
+                placeholder="Nome de outro professor"
+              />
+              <button type="button" onClick={addProfessorByName} className="btn-secondary">
+                <Plus size={18} />
+                Incluir
+              </button>
+            </div>
+            {selectedProfessors.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-2">
+                {selectedProfessors.map((s) => (
+                  <span
+                    key={`${s.professor_id ?? 'nome'}-${s.professor_name}`}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-sm text-teal-800"
+                  >
+                    {s.professor_name}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSelectedProfessors((prev) =>
+                          prev.filter((x) => x.professor_name !== s.professor_name),
+                        )
+                      }
+                      className="text-teal-500 hover:text-red-600"
+                    >
+                      <X size={14} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>

@@ -152,6 +152,22 @@ export function QuestionBankAssembly({
   const [genProgress, setGenProgress] = useState<{ current: number; total: number } | null>(null);
   const [autoReassemble, setAutoReassemble] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [delivered, setDelivered] = useState(false);
+  const [delivering, setDelivering] = useState(false);
+
+  async function handleDeliver() {
+    setDelivering(true);
+    const { error: deliverError } = await supabase
+      .from('exams')
+      .update({ status: 'entregue' })
+      .eq('id', examId);
+    setDelivering(false);
+    if (deliverError) {
+      setError(deliverError.message);
+      return;
+    }
+    setDelivered(true);
+  }
 
   const loadBankQuestions = useCallback(async () => {
     setLoading(true);
@@ -672,21 +688,42 @@ export function QuestionBankAssembly({
             <CheckCircle2 size={36} className="text-green-600" />
           </div>
           <h2 className="mt-4 font-display text-xl font-bold text-navy-900">
-            Montagem concluída com sucesso
+            {delivered ? 'Avaliação entregue' : 'Montagem concluída com sucesso'}
           </h2>
           <p className="mt-2 text-sm text-navy-500">
             {savedCount} questão(ões) vinculada(s) à avaliação <strong>{examName}</strong>.
             O gabarito foi registrado e o status da prova foi atualizado.
+            {delivered && (
+              <>
+                {' '}A avaliação foi <strong>entregue</strong> e já pode ser aplicada à turma.
+              </>
+            )}
           </p>
           <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
-            <button
-              type="button"
-              onClick={() => onComplete?.()}
-              className="btn-primary"
-            >
-              <CheckCircle2 size={18} />
-              Concluir e voltar para avaliações
-            </button>
+            {!delivered ? (
+              <button
+                type="button"
+                onClick={handleDeliver}
+                disabled={delivering}
+                className="btn-primary"
+              >
+                {delivering ? (
+                  <Loader2 size={18} className="animate-spin" />
+                ) : (
+                  <CheckCircle2 size={18} />
+                )}
+                Entregar avaliação
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onComplete?.()}
+                className="btn-primary"
+              >
+                <CheckCircle2 size={18} />
+                Concluir e voltar para avaliações
+              </button>
+            )}
             <button
               type="button"
               onClick={() => { setSaved(false); setSuccess(null); setSelected([]); setUnmatched([]); }}
