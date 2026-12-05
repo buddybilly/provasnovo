@@ -168,6 +168,7 @@ export function SettingsPage() {
             >
               <option value="gemini">Gemini</option>
               <option value="groq">Groq</option>
+              <option value="openrouter">OpenRouter</option>
             </select>
           </div>
           <div>
@@ -261,15 +262,17 @@ export function SettingsPage() {
           <li className="flex items-start gap-2.5">
             <Sparkles size={18} className="mt-0.5 shrink-0 text-teal-600" />
             <span>
-              <strong>Gemini</strong> é o provedor padrão. <strong>Groq</strong> é a alternativa, usada quando
-              selecionada nas preferências acima ou no painel de geração.
+              <strong>Gemini</strong> é o provedor padrão. <strong>Groq</strong> e{' '}
+              <strong>OpenRouter</strong> são alternativas, usadas quando selecionadas nas preferências acima ou no
+              painel de geração.
             </span>
           </li>
           <li className="flex items-start gap-2.5">
             <KeyRound size={18} className="mt-0.5 shrink-0 text-teal-600" />
             <span>
-              As chaves de API (<code className="font-mono text-xs">GEMINI_API_KEY</code> e{' '}
-              <code className="font-mono text-xs">GROQ_API_KEY</code>) são segredos do servidor, configurados no
+              As chaves de API (<code className="font-mono text-xs">GEMINI_API_KEY</code>,{' '}
+              <code className="font-mono text-xs">GROQ_API_KEY</code> e{' '}
+              <code className="font-mono text-xs">OPENROUTER_API_KEY</code>) são segredos do servidor, configurados no
               Supabase. Elas nunca são digitadas, exibidas ou armazenadas neste aplicativo.
             </span>
           </li>

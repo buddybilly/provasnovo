@@ -21,7 +21,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import type { QuestionItem, GeneratedQuestion, Question, Alternative } from '@/types/database';
-import { loadSettings } from '@/lib/settings';
+import { loadSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
 import {
   extractTextFromFile,
   combineSourceMaterial,
@@ -156,7 +156,7 @@ export function QuestionGenerationPanel({
   const [editCriteria, setEditCriteria] = useState('');
   const [batchProgress, setBatchProgress] = useState<BatchProgress>({ current: 0, total: 0, phase: 'idle' });
   const [partialError, setPartialError] = useState<string | null>(null);
-  const [provider, setProvider] = useState<'gemini' | 'groq'>(() => loadSettings().aiProvider);
+  const [provider, setProvider] = useState<AiProvider>(() => loadSettings().aiProvider);
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
 
   // Modo de geração: "100% por IA" (padrão) ou "Discursivas do professor".
@@ -1190,11 +1190,22 @@ export function QuestionGenerationPanel({
                 >
                   Groq (gpt-oss-120b)
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setProvider('openrouter')}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    provider === 'openrouter'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-navy-600 hover:bg-navy-50'
+                  }`}
+                >
+                  OpenRouter
+                </button>
               </div>
             </div>
             <button type="button" onClick={handleGenerate} disabled={aiItems.length === 0} className="btn-primary mt-1">
               <Sparkles size={18} />
-              Gerar {aiItems.length} questão(ões) {generationMode === 'manual' ? 'objetiva(s)' : ''} com {provider === 'gemini' ? 'Gemini' : 'Groq'}
+              Gerar {aiItems.length} questão(ões) {generationMode === 'manual' ? 'objetiva(s)' : ''} com {PROVIDER_LABELS[provider]}
             </button>
           </div>
         </div>
@@ -1273,6 +1284,18 @@ export function QuestionGenerationPanel({
                   }`}
                 >
                   Groq
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProvider('openrouter')}
+                  disabled={generating}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    provider === 'openrouter'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-navy-600 hover:bg-navy-50'
+                  }`}
+                >
+                  OpenRouter
                 </button>
               </div>
               <button type="button" onClick={handleGenerate} className="btn-secondary">

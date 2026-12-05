@@ -21,7 +21,7 @@ interface GenerateRequest {
   contents: string[];
   questionItems: QuestionItemConfig[];
   existingQuestions: string[];
-  provider?: "gemini" | "groq";
+  provider?: "gemini" | "groq" | "openrouter";
   /** Texto extraído de materiais de base enviados pelo professor (opcional). */
   sourceMaterial?: string;
 }
@@ -263,6 +263,54 @@ async function callGroq(prompt: string, model: string): Promise<{ questions: Gen
   return { questions: parsed.questions as GeneratedQuestion[] };
 }
 
+async function callOpenRouter(prompt: string, model: string): Promise<{ questions: GeneratedQuestion[] }> {
+  const apiKey = Deno.env.get("OPENROUTER_API_KEY");
+  if (!apiKey) {
+    throw new Error("OPENROUTER_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um gerador de questões acadêmicas de Odontologia que retorna apenas JSON válido.";
+
+  const url = "https://openrouter.ai/api/v1/chat/completions";
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.7,
+      max_tokens: 8192,
+      response_format: { type: "json_object" },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`OpenRouter API error ${response.status}: ${errText}`);
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("Resposta vazia do OpenRouter");
+  }
+
+  const parsed = JSON.parse(content);
+  if (!parsed.questions || !Array.isArray(parsed.questions)) {
+    throw new Error("Formato de resposta inválido do OpenRouter");
+  }
+
+  return { questions: parsed.questions as GeneratedQuestion[] };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 200, headers: corsHeaders });
@@ -326,6 +374,10 @@ Deno.serve(async (req: Request) => {
     if (provider === "groq") {
       const groqModel = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
       result = await callGroq(prompt, groqModel);
+    } else if (provider === "openrouter") {
+      const openrouterModel =
+        Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-3.3-70b-instruct:free";
+      result = await callOpenRouter(prompt, openrouterModel);
     } else {
       result = await callGemini(prompt);
     }

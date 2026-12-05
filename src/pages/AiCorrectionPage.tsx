@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { loadSettings, type AiProvider } from '@/lib/settings';
+import { loadSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
 import {
   AlertCircle,
   Bot,
@@ -477,6 +477,17 @@ export function AiCorrectionPage() {
                   >
                     Groq
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setProvider('openrouter')}
+                    className={`flex-1 rounded-lg border px-3 py-2.5 text-sm font-semibold transition-all ${
+                      provider === 'openrouter'
+                        ? 'border-teal-600 bg-teal-600 text-white'
+                        : 'border-navy-200 bg-white text-navy-700 hover:bg-navy-50'
+                    }`}
+                  >
+                    OpenRouter
+                  </button>
                 </div>
                 <p className="mt-1 text-xs text-navy-500">
                   O provedor padrão vem de Configurações e pode ser trocado aqui.
@@ -644,7 +655,7 @@ export function AiCorrectionPage() {
                               )}
                               {isSuggesting
                                 ? 'Corrigindo...'
-                                : `Corrigir com ${provider === 'gemini' ? 'Gemini' : 'Groq'}`}
+                                : `Corrigir com ${PROVIDER_LABELS[provider]}`}
                             </button>
                             {!hasText && (
                               <p className="mt-2 text-xs text-navy-500">
@@ -679,7 +690,7 @@ export function AiCorrectionPage() {
                                 {fmt(state.suggestion.max_score)}
                               </p>
                               <span className="badge bg-white text-navy-700">
-                                via {state.provider === 'gemini' ? 'Gemini' : 'Groq'}
+                                via {PROVIDER_LABELS[state.provider]}
                               </span>
                               {approved && (
                                 <span className="badge bg-teal-50 text-teal-700">

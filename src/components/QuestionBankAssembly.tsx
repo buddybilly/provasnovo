@@ -21,6 +21,7 @@ import {
   Lock,
 } from 'lucide-react';
 import type { Question, Alternative, AnswerKey, QuestionItem, GeneratedQuestion } from '@/types/database';
+import type { AiProvider } from '@/lib/settings';
 
 type Props = {
   examId: string;
@@ -147,7 +148,7 @@ export function QuestionBankAssembly({
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [relaxationAuthorized, setRelaxationAuthorized] = useState(false);
   const [generatingMissing, setGeneratingMissing] = useState(false);
-  const [genProvider, setGenProvider] = useState<'gemini' | 'groq'>('gemini');
+  const [genProvider, setGenProvider] = useState<AiProvider>('gemini');
   const [genProgress, setGenProgress] = useState<{ current: number; total: number } | null>(null);
   const [autoReassemble, setAutoReassemble] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -861,7 +862,7 @@ export function QuestionBankAssembly({
                     <p className="font-medium text-navy-900">Gerar com IA</p>
                   </div>
                   <p className="mb-3 text-xs text-navy-500">
-                    Cria as questões faltantes com Gemini ou Groq, salva no banco e remonta automaticamente.
+                    Cria as questões faltantes com Gemini, Groq ou OpenRouter, salva no banco e remonta automaticamente.
                     A pontuação e dificuldade configuradas são preservadas.
                   </p>
                   <div className="mb-3 flex items-center gap-2">
@@ -884,6 +885,15 @@ export function QuestionBankAssembly({
                         }`}
                       >
                         Groq
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGenProvider('openrouter')}
+                        className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                          genProvider === 'openrouter' ? 'bg-teal-600 text-white' : 'text-navy-500 hover:text-navy-700'
+                        }`}
+                      >
+                        OpenRouter
                       </button>
                     </div>
                   </div>

@@ -928,7 +928,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
               <div>
                 <p className="font-medium text-navy-900">Gerar questões com IA</p>
                 <p className="mt-0.5 text-xs text-navy-500">
-                  Cria novas questões com Gemini ou Groq usando os parâmetros configurados.
+                  Cria novas questões com Gemini, Groq ou OpenRouter usando os parâmetros configurados.
                 </p>
               </div>
             </button>

@@ -10,8 +10,9 @@ const corsHeaders = {
 interface CorrectRequest {
   examId: string;
   responseId: string;
-  provider?: "gemini" | "groq";
+  provider?: "gemini" | "groq" | "openrouter";
   groqModel?: string;
+  openrouterModel?: string;
 }
 
 interface CriterionSuggestion {
@@ -240,6 +241,49 @@ async function callGroq(prompt: string, model: string, maxScore: number): Promis
   return parseSuggestion(extractJson(content), maxScore);
 }
 
+async function callOpenRouter(prompt: string, model: string, maxScore: number): Promise<Suggestion> {
+  const apiKey = Deno.env.get("OPENROUTER_API_KEY");
+  if (!apiKey) {
+    throw new Error("OPENROUTER_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um corretor de respostas discursivas de Odontologia que retorna apenas JSON válido.";
+
+  const url = "https://openrouter.ai/api/v1/chat/completions";
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.2,
+      max_tokens: 8192,
+      response_format: { type: "json_object" },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`OpenRouter API error ${response.status}: ${errText}`);
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("Resposta vazia do OpenRouter");
+  }
+
+  return parseSuggestion(extractJson(content), maxScore);
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 200, headers: corsHeaders });
@@ -376,6 +420,11 @@ Deno.serve(async (req: Request) => {
     if (provider === "groq") {
       const groqModel = body.groqModel || Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
       suggestion = await callGroq(prompt, groqModel, maxScore);
+    } else if (provider === "openrouter") {
+      const openrouterModel =
+        body.openrouterModel || Deno.env.get("OPENROUTER_MODEL") ||
+        "meta-llama/llama-3.3-70b-instruct:free";
+      suggestion = await callOpenRouter(prompt, openrouterModel, maxScore);
     } else {
       suggestion = await callGemini(prompt, maxScore);
     }
