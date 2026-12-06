@@ -1,14 +1,17 @@
 /**
- * OmrLiveReader — Safe mode camera-based OMR reading
+ * OmrLiveReader — Leitura ao vivo pela câmera do celular
  *
- * SAFE MODE design (no continuous loop):
- * - NO setInterval, NO auto-capture. Only manual "Capturar agora" on demand.
- * - All OMR processing runs in a Web Worker (off main thread, non-blocking).
- * - Emergency exit button always visible and always responsive.
- * - processingRef prevents two simultaneous processing calls.
- * - Worker is terminated on unmount or emergency exit.
- * - Falls back to main-thread processing if workers unsupported.
- * - Upload image path preserved as alternative in parent page.
+ * O professor aponta a câmera e o app lê sozinho, sem fotografar:
+ * - Leitura automática: quando o enquadramento fica estável por ~1s, o app
+ *   captura e processa o frame sozinho (com pausa entre tentativas). O botão
+ *   "Capturar agora" continua disponível como alternativa manual.
+ * - Objetivas: lê as bolhas (OMR) e já mostra acertos e nota.
+ * - Discursivas: lê a escrita à mão (OCR) e corrige com IA, mostrando a nota
+ *   sugerida — o professor confirma antes de salvar.
+ * - Todo o processamento pesado roda em Web Worker (OMR) ou com pausa na
+ *   interface; o botão "Parar tudo" está sempre visível e sempre responde.
+ * - processingRef impede dois processamentos simultâneos; o worker é
+ *   encerrado ao sair ou na saída de emergência.
  */
 
 import { useState, useEffect, useRef, useCallback } from 'react';
@@ -25,6 +28,7 @@ import {
   type CorrectionResult,
   type GabaritoAnswer,
 } from '@/lib/omr-processor';
+import { recognizeHandwriting } from '@/lib/handwriting-ocr';
 import { OmrReviewPanel } from '@/components/OmrReviewPanel';
 import {
   Camera,
@@ -41,7 +45,26 @@ import {
   Video,
   ExternalLink,
   Zap,
+  PenLine,
+  Save,
 } from 'lucide-react';
+
+export type DiscursiveLiveQuestion = {
+  id: string;
+  number: number;
+  content: string;
+  maxScore: number;
+};
+
+export type DiscursiveGrade = {
+  responseId: string;
+  suggestion: {
+    suggested_score: number;
+    max_score: number;
+    criteria: Array<{ criterion: string; met: boolean; comment: string }>;
+    justification: string;
+  };
+};
 
 type LiveConfirmData = {
   answers: OmrAnswer[];
@@ -56,6 +79,16 @@ type Props = {
   examName: string;
   onConfirm: (data: LiveConfirmData) => Promise<void>;
   onClose: () => void;
+  /** Questões discursivas da avaliação (para leitura ao vivo com OCR + IA). */
+  discursiveQuestions?: DiscursiveLiveQuestion[];
+  /** Salva o texto lido e pede a nota sugerida à IA; devolve a sugestão. */
+  gradeDiscursive?: (questionId: string, text: string) => Promise<DiscursiveGrade>;
+  /** Confirma a nota da discursiva (salva nota + feedback e aprova). */
+  saveDiscursiveGrade?: (
+    responseId: string,
+    score: number,
+    suggestion: DiscursiveGrade['suggestion'],
+  ) => Promise<void>;
 };
 
 type LivePhase = 'idle' | 'camera' | 'processing' | 'review';
@@ -127,7 +160,16 @@ function detectIframeCameraBlock(): boolean {
   }
 }
 
-export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, onClose }: Props) {
+export function OmrLiveReader({
+  objectiveCount,
+  gabarito,
+  examName,
+  onConfirm,
+  onClose,
+  discursiveQuestions = [],
+  gradeDiscursive,
+  saveDiscursiveGrade,
+}: Props) {
   const [phase, setPhase] = useState<LivePhase>('idle');
   const [cameraState, setCameraState] = useState<CameraState>('off');
   const [cameraError, setCameraError] = useState<{ title: string; detail: string } | null>(null);
@@ -144,6 +186,18 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
   const [isSaving, setIsSaving] = useState(false);
   const [isCapturing, setIsCapturing] = useState(false);
 
+  // Leitura automática (sem fotografar) + modo discursiva.
+  const [mode, setMode] = useState<'objetiva' | 'discursiva'>('objetiva');
+  const [autoRead, setAutoRead] = useState(true);
+  const [discQuestionId, setDiscQuestionId] = useState<string>(discursiveQuestions[0]?.id ?? '');
+  const [discText, setDiscText] = useState('');
+  const [discStatus, setDiscStatus] = useState<'idle' | 'ocr' | 'grading' | 'graded' | 'saved' | 'error'>('idle');
+  const [discProgress, setDiscProgress] = useState(0);
+  const [discGrade, setDiscGrade] = useState<DiscursiveGrade | null>(null);
+  const [discError, setDiscError] = useState<string | null>(null);
+  const [discFinalScore, setDiscFinalScore] = useState('');
+  const [discSaving, setDiscSaving] = useState(false);
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const processingRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
@@ -151,6 +205,21 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
 
   const objectiveCountRef = useRef(objectiveCount);
   const gabaritoRef = useRef(gabarito);
+
+  // Leitura automática: refs do loop de estabilidade do enquadramento.
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const autoReadRef = useRef(autoRead);
+  autoReadRef.current = autoRead;
+  const lastSampleRef = useRef<Uint8ClampedArray | null>(null);
+  const stableCountRef = useRef(0);
+  const lastAutoAttemptRef = useRef(0);
+  const discQuestionIdRef = useRef(discQuestionId);
+  discQuestionIdRef.current = discQuestionId;
+  const gradeDiscursiveRef = useRef(gradeDiscursive);
+  gradeDiscursiveRef.current = gradeDiscursive;
+  const discStatusRef = useRef(discStatus);
+  discStatusRef.current = discStatus;
 
   useEffect(() => { objectiveCountRef.current = objectiveCount; }, [objectiveCount]);
   useEffect(() => { gabaritoRef.current = gabarito; }, [gabarito]);
@@ -367,6 +436,177 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
     }
   }, [cameraState, checkBrightness, stopCamera]);
 
+  /**
+   * Captura da discursiva: lê a escrita à mão (OCR) e corrige com IA.
+   * O texto lido é salvo e a IA devolve a nota sugerida — o professor confere
+   * antes de salvar a nota.
+   */
+  const captureDiscursive = useCallback(async () => {
+    if (processingRef.current) return;
+    if (cameraState !== 'on') return;
+    const video = videoRef.current;
+    if (!video || video.readyState < 2 || video.videoWidth === 0 || video.videoHeight === 0) {
+      setDiscError('A câmera ainda não está pronta. Aguarde um instante e tente novamente.');
+      return;
+    }
+    const grade = gradeDiscursiveRef.current;
+    if (!grade) {
+      setDiscError('Correção por IA indisponível nesta avaliação.');
+      return;
+    }
+    const brightness = checkBrightness();
+    if (brightness === 'dark') {
+      setFeedback({ status: 'low_light', message: 'Iluminação muito baixa. Aumente a luz sobre a resposta.' });
+      return;
+    }
+
+    processingRef.current = true;
+    setIsCapturing(true);
+    setDiscError(null);
+    setDiscGrade(null);
+    setDiscText('');
+    setDiscStatus('ocr');
+    setDiscProgress(0);
+    setFeedback({ status: 'processing', message: 'Lendo a escrita à mão...' });
+
+    try {
+      const scale = Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(video.videoWidth * scale));
+      canvas.height = Math.max(1, Math.round(video.videoHeight * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Não foi possível capturar o frame da câmera.');
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+
+      const text = await recognizeHandwriting(dataUrl, (p) => {
+        if (mountedRef.current) setDiscProgress(Math.round(p * 100));
+      });
+      if (!mountedRef.current) return;
+      if (!text.trim()) {
+        setDiscStatus('error');
+        setDiscError('Não consegui ler a escrita nesta imagem. Aproxime a câmera da resposta e segure firme.');
+        setFeedback({ status: 'partial', message: 'Leitura falhou. Reposicione e tente novamente.' });
+        return;
+      }
+      setDiscText(text);
+      setDiscStatus('grading');
+      setFeedback({ status: 'processing', message: 'Corrigindo com IA...' });
+      const result = await grade(discQuestionIdRef.current, text);
+      if (!mountedRef.current) return;
+      setDiscGrade(result);
+      setDiscFinalScore(String(result.suggestion.suggested_score));
+      setDiscStatus('graded');
+      setFeedback({ status: 'ready', message: 'Nota sugerida pronta — confira e salve.' });
+    } catch (err) {
+      if (!mountedRef.current) return;
+      setDiscStatus('error');
+      setDiscError(err instanceof Error ? err.message : 'Falha na leitura. Tente de novo.');
+      setFeedback({ status: 'error', message: 'Erro na leitura da discursiva.' });
+    } finally {
+      processingRef.current = false;
+      if (mountedRef.current) setIsCapturing(false);
+    }
+  }, [cameraState, checkBrightness]);
+
+  /** Captura manual ou automática: despacha para objetivas (OMR) ou discursiva (OCR + IA). */
+  const handleCapture = useCallback(() => {
+    if (modeRef.current === 'discursiva') {
+      void captureDiscursive();
+    } else {
+      void handleManualCapture();
+    }
+  }, [captureDiscursive, handleManualCapture]);
+
+  /** Amostra pequena em tons de cinza para medir a estabilidade do enquadramento. */
+  const sampleFrame = useCallback((): { data: Uint8ClampedArray; avg: number } | null => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth === 0 || video.readyState < 2) return null;
+    const c = document.createElement('canvas');
+    c.width = 80;
+    c.height = 60;
+    const ctx = c.getContext('2d');
+    if (!ctx) return null;
+    try {
+      ctx.drawImage(video, 0, 0, 80, 60);
+    } catch {
+      return null;
+    }
+    const d = ctx.getImageData(0, 0, 80, 60).data;
+    const gray = new Uint8ClampedArray(80 * 60);
+    let sum = 0;
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+      const g = (d[i] + d[i + 1] + d[i + 2]) / 3;
+      gray[j] = g;
+      sum += g;
+    }
+    return { data: gray, avg: sum / gray.length };
+  }, []);
+
+  /**
+   * Leitura automática: com a câmera ligada e a leitura automática ativa,
+   * verifica o enquadramento a cada ~600ms. Quando a imagem fica estável
+   * (pouca diferença entre amostras) por ~1,2s e a luz está boa, captura
+   * sozinha — sem fotografar. Pausa de 3s entre tentativas automáticas.
+   */
+  useEffect(() => {
+    if (phase !== 'camera' || !autoRead) return;
+    let stopped = false;
+    let rafId = 0;
+    let lastCheck = 0;
+    const tick = (t: number) => {
+      if (stopped) return;
+      rafId = requestAnimationFrame(tick);
+      if (t - lastCheck < 600) return;
+      lastCheck = t;
+      if (processingRef.current) return;
+      // Na discursiva, só lê de novo quando ainda não há resultado.
+      if (modeRef.current === 'discursiva' && discStatusRef.current !== 'idle' && discStatusRef.current !== 'error') return;
+      const sample = sampleFrame();
+      if (!sample) return;
+      if (sample.avg < 40) {
+        stableCountRef.current = 0;
+        lastSampleRef.current = sample.data;
+        setFeedback({ status: 'low_light', message: 'Iluminação muito baixa. Aumente a luz.' });
+        return;
+      }
+      const prev = lastSampleRef.current;
+      lastSampleRef.current = sample.data;
+      if (!prev) {
+        stableCountRef.current = 0;
+        return;
+      }
+      let diff = 0;
+      for (let i = 0; i < sample.data.length; i++) diff += Math.abs(sample.data[i] - prev[i]);
+      const meanDiff = diff / sample.data.length;
+      if (meanDiff < 12) {
+        stableCountRef.current += 1;
+        if (modeRef.current === 'discursiva') {
+          setFeedback({ status: 'ready', message: 'Resposta estável — lendo a escrita...' });
+        } else {
+          setFeedback({ status: 'ready', message: 'Cartão estável — lendo...' });
+        }
+        if (stableCountRef.current >= 2 && Date.now() - lastAutoAttemptRef.current > 3000) {
+          lastAutoAttemptRef.current = Date.now();
+          stableCountRef.current = 0;
+          handleCapture();
+        }
+      } else {
+        stableCountRef.current = 0;
+        if (modeRef.current === 'discursiva') {
+          setFeedback({ status: 'searching', message: 'Aponte a câmera para a resposta escrita e segure firme...' });
+        } else {
+          setFeedback({ status: 'searching', message: 'Aponte a câmera para o cartão e segure firme...' });
+        }
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, [phase, autoRead, sampleFrame, handleCapture]);
+
   const handleAnswerChange = useCallback((questionNumber: number, newLabel: string | null) => {
     setManualAnswers((prev) => {
       const updated = prev.map((ans) => {
@@ -396,6 +636,38 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
       setIsSaving(false);
     }
   }, [onConfirm, omrResult, correction, manualAnswers]);
+
+  /** Confirma a nota sugerida da discursiva (o professor pode ajustar antes). */
+  const handleSaveDiscursive = useCallback(async () => {
+    if (!discGrade || !saveDiscursiveGrade) return;
+    const score = Number(discFinalScore);
+    const max = discGrade.suggestion.max_score;
+    if (!Number.isFinite(score) || score < 0 || score > max) {
+      setDiscError(`Nota inválida: informe um valor entre 0 e ${max}.`);
+      return;
+    }
+    setDiscSaving(true);
+    setDiscError(null);
+    try {
+      await saveDiscursiveGrade(discGrade.responseId, score, discGrade.suggestion);
+      setDiscStatus('saved');
+    } catch (err) {
+      setDiscError(err instanceof Error ? err.message : 'Falha ao salvar a nota.');
+    } finally {
+      setDiscSaving(false);
+    }
+  }, [discGrade, discFinalScore, saveDiscursiveGrade]);
+
+  /** Prepara a próxima discursiva (mantém a câmera ligada). */
+  const handleDiscursiveReset = useCallback(() => {
+    setDiscGrade(null);
+    setDiscText('');
+    setDiscProgress(0);
+    setDiscError(null);
+    setDiscFinalScore('');
+    setDiscStatus('idle');
+    stableCountRef.current = 0;
+  }, []);
 
   const handleReset = useCallback(() => {
     setOmrResult(null);
@@ -440,6 +712,16 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
           <button type="button" onClick={handleClose} style={{ touchAction: 'manipulation' }} className="btn-secondary">
             Sair
           </button>
+        </div>
+
+        <div className="rounded-xl border border-teal-200 bg-teal-50 p-4 text-center">
+          <p className="text-sm text-teal-700">Acertos nas objetivas</p>
+          <p className="font-display text-3xl font-bold text-teal-800">
+            {correction.correctCount} de {objectiveCount}
+          </p>
+          <p className="mt-1 text-sm font-semibold text-navy-800">
+            Nota: {correction.totalScore.toFixed(2).replace('.', ',')} de {correction.maxScore.toFixed(2).replace('.', ',')}
+          </p>
         </div>
 
         {omrResult.warnings.length > 0 && (
@@ -546,17 +828,48 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
         </div>
       </div>
 
-      {/* Safe mode banner */}
+      {/* Leitura automática: aponta e segura — o app lê sozinho. */}
       <div className="flex items-start gap-2.5 rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-700">
         <Cpu size={18} className="mt-0.5 shrink-0" />
         <div>
-          <p className="font-semibold">Modo seguro ativo</p>
+          <p className="font-semibold">Leitura automática ativa</p>
           <p className="mt-0.5 text-blue-600">
-            Processamento sob demanda — sem captura automática contínua. O OpenCV roda em Web Worker
-            separado, então a interface nunca trava. Clique em "Capturar agora" quando o cartão estiver enquadrado.
+            Aponte a câmera e segure firme: quando a imagem ficar estável, o app lê sozinho,
+            sem fotografar. O processamento roda em Web Worker separado, então a interface
+            nunca trava. Se preferir, use "Capturar agora".
           </p>
         </div>
       </div>
+
+      {/* Modo: objetivas (OMR) ou discursivas (OCR + IA) */}
+      {discursiveQuestions.length > 0 && (
+        <div className="flex gap-2">
+          <button
+            type="button"
+            onClick={() => setMode('objetiva')}
+            style={{ touchAction: 'manipulation' }}
+            className={`flex-1 rounded-lg border-2 px-3 py-2 text-sm font-semibold ${
+              mode === 'objetiva'
+                ? 'border-teal-500 bg-teal-50 text-teal-800'
+                : 'border-navy-100 bg-white text-navy-600'
+            }`}
+          >
+            Objetivas — acertos e nota
+          </button>
+          <button
+            type="button"
+            onClick={() => setMode('discursiva')}
+            style={{ touchAction: 'manipulation' }}
+            className={`flex-1 rounded-lg border-2 px-3 py-2 text-sm font-semibold ${
+              mode === 'discursiva'
+                ? 'border-teal-500 bg-teal-50 text-teal-800'
+                : 'border-navy-100 bg-white text-navy-600'
+            }`}
+          >
+            Discursivas — ler e corrigir
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -652,6 +965,155 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
         )}
       </div>
 
+      {/* Painel da discursiva: pergunta, texto lido e nota sugerida pela IA. */}
+      {mode === 'discursiva' && discursiveQuestions.length > 0 && (
+        <div className="card space-y-3 p-4">
+          <label className="label-field">Questão discursiva</label>
+          <select
+            value={discQuestionId}
+            onChange={(e) => {
+              setDiscQuestionId(e.target.value);
+              handleDiscursiveReset();
+            }}
+            className="input-field"
+            disabled={discStatus === 'ocr' || discStatus === 'grading'}
+          >
+            {discursiveQuestions.map((q) => (
+              <option key={q.id} value={q.id}>
+                Questão {q.number} — {q.maxScore.toFixed(2).replace('.', ',')} pontos
+              </option>
+            ))}
+          </select>
+          <p className="line-clamp-2 text-xs text-navy-500">
+            {discursiveQuestions.find((q) => q.id === discQuestionId)?.content}
+          </p>
+
+          {(discStatus === 'ocr' || discStatus === 'grading') && (
+            <p className="flex items-center gap-2 text-sm text-teal-700">
+              <Loader2 size={16} className="animate-spin" />
+              {discStatus === 'ocr'
+                ? `Lendo a escrita à mão... ${discProgress}%`
+                : 'Corrigindo com IA...'}
+            </p>
+          )}
+
+          {discError && (
+            <p className="flex items-start gap-1 text-sm text-red-600">
+              <AlertCircle size={16} className="mt-0.5 shrink-0" />
+              {discError}
+            </p>
+          )}
+
+          {(discStatus === 'graded' || discStatus === 'saved') && discText && (
+            <div>
+              <label className="label-field">Texto lido — confira antes de salvar</label>
+              <textarea
+                value={discText}
+                onChange={(e) => setDiscText(e.target.value)}
+                rows={4}
+                disabled={discStatus === 'saved'}
+                className="w-full rounded-lg border border-navy-200 bg-white p-3 text-sm text-navy-800 focus:border-teal-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  if (discGrade && gradeDiscursiveRef.current) {
+                    setDiscStatus('grading');
+                    setDiscError(null);
+                    gradeDiscursiveRef.current(discQuestionIdRef.current, discText)
+                      .then((result) => {
+                        setDiscGrade(result);
+                        setDiscFinalScore(String(result.suggestion.suggested_score));
+                        setDiscStatus('graded');
+                      })
+                      .catch((err) => {
+                        setDiscStatus('error');
+                        setDiscError(err instanceof Error ? err.message : 'Falha ao corrigir com IA.');
+                      });
+                  }
+                }}
+                disabled={discStatus === 'saved' || !discText.trim()}
+                className="btn-secondary mt-2"
+              >
+                Corrigir novamente com o texto acima
+              </button>
+            </div>
+          )}
+
+          {discStatus === 'graded' && discGrade && (
+            <div className="rounded-xl border border-teal-200 bg-teal-50 p-4">
+              <p className="text-sm text-teal-700">Nota sugerida pela IA</p>
+              <div className="mt-1 flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  max={discGrade.suggestion.max_score}
+                  step={0.5}
+                  value={discFinalScore}
+                  onChange={(e) => setDiscFinalScore(e.target.value)}
+                  className="w-24 rounded-lg border border-navy-200 bg-white p-2 text-lg font-bold text-navy-900 focus:border-teal-500 focus:outline-none"
+                />
+                <span className="text-sm text-navy-600">
+                  de {discGrade.suggestion.max_score.toFixed(2).replace('.', ',')} pontos
+                </span>
+              </div>
+              {discGrade.suggestion.justification && (
+                <p className="mt-2 text-sm text-navy-700">{discGrade.suggestion.justification}</p>
+              )}
+              {discGrade.suggestion.criteria.length > 0 && (
+                <ul className="mt-2 space-y-1 text-xs text-navy-600">
+                  {discGrade.suggestion.criteria.map((c, i) => (
+                    <li key={i}>
+                      {c.met ? '✓' : '✗'} {c.criterion}
+                      {c.comment ? ` — ${c.comment}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleSaveDiscursive()}
+                  disabled={discSaving}
+                  className="btn-primary"
+                >
+                  {discSaving ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" /> Salvando...
+                    </>
+                  ) : (
+                    <>
+                      <Save size={16} /> Salvar nota
+                    </>
+                  )}
+                </button>
+                <button type="button" onClick={handleDiscursiveReset} className="btn-secondary">
+                  <PenLine size={16} /> Ler outra resposta
+                </button>
+              </div>
+            </div>
+          )}
+
+          {discStatus === 'saved' && (
+            <div className="rounded-xl border border-green-200 bg-green-50 p-4">
+              <p className="flex items-center gap-2 text-sm font-semibold text-green-700">
+                <CheckCircle2 size={16} /> Nota salva: {discFinalScore} pontos.
+              </p>
+              <button type="button" onClick={handleDiscursiveReset} className="btn-secondary mt-3">
+                <PenLine size={16} /> Ler outra resposta
+              </button>
+            </div>
+          )}
+
+          {discStatus === 'idle' && (
+            <p className="text-xs text-navy-500">
+              Aponte a câmera para a resposta escrita da questão e segure firme: o app lê
+              a escrita, corrige com IA e mostra a nota — sem fotografar.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Controls — always accessible */}
       <div className="card p-4">
         {cameraState !== 'on' ? (
@@ -687,41 +1149,54 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
             )}
           </div>
         ) : (
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-sm text-navy-600">
-              Posicione o cartão na moldura e clique em <strong>Capturar agora</strong>.
-            </p>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={stopCamera}
-                disabled={isCapturing}
-                style={{ touchAction: 'manipulation' }}
-                className="btn-secondary disabled:opacity-50"
-              >
-                <RefreshCw size={16} />
-                Parar câmera
-              </button>
-              <button
-                type="button"
-                onClick={handleManualCapture}
-                disabled={isCapturing}
-                style={{ touchAction: 'manipulation' }}
-                className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {isCapturing ? (
-                  <>
-                    <Loader2 size={16} className="animate-spin" />
-                    Processando...
-                  </>
-                ) : (
-                  <>
-                    <Cpu size={16} />
-                    Capturar agora
-                  </>
-                )}
-              </button>
+          <div className="flex flex-col gap-3">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-navy-600">
+                {mode === 'discursiva'
+                  ? 'Aponte para a resposta escrita e segure firme — o app lê e corrige sozinho.'
+                  : 'Posicione o cartão na moldura e segure firme — o app lê sozinho.'}
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={stopCamera}
+                  disabled={isCapturing}
+                  style={{ touchAction: 'manipulation' }}
+                  className="btn-secondary disabled:opacity-50"
+                >
+                  <RefreshCw size={16} />
+                  Parar câmera
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCapture}
+                  disabled={isCapturing}
+                  style={{ touchAction: 'manipulation' }}
+                  className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {isCapturing ? (
+                    <>
+                      <Loader2 size={16} className="animate-spin" />
+                      Processando...
+                    </>
+                  ) : (
+                    <>
+                      <Cpu size={16} />
+                      {mode === 'discursiva' ? 'Ler resposta' : 'Capturar agora'}
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
+            <button
+              type="button"
+              onClick={() => setAutoRead((v) => !v)}
+              style={{ touchAction: 'manipulation' }}
+              className="self-start rounded-lg border border-navy-200 px-3 py-1.5 text-xs font-semibold text-navy-700"
+            >
+              Leitura automática: {autoRead ? 'ligada' : 'desligada'}
+              {autoRead ? ' — aponte e segure, sem tocar em nada' : ' — use o botão de captura'}
+            </button>
           </div>
         )}
 
@@ -736,8 +1211,9 @@ export function OmrLiveReader({ objectiveCount, gabarito, examName, onConfirm, o
             <li>2. Centralize o cartão dentro da moldura verde na tela</li>
             <li>3. Mantenha o cartão plano e bem iluminado (evite sombras)</li>
             <li>4. A câmera traseira é usada por padrão no celular</li>
-            <li>5. Clique em "Capturar agora" para processar o frame (sem bloquear a interface)</li>
-            <li>6. Se algo travar, clique em "Parar tudo" (botão vermelho no topo)</li>
+            <li>5. Com a leitura automática ligada, basta segurar firme: o app lê sozinho quando a imagem estabiliza — sem fotografar</li>
+            <li>6. Nas discursivas, escolha a questão e aponte para a resposta escrita: o app lê a letra e corrige com IA</li>
+            <li>7. Se algo travar, clique em "Parar tudo" (botão vermelho no topo)</li>
           </ul>
         </div>
 

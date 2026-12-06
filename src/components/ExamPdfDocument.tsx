@@ -265,6 +265,13 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
       <CornerMarker position="br" />
 
       <div className="omr-sheet-head">
+        {/* QR de identificação da avaliação — SOMENTE na folha oficial de
+            respostas, no canto superior direito do cabeçalho. Não desloca
+            nenhum elemento (posição absoluta dentro do cabeçalho, que tem
+            altura fixa), então a grade de bolhas mantém a calibragem exata. */}
+        <div className="omr-sheet-qr">
+          <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} sizeMm={20} framed={false} showLabel={false} />
+        </div>
         <div className="omr-sheet-logo">
           {logoUrl ? (
             <img
@@ -398,17 +405,6 @@ function ExamPaper({ data }: { data: PdfExamData }) {
       <InstitutionalAnswerSheet data={data} />
       <div className="pdf-document pdf-page">
       <PageHeader data={data} />
-      {/* QR de identificação da avaliação (só nas páginas de questões — a folha
-          de respostas da primeira página reproduz exatamente o modelo, sem QR).
-          O celular lê este QR uma vez para identificar a avaliação e iniciar
-          a correção em lote. */}
-      <div className="pdf-qr-row">
-        <p>
-          <strong>Identificação da avaliação:</strong> aponte o celular para o QR ao lado
-          para identificar esta prova e iniciar a correção em lote.
-        </p>
-        <QrCodeBlock examId={data.exam.id} version={CARTAO_VERSION} />
-      </div>
       <StudentInfoFields fields={data.header?.identification_fields} />
       <div className="pdf-instructions">
         <p>
@@ -502,7 +498,19 @@ function CornerMarker({ position }: { position: 'tl' | 'tr' | 'bl' | 'br' }) {
   );
 }
 
-function QrCodeBlock({ examId, version }: { examId: string; version: string }) {
+function QrCodeBlock({
+  examId,
+  version,
+  sizeMm = 28,
+  framed = true,
+  showLabel = true,
+}: {
+  examId: string;
+  version: string;
+  sizeMm?: number;
+  framed?: boolean;
+  showLabel?: boolean;
+}) {
   const payload = `ODONTOPROVAS|exam=${examId}|v=${version}`;
   const { moduleCount, cells } = useMemo(() => {
     const qr = QRCode(0, 'M');
@@ -519,6 +527,35 @@ function QrCodeBlock({ examId, version }: { examId: string; version: string }) {
   }, [payload]);
 
   const cellSize = 28 / moduleCount;
+
+  if (!framed) {
+    // Versão compacta, sem moldura e sem rótulo, com zona de silêncio de
+    // 4 módulos embutida no viewBox — para a folha oficial de respostas.
+    const quiet = 4;
+    return (
+      <svg
+        width={`${sizeMm}mm`}
+        height={`${sizeMm}mm`}
+        viewBox={`-${quiet} -${quiet} ${moduleCount + quiet * 2} ${moduleCount + quiet * 2}`}
+        xmlns="http://www.w3.org/2000/svg"
+        shapeRendering="crispEdges"
+      >
+        <rect
+          x={-quiet}
+          y={-quiet}
+          width={moduleCount + quiet * 2}
+          height={moduleCount + quiet * 2}
+          fill="white"
+        />
+        {cells.map((on, i) => {
+          if (!on) return null;
+          const r = Math.floor(i / moduleCount);
+          const c = i % moduleCount;
+          return <rect key={i} x={c} y={r} width="1" height="1" fill="black" />;
+        })}
+      </svg>
+    );
+  }
 
   return (
     <div className="omr-qr-block">
@@ -539,7 +576,7 @@ function QrCodeBlock({ examId, version }: { examId: string; version: string }) {
           })}
         </svg>
       </div>
-      <div className="omr-qr-label">v{version} · {examId.slice(0, 8)}…</div>
+      {showLabel && <div className="omr-qr-label">v{version} · {examId.slice(0, 8)}…</div>}
     </div>
   );
 }

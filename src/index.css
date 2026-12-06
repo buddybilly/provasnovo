@@ -109,6 +109,15 @@
   height: 108mm;
   overflow: hidden;
   box-sizing: border-box;
+  position: relative;
+}
+
+/* QR de identificação na folha oficial de respostas (canto superior direito
+   do cabeçalho; não desloca o restante do layout). */
+.omr-sheet-qr {
+  position: absolute;
+  top: 6mm;
+  right: 0;
 }
 .omr-sheet-logo {
   height: 14mm;
@@ -343,22 +352,6 @@
   line-height: 1.5;
 }
 
-/* Identificação da avaliação por QR (só nas páginas de questões). */
-.pdf-qr-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  border: 1px solid #ccc;
-  border-radius: 4px;
-  padding: 6px 10px;
-  margin-bottom: 14px;
-  font-size: 11px;
-  line-height: 1.5;
-}
-.pdf-qr-row p {
-  margin: 0;
-}
 
 .pdf-instructions p { margin: 0; }
 

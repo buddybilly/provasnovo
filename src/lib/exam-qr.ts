@@ -1,9 +1,9 @@
 /**
  * QR de identificação da avaliação.
  *
- * A folha de respostas (primeira página) reproduz EXATAMENTE o modelo
- * institucional — sem QR. O QR vai na primeira página de questões da prova
- * impressa (ExamPaper), e o celular o lê uma única vez para identificar a
+ * O QR está presente SOMENTE na folha oficial de respostas (canto superior
+ * direito do cabeçalho). Não há QR nas páginas de questões nem em nenhum
+ * outro documento. O celular lê esse QR uma única vez para identificar a
  * avaliação e iniciar a correção em lote. Depois disso, as folhas do lote
  * são corrigidas como essa avaliação, sem identificar de novo, até o
  * professor encerrar o lote.

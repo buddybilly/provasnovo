@@ -12,6 +12,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { loadSettings } from '@/lib/settings';
 import { supabase } from '@/lib/supabase';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { correctAnswers, type OmrAnswer, type OmrResult, type CorrectionResult, type GabaritoAnswer, type ProcessingStep, type ProgressUpdate } from '@/lib/omr-processor';
@@ -21,9 +22,7 @@ import { OmrReviewPanel } from '@/components/OmrReviewPanel';
 import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
 import { OmrPhysicalTestPanel } from '@/components/OmrPhysicalTestPanel';
-// OmrLiveReader temporarily disabled — live camera reading is in maintenance
-// to fix interface stability issues. Upload path remains fully functional.
-// import { OmrLiveReader } from '@/components/OmrLiveReader';
+import { OmrLiveReader, type DiscursiveGrade } from '@/components/OmrLiveReader';
 import type { Exam, Student, AnswerCard } from '@/types/database';
 import {
   Camera,
@@ -190,7 +189,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setPhase('select');
   }, []);
 
-  /** Fotografa o QR da primeira página de questões e inicia o lote dessa avaliação. */
+  /** Fotografa o QR da folha oficial de respostas e inicia o lote dessa avaliação. */
   const handleQrPhoto = useCallback(async (file: File | null) => {
     if (!file) return;
     setQrScanning(true);
@@ -198,7 +197,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     try {
       const examId = await decodeExamQrFromFile(file);
       if (!examId) {
-        setQrError('Nenhum QR de avaliação encontrado na foto. Fotografe o QR da primeira página de questões, bem enquadrado e com boa luz.');
+        setQrError('Nenhum QR de avaliação encontrado na foto. Fotografe o QR da folha de respostas, bem enquadrado e com boa luz.');
         return;
       }
       const exam = exams.find((e) => e.id === examId);
@@ -638,6 +637,88 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     }
   }, [selectedExamId, selectedStudentId, objectiveQuestions]);
 
+  /**
+   * Correção ao vivo da discursiva: salva o texto lido (OCR) e pede a nota
+   * sugerida à IA. Devolve a sugestão para o leitor ao vivo exibir.
+   */
+  const handleLiveDiscursiveGrade = useCallback(async (questionId: string, text: string): Promise<DiscursiveGrade> => {
+    if (!selectedExamId) throw new Error('Avaliação não selecionada.');
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error('Texto vazio.');
+    let query = supabase
+      .from('responses')
+      .select('id')
+      .eq('exam_id', selectedExamId)
+      .eq('question_id', questionId);
+    query = selectedStudentId ? query.eq('student_id', selectedStudentId) : query.is('student_id', null);
+    const { data: existing, error: findError } = await query.maybeSingle();
+    if (findError) throw findError;
+    let responseId: string;
+    if (existing) {
+      responseId = (existing as { id: string }).id;
+      const { error } = await supabase
+        .from('responses')
+        .update({ discursive_answer: trimmed })
+        .eq('id', responseId);
+      if (error) throw error;
+    } else {
+      const { data, error } = await supabase
+        .from('responses')
+        .insert({
+          exam_id: selectedExamId,
+          student_id: selectedStudentId,
+          question_id: questionId,
+          selected_label: null,
+          discursive_answer: trimmed,
+          score: null,
+          approved: false,
+        })
+        .select('id')
+        .maybeSingle();
+      if (error || !data) throw error ?? new Error('Falha ao salvar a resposta discursiva.');
+      responseId = (data as { id: string }).id;
+    }
+    const provider = loadSettings().aiProvider;
+    const { data, error: invokeError } = await supabase.functions.invoke('correct-discursive', {
+      body: { examId: selectedExamId, responseId, provider },
+    });
+    if (invokeError) {
+      let detail = invokeError.message;
+      const ctx = (invokeError as { context?: { json(): Promise<unknown> } }).context;
+      if (ctx) {
+        try {
+          const errBody = (await ctx.json()) as { error?: string };
+          detail = errBody?.error ?? detail;
+        } catch {
+          // Mantém a mensagem original.
+        }
+      }
+      throw new Error(detail);
+    }
+    const suggestion = (data as { suggestion?: DiscursiveGrade['suggestion'] })?.suggestion;
+    if (!suggestion || typeof suggestion.suggested_score !== 'number') {
+      throw new Error('Resposta inválida da IA.');
+    }
+    return { responseId, suggestion };
+  }, [selectedExamId, selectedStudentId]);
+
+  /** Confirma a nota da discursiva lida ao vivo (salva nota + feedback e aprova). */
+  const handleLiveDiscursiveSave = useCallback(async (
+    responseId: string,
+    score: number,
+    suggestion: DiscursiveGrade['suggestion'],
+  ) => {
+    const { error } = await supabase
+      .from('responses')
+      .update({
+        score,
+        ai_feedback: suggestion as unknown as Record<string, unknown>,
+        approved: true,
+      })
+      .eq('id', responseId);
+    if (error) throw error;
+  }, []);
+
   const handleReset = useCallback(() => {
     setOmrResult(null);
     setCorrection(null);
@@ -720,26 +801,21 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   if (liveReaderMode) {
     return (
       <div className="space-y-6 animate-fade-in">
-        <div className="card p-8 text-center">
-          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-amber-50 text-amber-600">
-            <AlertTriangle size={32} />
-          </div>
-          <h3 className="font-display text-lg font-bold text-navy-900">Leitura ao vivo temporariamente indisponível</h3>
-          <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
-            O modo de leitura ao vivo pela câmera está em manutenção para corrigir problemas
-            de estabilidade da interface. Use o upload de imagem para processar cartões-resposta
-            enquanto isso.
-          </p>
-          <div className="mt-6 flex justify-center gap-3">
-            <button
-              type="button"
-              onClick={() => setLiveReaderMode(false)}
-              className="btn-primary"
-            >
-              Voltar para Correção de Provas
-            </button>
-          </div>
-        </div>
+        <OmrLiveReader
+          objectiveCount={objectiveCount}
+          gabarito={gabarito}
+          examName={exams.find((e) => e.id === selectedExamId)?.name ?? 'Avaliação'}
+          onConfirm={handleLiveConfirm}
+          onClose={() => setLiveReaderMode(false)}
+          discursiveQuestions={discursiveQuestions.map((q, i) => ({
+            id: q.id,
+            number: objectiveCount + i + 1,
+            content: q.content,
+            maxScore: q.exam_score,
+          }))}
+          gradeDiscursive={handleLiveDiscursiveGrade}
+          saveDiscursiveGrade={handleLiveDiscursiveSave}
+        />
       </div>
     );
   }
@@ -803,12 +879,12 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           <button
             type="button"
             onClick={() => setLiveReaderMode(true)}
-            disabled={true}
+            disabled={!pdfData}
             className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
-            title="Leitura ao vivo temporariamente indisponível — use o upload de imagem"
+            title={pdfData ? 'Apontar a câmera e ler sem fotografar' : 'Selecione uma avaliação primeiro'}
           >
             <Video size={16} />
-            Leitura ao vivo (indisponível)
+            Leitura ao vivo
           </button>
           <button
             type="button"
@@ -907,7 +983,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             Apenas avaliações com questões objetivas e gabarito cadastrado podem ser corrigidas por leitura óptica.
           </p>
 
-          {/* Identificação por QR: fotografa o QR da primeira página de questões
+          {/* Identificação por QR: fotografa o QR da folha oficial de respostas
               e inicia a correção em lote dessa avaliação. */}
           <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-teal-200 bg-teal-50 p-3">
             <button
@@ -920,7 +996,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
               {qrScanning ? 'Lendo QR...' : 'Ler QR da prova'}
             </button>
             <span className="text-xs text-navy-500">
-              Fotografe o QR impresso na primeira página de questões: a avaliação é
+              Fotografe o QR impresso na folha oficial de respostas: a avaliação é
               identificada e o lote começa — as próximas folhas não precisam de QR.
             </span>
             <input
