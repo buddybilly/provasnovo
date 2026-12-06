@@ -23,6 +23,7 @@ import { useAuth } from '@/context/AuthContext';
 export type NavKey =
   | 'dashboard'
   | 'criar-avaliacao'
+  | 'criar-exame-final'
   | 'banco-questoes'
   | 'disciplinas'
   | 'turmas'

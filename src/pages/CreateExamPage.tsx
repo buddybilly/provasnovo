@@ -19,12 +19,13 @@ import type { NavKey } from '@/components/Sidebar';
 
 type Props = {
   examId?: string | null;
+  isFinalExam?: boolean;
   onNavigate: (key: NavKey) => void;
   onExamSaved: (id: string) => void;
   onEditIdentification: (id: string) => void;
 };
 
-export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentification }: Props) {
+export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, onEditIdentification }: Props) {
   const { user, profile } = useAuth();
   const [disciplines, setDisciplines] = useState<Discipline[]>([]);
   const [institutions, setInstitutions] = useState<Institution[]>([]);
@@ -45,7 +46,7 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
   const isEditing = !!examId;
 
   const [form, setForm] = useState({
-    name: '',
+    name: isFinalExam ? 'EXAME FINAL' : '',
     discipline_id: '',
     semester: '',
     academic_year: String(new Date().getFullYear()),
@@ -53,7 +54,7 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
     class_id: '',
     exam_date: '',
     professor_name: profile?.full_name ?? '',
-    max_score: '10',
+    max_score: isFinalExam ? '10000' : '10',
   });
 
   useEffect(() => {
@@ -200,10 +201,11 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
     if (!form.professor_name.trim()) errors.professor_name = 'Informe o nome do professor.';
 
     const maxScoreNum = parseFloat(form.max_score);
+    const maxAllowed = isFinalExam ? 10000 : 6000;
     if (!form.max_score || isNaN(maxScoreNum) || maxScoreNum <= 0) {
       errors.max_score = 'Informe uma nota máxima válida.';
-    } else if (maxScoreNum > 6000) {
-      errors.max_score = 'A nota máxima é de até 6000 pontos.';
+    } else if (maxScoreNum > maxAllowed) {
+      errors.max_score = `A nota máxima é de até ${maxAllowed} pontos.`;
     }
 
     setFieldErrors(errors);
@@ -292,9 +294,13 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
           </div>
           <div>
             <h1 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">
-              {isEditing ? 'Editar identificação da avaliação' : 'Criar nova avaliação'}
+              {isEditing ? 'Editar identificação da avaliação' : isFinalExam ? 'Criar exame final' : 'Criar nova avaliação'}
             </h1>
-            <p className="text-sm text-navy-500">Preencha a identificação da prova.</p>
+            <p className="text-sm text-navy-500">
+              {isFinalExam && !isEditing
+                ? 'Exame final com nota total de 10.000 pontos. Preencha a identificação da prova.'
+                : 'Preencha a identificação da prova.'}
+            </p>
           </div>
         </div>
 

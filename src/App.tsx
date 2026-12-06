@@ -47,6 +47,7 @@ function AppContent() {
     savedConfig && savedConfig !== 'null' ? savedConfig : null,
   );
   const [cardExamId, setCardExamId] = useState<string | null>(null);
+  const [isFinalExam, setIsFinalExam] = useState(false);
 
   useEffect(() => {
     sessionStorage.setItem('odonto_nav', activeNav);
@@ -96,8 +97,16 @@ function AppContent() {
   const navigate = useCallback((key: NavKey) => {
     logNavStack(`navigate("${key}") chamado`);
     if (key === 'criar-avaliacao') {
+      setIsFinalExam(false);
       setEditingExamId(null);
       setConfigExamId(null);
+    }
+    if (key === 'criar-exame-final') {
+      setIsFinalExam(true);
+      setEditingExamId(null);
+      setConfigExamId(null);
+      setActiveNav('criar-avaliacao');
+      return;
     }
     setActiveNav(key);
   }, [logNavStack]);
@@ -182,8 +191,9 @@ function AppContent() {
         }
         return (
           <CreateExamPage
-            key={editingExamId ?? 'new'}
+            key={editingExamId ?? (isFinalExam ? 'new-final' : 'new')}
             examId={editingExamId}
+            isFinalExam={isFinalExam}
             onNavigate={navigate}
             onExamSaved={handleExamSaved}
             onEditIdentification={handleEditIdentification}
@@ -232,6 +242,11 @@ function AppContent() {
       : editingExamId
         ? 'Editar avaliação'
         : 'Criar nova avaliação',
+    'criar-exame-final': configExamId
+      ? 'Configuração da prova'
+      : editingExamId
+        ? 'Editar avaliação'
+        : 'Criar exame final',
     'banco-questoes': 'Banco de questões',
     disciplinas: 'Disciplinas',
     turmas: 'Turmas',

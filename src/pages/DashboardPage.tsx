@@ -165,6 +165,12 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
       icon: FilePlus2,
     },
     {
+      key: 'criar-exame-final',
+      label: 'Gerar exame final',
+      description: 'Prova final com nota total de 10.000 pontos',
+      icon: GraduationCap,
+    },
+    {
       key: 'banco-questoes',
       label: 'Banco de questões',
       description: 'Gerencie questões por disciplina',
