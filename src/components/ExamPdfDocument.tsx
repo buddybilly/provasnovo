@@ -271,7 +271,7 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
             nenhum elemento (posição absoluta dentro do cabeçalho, que tem
             altura fixa), então a grade de bolhas mantém a calibragem exata. */}
         <div className="omr-sheet-qr">
-          <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} sizeMm={20} framed={false} showLabel={false} />
+          <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} sizeMm={30} framed={false} showLabel={false} />
         </div>
         <div className="omr-sheet-logo">
           {logoUrl ? (

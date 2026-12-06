@@ -88,10 +88,10 @@ function detectQRInWorker(imageData, jsqrFn) {
   const w = imageData.width, h = imageData.height;
   const mmToPx = (mm) => (mm / 210) * w;
 
-  // QR is in the top-right of the sheet header: 20mm square, right edge at
+  // QR is in the top-right of the sheet header: 30mm square, right edge at
   // the content right edge (210 - 17.9mm), top at 6mm. Add margin to catch
   // it even with slight perspective/rotation.
-  const qrSize = mmToPx(20);
+  const qrSize = mmToPx(30);
   const margin = Math.round(mmToPx(10));
   const qrX = Math.max(0, Math.round(w - mmToPx(17.9) - qrSize - margin));
   const qrY = 0;
@@ -131,6 +131,34 @@ function detectQRInWorker(imageData, jsqrFn) {
     }
   }
 
+  // Attempt 5: 3x upscale (small QR in a distant photo)
+  if (qrRegion.width < 400) {
+    const upscaled3 = upscaleImage(qrRegion, 3);
+    if (upscaled3) {
+      code = jsqrFn(upscaled3.data, upscaled3.width, upscaled3.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+  }
+
+  // Attempt 6: blurred QR region — kills screen moiré (photo of a notebook
+  // screen) and sensor noise that destroy the QR modules.
+  const blurred = blurImage(qrRegion);
+  if (blurred) {
+    code = jsqrFn(blurred.data, blurred.width, blurred.height, { inversionAttempts: 'attemptBoth' });
+    if (code && code.data) return parseQRPayload(code.data);
+    const blurredBin = binarizeForQR(blurred, 128);
+    if (blurredBin) {
+      code = jsqrFn(blurredBin.data, blurredBin.width, blurredBin.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+    // Blurred + upscaled (moiré removed, modules enlarged)
+    const blurredUp = upscaleImage(blurred, 2);
+    if (blurredUp) {
+      code = jsqrFn(blurredUp.data, blurredUp.width, blurredUp.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+  }
+
   // Fallback: scan full image (slower but catches QR if not in expected position)
   return scanFullImageForQR(imageData, jsqrFn);
 }
@@ -142,6 +170,14 @@ function scanFullImageForQR(imageData, jsqrFn) {
   const enhanced = enhanceImageForQR(imageData);
   if (enhanced) {
     code = jsqrFn(enhanced.data, enhanced.width, enhanced.height, { inversionAttempts: 'attemptBoth' });
+    if (code && code.data) return parseQRPayload(code.data);
+  }
+
+  // Blurred full image — screen moiré fallback when the QR is not in the
+  // expected region.
+  const blurred = blurImage(imageData);
+  if (blurred) {
+    code = jsqrFn(blurred.data, blurred.width, blurred.height, { inversionAttempts: 'attemptBoth' });
     if (code && code.data) return parseQRPayload(code.data);
   }
   return { payload: null, examId: null, version: null };
@@ -224,6 +260,38 @@ function binarizeForQR(imageData, threshold) {
       out[i] = val; out[i + 1] = val; out[i + 2] = val; out[i + 3] = 255;
     }
     return binarized;
+  } catch { return null; }
+}
+
+function blurImage(imageData) {
+  // 3x3 box blur (grayscale) — kills screen moiré / sensor noise before QR
+  // decoding and, as a fallback, before bubble fill sampling. A photo of a
+  // notebook screen carries a high-frequency interference pattern that
+  // destroys QR modules and bubble contrast; averaging it out restores both.
+  try {
+    const w = imageData.width, h = imageData.height;
+    const blurred = new ImageData(w, h);
+    const data = imageData.data, out = blurred.data;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let sum = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const i = (yy * w + xx) * 4;
+            sum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+            n++;
+          }
+        }
+        const g = Math.round(sum / n);
+        const o = (y * w + x) * 4;
+        out[o] = g; out[o + 1] = g; out[o + 2] = g; out[o + 3] = 255;
+      }
+    }
+    return blurred;
   } catch { return null; }
 }
 
@@ -509,6 +577,24 @@ self.onmessage = function (e) {
       } else {
         answers = detectBubblesInWorker(imageData, objectiveCount);
         usedImage = 'original';
+      }
+
+      // Fallback: if most answers came out blank, the photo is probably
+      // noisy (screen moiré, glare, sensor noise) — retry the fill sampling
+      // on a blurred copy, which averages the interference out, and keep
+      // whichever pass found more marked bubbles.
+      const blankCount = answers.filter((a) => a.status === 'blank').length;
+      if (blankCount > objectiveCount / 2) {
+        sendProgress('bubbles_retry', 'Foto com ruído — tentando leitura com suavização');
+        const blurredWorking = blurImage(workingImageData);
+        if (blurredWorking) {
+          const retryAnswers = detectBubblesInWorker(blurredWorking, objectiveCount);
+          const retryBlanks = retryAnswers.filter((a) => a.status === 'blank').length;
+          if (retryBlanks < blankCount) {
+            answers = retryAnswers;
+            warnings.push('Leitura refeita com suavização de ruído (foto da tela).');
+          }
+        }
       }
 
       if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');

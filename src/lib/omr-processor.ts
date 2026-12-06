@@ -277,6 +277,37 @@ function binarizeForQR(imageData: ImageData, threshold: number): ImageData | nul
   } catch { return null; }
 }
 
+function blurImage(imageData: ImageData): ImageData | null {
+  // 3x3 box blur (grayscale) — kills screen moiré / sensor noise before QR
+  // decoding. A photo of a notebook screen carries a high-frequency
+  // interference pattern that destroys QR modules.
+  try {
+    const w = imageData.width, h = imageData.height;
+    const blurred = new ImageData(w, h);
+    const data = imageData.data, out = blurred.data;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        let sum = 0, n = 0;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const i = (yy * w + xx) * 4;
+            sum += data[i] * 0.299 + data[i + 1] * 0.587 + data[i + 2] * 0.114;
+            n++;
+          }
+        }
+        const g = Math.round(sum / n);
+        const o = (y * w + x) * 4;
+        out[o] = g; out[o + 1] = g; out[o + 2] = g; out[o + 3] = 255;
+      }
+    }
+    return blurred;
+  } catch { return null; }
+}
+
 function upscaleImage(imageData: ImageData, factor: number): ImageData | null {
   try {
     const w = imageData.width, h = imageData.height;
@@ -336,6 +367,33 @@ function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: 
         code = jsQR(enhancedUp.data, enhancedUp.width, enhancedUp.height, { inversionAttempts: 'attemptBoth' });
         if (code && code.data) return parseQRPayload(code.data);
       }
+    }
+  }
+
+  // Attempt 5: 3x upscale (small QR in a distant photo)
+  if (imageData.width < 1400) {
+    const upscaled3 = upscaleImage(imageData, 3);
+    if (upscaled3) {
+      code = jsQR(upscaled3.data, upscaled3.width, upscaled3.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+  }
+
+  // Attempt 6: blurred image — kills screen moiré (photo of a notebook
+  // screen) and sensor noise that destroy the QR modules.
+  const blurred = blurImage(imageData);
+  if (blurred) {
+    code = jsQR(blurred.data, blurred.width, blurred.height, { inversionAttempts: 'attemptBoth' });
+    if (code && code.data) return parseQRPayload(code.data);
+    const blurredBin = binarizeForQR(blurred, 128);
+    if (blurredBin) {
+      code = jsQR(blurredBin.data, blurredBin.width, blurredBin.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+    const blurredUp = upscaleImage(blurred, 2);
+    if (blurredUp) {
+      code = jsQR(blurredUp.data, blurredUp.width, blurredUp.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
     }
   }
 

@@ -43,7 +43,7 @@ const CORNER_OFFSET_Y = MM_TO_PX(6);
 const CORNER_INNER_OFFSET = MM_TO_PX(3);
 const CORNER_INNER_SIZE = MM_TO_PX(10);
 
-const QR_SIZE_MM = 28;
+const QR_SIZE_MM = 30;
 const QR_PX = MM_TO_PX(QR_SIZE_MM);
 
 const LABELS = ['A', 'B', 'C', 'D', 'E'];
