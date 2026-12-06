@@ -17,6 +17,7 @@ import {
   PenLine,
   Upload,
   FileText,
+  FileUp,
   Plus,
   BookOpen,
 } from 'lucide-react';
@@ -32,6 +33,12 @@ import {
   ACCEPTED_EXTENSIONS,
   type SourceMaterialFile,
 } from '@/lib/source-material';
+import {
+  extractPdfLines,
+  parseExamLines,
+  parseGabaritoLines,
+  buildImportedQuestions,
+} from '@/lib/exam-pdf-import';
 
 type GenerationMode = 'ia' | 'manual';
 
@@ -202,6 +209,14 @@ export function QuestionGenerationPanel({
 
   const generatedRef = useRef<GeneratedQuestion[]>([]);
   generatedRef.current = generated;
+
+  // Importação de questões de PDF (prova + gabarito).
+  const [importExamFile, setImportExamFile] = useState<File | null>(null);
+  const [importGabaritoFile, setImportGabaritoFile] = useState<File | null>(null);
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [imported, setImported] = useState<GeneratedQuestion[] | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
 
   const sortedQuestionItems = useMemo(() => {
     return [...questionItems].sort((a, b) => {
@@ -560,6 +575,82 @@ export function QuestionGenerationPanel({
     setMaterials(next);
     setPreviewFileId((prev) => (prev === id ? null : prev));
     await persistMaterials(next);
+  };
+
+  /** Lê os dois PDFs (prova + gabarito) e monta a lista de revisão. */
+  const handleReadImportPdfs = async () => {
+    if (!importExamFile || !importGabaritoFile) {
+      setImportError('Envie os dois PDFs: o da prova e o do gabarito.');
+      return;
+    }
+    setImporting(true);
+    setImportError(null);
+    setImported(null);
+    setImportWarnings([]);
+    try {
+      const [examLines, gabaritoLines] = await Promise.all([
+        extractPdfLines(await importExamFile.arrayBuffer()),
+        extractPdfLines(await importGabaritoFile.arrayBuffer()),
+      ]);
+      const exam = parseExamLines(examLines);
+      const gabarito = parseGabaritoLines(gabaritoLines);
+      const startIndex =
+        Math.max(0, ...questionItems.map((i) => i.index), ...generatedRef.current.map((g) => g.index)) + 1;
+      const result = buildImportedQuestions(exam, gabarito, startIndex);
+      if (result.questions.length === 0) {
+        setImportError(
+          'Não consegui ler nenhuma questão desses PDFs. Verifique se a prova segue o modelo (QUESTÃO NN — NNN pontos) e o gabarito (NN · X ...).',
+        );
+        setImportWarnings(result.warnings);
+        return;
+      }
+      setImported(result.questions);
+      setImportWarnings(result.warnings);
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Erro ao ler os PDFs.');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const updateImported = (index: number, patch: Partial<GeneratedQuestion>) => {
+    setImported((prev) => prev?.map((q) => (q.index === index ? { ...q, ...patch } as GeneratedQuestion : q)) ?? null);
+  };
+
+  const setImportedCorrect = (index: number, label: string) => {
+    setImported((prev) =>
+      prev?.map((q) => {
+        if (q.index !== index || q.type !== 'objetiva') return q;
+        return {
+          ...q,
+          alternatives: q.alternatives.map((a) => ({ ...a, is_correct: a.label === label })),
+        };
+      }) ?? null,
+    );
+  };
+
+  const removeImported = (index: number) => {
+    setImported((prev) => prev?.filter((q) => q.index !== index) ?? null);
+  };
+
+  /** Acrescenta as questões importadas (já revisadas) às pendentes. */
+  const handleAddImported = () => {
+    if (!imported || imported.length === 0) return;
+    const missingGabarito = imported.filter(
+      (q) => q.type === 'objetiva' && !q.alternatives.some((a) => a.is_correct),
+    );
+    if (missingGabarito.length > 0) {
+      setImportError(
+        `Falta marcar a resposta correta em ${missingGabarito.length} questão(ões) objetiva(s). Marque a alternativa certa antes de adicionar.`,
+      );
+      return;
+    }
+    setGenerated((prev) => [...prev, ...imported]);
+    setImported(null);
+    setImportWarnings([]);
+    setImportExamFile(null);
+    setImportGabaritoFile(null);
+    setSuccess(`${imported.length} questão(ões) importada(s) do PDF. Revise abaixo e clique em "Salvar todas as questões".`);
   };
 
   const updateManual = (key: string, patch: Partial<ManualDiscursive>) => {
@@ -1079,6 +1170,166 @@ export function QuestionGenerationPanel({
                 </span>
               </span>
             </label>
+          </div>
+        )}
+      </div>
+
+      {/* Importar questões de PDF (prova + gabarito) */}
+      <div className="card p-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
+            <FileUp size={20} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="font-display text-base font-semibold text-navy-900">Importar questões de PDF</h3>
+            <p className="mt-1 text-sm text-navy-500">
+              Envie o PDF da prova e o PDF do gabarito. As questões entram com o gabarito correto e você
+              revisa antes de salvar. Depois dá para complementar com questões geradas por IA ou com outro PDF.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          <label className="btn-secondary inline-flex cursor-pointer justify-center">
+            <Upload size={16} />
+            {importExamFile ? importExamFile.name : 'PDF da prova'}
+            <input
+              type="file"
+              accept=".pdf"
+              className="hidden"
+              onChange={(e) => {
+                setImportExamFile(e.target.files?.[0] ?? null);
+                e.target.value = '';
+              }}
+            />
+          </label>
+          <label className="btn-secondary inline-flex cursor-pointer justify-center">
+            <Upload size={16} />
+            {importGabaritoFile ? importGabaritoFile.name : 'PDF do gabarito'}
+            <input
+              type="file"
+              accept=".pdf"
+              className="hidden"
+              onChange={(e) => {
+                setImportGabaritoFile(e.target.files?.[0] ?? null);
+                e.target.value = '';
+              }}
+            />
+          </label>
+        </div>
+
+        <div className="mt-3">
+          <button
+            type="button"
+            onClick={() => void handleReadImportPdfs()}
+            disabled={importing || !importExamFile || !importGabaritoFile}
+            className="btn-primary"
+          >
+            {importing ? <Loader2 size={18} className="animate-spin" /> : <FileUp size={18} />}
+            {importing ? 'Lendo PDFs...' : 'Ler PDFs'}
+          </button>
+          {importError && <p className="mt-2 text-sm text-red-600">{importError}</p>}
+        </div>
+
+        {importWarnings.length > 0 && (
+          <div className="mt-3 space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+            {importWarnings.map((w, i) => (
+              <p key={i} className="text-sm text-amber-700">{w}</p>
+            ))}
+          </div>
+        )}
+
+        {imported && imported.length > 0 && (
+          <div className="mt-4 space-y-4">
+            <p className="text-sm font-medium text-navy-900">
+              {imported.filter((q) => q.type === 'objetiva').length} objetiva(s) +{' '}
+              {imported.filter((q) => q.type === 'discursiva').length} discursiva(s) lida(s) do PDF.
+              Confira o gabarito antes de adicionar.
+            </p>
+            {imported.map((q, qi) => (
+              <div key={q.index} className="rounded-lg border border-navy-100 bg-navy-50/50 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="text-sm font-medium text-navy-900">
+                    Questão {qi + 1} · {q.type === 'objetiva' ? 'Objetiva' : 'Discursiva'} · {q.score} pontos
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => removeImported(q.index)}
+                    className="rounded-lg p-1.5 text-navy-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                    title="Remover desta importação"
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
+                <p className="mt-2 whitespace-pre-wrap text-sm text-navy-800">{q.content}</p>
+                {q.type === 'objetiva' ? (
+                  <>
+                    <div className="mt-3 space-y-1.5">
+                      {q.alternatives.map((a) => (
+                        <label key={a.label} className="flex cursor-pointer items-start gap-2 text-sm">
+                          <input
+                            type="radio"
+                            name={`import-correct-${q.index}`}
+                            checked={a.is_correct}
+                            onChange={() => setImportedCorrect(q.index, a.label)}
+                            className="mt-0.5 h-4 w-4 shrink-0 accent-teal-600"
+                          />
+                          <span className={a.is_correct ? 'font-medium text-teal-700' : 'text-navy-700'}>
+                            {a.label}) {a.text}
+                          </span>
+                        </label>
+                      ))}
+                    </div>
+                    <label className="mt-3 block text-xs font-medium text-navy-500">
+                      Justificativa (do gabarito)
+                      <textarea
+                        value={q.justification}
+                        onChange={(e) => updateImported(q.index, { justification: e.target.value })}
+                        rows={2}
+                        className="input-field mt-1 w-full"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label className="mt-3 block text-xs font-medium text-navy-500">
+                      Resposta esperada (do gabarito)
+                      <textarea
+                        value={q.expected_answer}
+                        onChange={(e) => updateImported(q.index, { expected_answer: e.target.value })}
+                        rows={3}
+                        className="input-field mt-1 w-full"
+                      />
+                    </label>
+                    <label className="mt-2 block text-xs font-medium text-navy-500">
+                      Critérios de correção
+                      <textarea
+                        value={q.correction_criteria}
+                        onChange={(e) => updateImported(q.index, { correction_criteria: e.target.value })}
+                        rows={2}
+                        className="input-field mt-1 w-full"
+                      />
+                    </label>
+                  </>
+                )}
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={handleAddImported} className="btn-primary">
+                <Plus size={18} />
+                Adicionar à avaliação
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setImported(null);
+                  setImportWarnings([]);
+                }}
+                className="btn-secondary"
+              >
+                Descartar importação
+              </button>
+            </div>
           </div>
         )}
       </div>
