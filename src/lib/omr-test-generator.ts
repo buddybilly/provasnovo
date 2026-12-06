@@ -13,6 +13,10 @@ import QRCode from 'qrcode-generator';
 import type { OmrAnswer } from '@/lib/omr-processor';
 
 // ─── Layout constants (must match omr-processor.ts exactly) ──────────────────
+// Measured from the official institutional model (p. 1): side margins 17,9mm,
+// table top at 119,9mm (first data row top 127,8mm), header 7,9mm, rows 10mm,
+// tables 76mm wide with a 10mm gap, Nº column 12mm, bubbles 6mm centered in
+// their 12,8mm column (first bubble center 132,8mm from the page top).
 
 const A4_W_MM = 210;
 const A4_H_MM = 297;
@@ -22,15 +26,16 @@ const MM_TO_PX = (mm: number) => Math.round((mm / 25.4) * DPI);
 const PAGE_W = MM_TO_PX(A4_W_MM); // 1240
 const PAGE_H = MM_TO_PX(A4_H_MM); // 1754
 
-const PAD_LEFT = MM_TO_PX(14);
+const PAD_LEFT = MM_TO_PX(17.9);
 const PAD_TOP = MM_TO_PX(16);
-const GRID_TOP_OFFSET = MM_TO_PX(88);
-const BUBBLE_D = MM_TO_PX(7);
-const BUBBLE_SPACING = MM_TO_PX(12);
-const ROW_HEIGHT = MM_TO_PX(12);
-const COL_GAP = MM_TO_PX(20);
-const QNUM_WIDTH = MM_TO_PX(10);
-const BUBBLE_GAP_PX = 8;
+const GRID_TOP_OFFSET = MM_TO_PX(111.8);
+const BUBBLE_D = MM_TO_PX(6);
+const BUBBLE_SPACING = MM_TO_PX(12.8);
+const ROW_HEIGHT = MM_TO_PX(10);
+const COL_GAP = MM_TO_PX(10);
+const COL_WIDTH = MM_TO_PX(76);
+const QNUM_WIDTH = MM_TO_PX(12);
+const BUBBLE_GAP_PX = 0;
 
 const CORNER_SIZE = MM_TO_PX(16);
 const CORNER_OFFSET_X = MM_TO_PX(5);
@@ -315,28 +320,26 @@ export function generateTestCard(
   drawText(ctx, 'Incompleto', PAD_LEFT + MM_TO_PX(27), exY + MM_TO_PX(1.5), `${MM_TO_PX(2.5)}px Arial`, '#555');
 
   // Answer grid
-  const contentWidth = PAGE_W - 2 * PAD_LEFT;
-  const colWidth = (contentWidth - COL_GAP) / 2;
   const perCol = Math.ceil(objectiveCount / 2);
 
   for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
     const col = Math.floor(qIdx / perCol);
     const rowInCol = qIdx % perCol;
 
-    const colX = PAD_LEFT + col * (colWidth + COL_GAP);
+    const colX = PAD_LEFT + col * (COL_WIDTH + COL_GAP);
     const qNum = (qIdx + 1).toString().padStart(2, '0');
     const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
     const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
 
     // Question number
-    drawText(ctx, qNum, colX, rowY + BUBBLE_D * 0.8, `bold ${MM_TO_PX(4)}px Courier New`);
+    drawText(ctx, qNum, colX, rowY + ROW_HEIGHT * 0.5, `bold ${MM_TO_PX(4)}px Courier New`);
 
     // Bubbles
     const fillForQ = fillPattern[qIdx + 1];
 
     for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_D / 2;
-      const by = rowY + BUBBLE_D / 2;
+      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_SPACING / 2;
+      const by = rowY + ROW_HEIGHT / 2;
       const label = LABELS[bIdx];
 
       let fillType: 'empty' | 'filled' | 'partial' | 'crossed' = 'empty';

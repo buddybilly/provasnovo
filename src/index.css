@@ -98,15 +98,17 @@
 }
 
 /* Folha de respostas institucional v2.0 — reproduz o modelo da instituição.
-   .omr-sheet-head tem 108mm; com o padding superior de 16mm do .omr-page,
-   a grade começa a 124mm do topo e a primeira bolha fica a 137,5mm
-   (gridTopOffset 118,5mm no omr-processor). Não altere essas medidas sem
-   atualizar o processador. */
+   Medidas medidas no PDF oficial (p. 1): margens laterais 17,9mm; cabeçalho
+   (.omr-sheet-head) de 104mm, então a grade começa a 120mm do topo
+   (tabela: topo 119,9mm, linha de cabeçalho 7,9mm, linhas de 10mm);
+   primeira bolha (6mm) com centro a 132,8mm do topo; colunas Nº de 12mm,
+   bolhas a cada 12,8mm, tabelas de 76mm com 10mm entre elas.
+   Não altere essas medidas sem atualizar o processador (omr-processor.ts). */
 .omr-page {
-  padding: 16mm 17mm 12mm;
+  padding: 16mm 17.9mm 12mm;
 }
 .omr-sheet-head {
-  height: 108mm;
+  height: 104mm;
   overflow: hidden;
   box-sizing: border-box;
   position: relative;
@@ -137,13 +139,13 @@
   font-weight: bold;
   letter-spacing: 0.5px;
   line-height: 1.2;
-  margin: 7mm 0 2mm;
+  margin: 6mm 0 2mm;
 }
 .omr-sheet-idbox {
   border: 1px solid #666;
   height: 37mm;
   box-sizing: border-box;
-  margin-bottom: 15mm;
+  margin-bottom: 8mm;
 }
 .omr-sheet-idrow {
   display: flex;
@@ -183,10 +185,11 @@
 }
 .omr-sheet-grid {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
+  gap: 10mm;
 }
 .omr-sheet-table {
-  width: 74mm;
+  width: 76mm;
   border-collapse: collapse;
   table-layout: fixed;
 }
@@ -203,12 +206,12 @@
   height: 8mm;
 }
 .omr-sheet-table td {
-  height: 11mm;
+  height: 10mm;
   font-size: 12px;
 }
 .omr-sheet-table th.omr-sheet-numcol,
 .omr-sheet-table td.omr-sheet-numcol {
-  width: 10mm;
+  width: 12mm;
   font-weight: bold;
 }
 .omr-sheet-bubble {
@@ -222,13 +225,13 @@
   box-sizing: border-box;
 }
 .omr-sheet-attention {
-  margin: 10mm 0 6mm;
+  margin: 7mm 0 4mm;
   font-size: 12px;
-  line-height: 1.45;
+  line-height: 1.25;
 }
 .omr-sheet-attention p { margin: 0 0 2px; }
 .omr-sheet-attention-title { font-weight: bold; }
-.omr-sheet-discursive { margin: 2mm 0 6mm; }
+.omr-sheet-discursive { margin: 0 0 6mm; }
 .omr-sheet-discursive-title {
   font-weight: bold;
   font-size: 13px;
@@ -557,9 +560,10 @@
 
 /* ==================== OMR CARTÃO-RESPOSTA ==================== */
 
+/* O padding do .omr-page é definido na seção da folha institucional acima
+   (16mm 17,9mm 12mm); aqui fica só o posicionamento para os marcadores. */
 .omr-page {
   position: relative;
-  padding: 16mm 14mm 14mm;
 }
 
 .omr-corner {

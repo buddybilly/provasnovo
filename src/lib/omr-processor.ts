@@ -498,22 +498,25 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
   const A4_W = canvas.width;
   const A4_H = canvas.height;
 
-  // Layout constants matching ExamPdfDocument.tsx (folha de respostas v2.0,
-  // layout exato do modelo institucional): .omr-page padding 16mm/17mm e
-  // .omr-sheet-head fixo de 108mm, então a grade começa a 124mm do topo e
-  // a primeira bolha (linha de 11mm, bolha de 6mm) tem o centro a 137,5mm.
+  // Layout constants — measured from the official institutional model
+  // (Avaliacao_Estagio_Odontologia_Hospitalar_Gabarito_em_Primeiro.pdf, p.1)
+  // and matching ExamPdfDocument.tsx exactly: .omr-page padding 16mm/17,9mm,
+  // .omr-sheet-head 104mm → table top at 119,9mm; header row 7,9mm;
+  // data rows 10mm; tables 76mm wide with a 10mm gap; Nº column 12mm;
+  // bubbles 6mm, centered in their 12,8mm column; first bubble center
+  // at 132,8mm from the page top. The bubble center is the column center
+  // (spacing/2) and the row center (rowHeight/2) — not the bubble radius.
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
 
-  const padLeft = mmToPx(17);
-  const padRight = mmToPx(17);
-  const padTop = mmToPx(16);
-  const contentWidth = A4_W - padLeft - padRight;
-  const gridTopOffset = mmToPx(118.5);
+  const padLeft = mmToPx(17.9);
+  const tableTopY = mmToPx(119.9);
+  const headerHeight = mmToPx(7.9);
   const bubbleDiameter = mmToPx(6);
   const bubbleSpacing = mmToPx(12.8);
-  const rowHeight = mmToPx(11);
-  const colGap = mmToPx(28);
-  const colWidth = (contentWidth - colGap) / 2;
+  const rowHeight = mmToPx(10);
+  const colGap = mmToPx(10);
+  const colWidth = mmToPx(76);
+  const qNumWidth = mmToPx(12);
   const perCol = Math.ceil(objectiveCount / COLS);
 
   const effectiveRadius = Math.max(3, (bubbleDiameter / 2) * 0.7);
@@ -527,13 +530,12 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     const col = Math.floor(qIdx / perCol);
     const rowInCol = qIdx % perCol;
     const colX = padLeft + col * (colWidth + colGap);
-    const qNumWidth = mmToPx(12);
-    const bubblesStartX = colX + qNumWidth + 8;
-    const rowY = padTop + gridTopOffset + rowInCol * rowHeight;
+    const bubblesStartX = colX + qNumWidth;
+    const rowTopY = tableTopY + headerHeight + rowInCol * rowHeight;
 
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleDiameter / 2;
-      const by = rowY + bubbleDiameter / 2;
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = rowTopY + rowHeight / 2;
       positions.push({ qIdx, bIdx, bx, by });
       minX = Math.min(minX, bx - effectiveRadius);
       minY = Math.min(minY, by - effectiveRadius);
@@ -690,29 +692,28 @@ function drawAnnotations(
   const A4_W = annotated.width;
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
 
-  const padLeft = mmToPx(17);
-  const padRight = mmToPx(17);
-  const padTop = mmToPx(16);
-  const contentWidth = A4_W - padLeft - padRight;
-  const gridTopOffset = mmToPx(118.5);
+  // Mesma geometria do modelo oficial usada em detectBubbles (ver lá).
+  const padLeft = mmToPx(17.9);
+  const tableTopY = mmToPx(119.9);
+  const headerHeight = mmToPx(7.9);
   const bubbleDiameter = mmToPx(6);
   const bubbleSpacing = mmToPx(12.8);
-  const rowHeight = mmToPx(11);
-  const colGap = mmToPx(28);
-  const colWidth = (contentWidth - colGap) / 2;
+  const rowHeight = mmToPx(10);
+  const colGap = mmToPx(10);
+  const colWidth = mmToPx(76);
+  const qNumWidth = mmToPx(12);
   const perCol = Math.ceil(objectiveCount / COLS);
 
   for (const ans of answers) {
     const col = Math.floor((ans.questionNumber - 1) / perCol);
     const row = (ans.questionNumber - 1) % perCol;
     const colX = padLeft + col * (colWidth + colGap);
-    const qNumWidth = mmToPx(12);
-    const bubblesStartX = colX + qNumWidth + 8;
-    const rowY = padTop + gridTopOffset + row * rowHeight;
+    const bubblesStartX = colX + qNumWidth;
+    const rowTopY = tableTopY + headerHeight + row * rowHeight;
 
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleDiameter / 2;
-      const by = rowY + bubbleDiameter / 2;
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = rowTopY + rowHeight / 2;
 
       let color = 'rgba(200,200,200,0.6)';
       let strokeWidth = 1;

@@ -216,14 +216,15 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
  * questões, grade de bolhas A–E, atenção e questões discursivas com nota.
  *
  * Correção pelo celular (OMR): a avaliação já é selecionada na tela de
- * correção antes da foto, por isso a folha não precisa de QR code — só
- * dos 4 marcadores de canto (nas margens em branco, fora do layout) para
- * a correção de perspectiva.
+ * correção antes da foto; a folha traz o QR de identificação no canto
+ * superior direito do cabeçalho (só aqui — não nas páginas de questões)
+ * e os 4 marcadores de canto (nas margens em branco, fora do layout)
+ * para a correção de perspectiva.
  *
- * Geometria OMR: .omr-page tem padding superior 16mm e o bloco
- * .omr-sheet-head tem altura fixa de 108mm; a tabela da grade começa a
- * 124mm do topo e a primeira bolha (6mm, linha de 11mm) tem o centro a
- * 137,5mm — gridTopOffset 118,5mm no omr-processor. Não altere essas
+ * Geometria OMR (medida no PDF oficial, p. 1): .omr-page tem padding
+ * 16mm/17,9mm e o bloco .omr-sheet-head tem altura fixa de 104mm; a tabela
+ * da grade começa a 119,9mm do topo, cabeçalho de 7,9mm, linhas de 10mm,
+ * e a primeira bolha (6mm) tem o centro a 132,8mm. Não altere essas
  * medidas sem atualizar o processador.
  */
 function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
