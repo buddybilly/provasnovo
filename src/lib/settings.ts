@@ -17,7 +17,7 @@ export type OdontoSettings = {
 export const SETTINGS_KEY = 'odonto_settings';
 
 export const DEFAULT_SETTINGS: OdontoSettings = {
-  aiProvider: 'gemini',
+  aiProvider: 'groq',
   defaultDifficulty: 'intermediaria',
   defaultMaxScore: 10,
   defaultInstitutionId: null,

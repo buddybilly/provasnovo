@@ -21,7 +21,7 @@ import {
   BookOpen,
 } from 'lucide-react';
 import type { QuestionItem, GeneratedQuestion, Question, Alternative } from '@/types/database';
-import { loadSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
+import { loadSettings, saveSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
 import {
   extractTextFromFile,
   combineSourceMaterial,
@@ -174,6 +174,12 @@ export function QuestionGenerationPanel({
   const [batchProgress, setBatchProgress] = useState<BatchProgress>({ current: 0, total: 0, phase: 'idle' });
   const [partialError, setPartialError] = useState<string | null>(null);
   const [provider, setProvider] = useState<AiProvider>(() => loadSettings().aiProvider);
+
+  // Trocar o provedor aqui também salva a escolha, para não voltar ao padrão ao reabrir.
+  const chooseProvider = (next: AiProvider) => {
+    setProvider(next);
+    saveSettings({ aiProvider: next });
+  };
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
 
   // Modo de geração: "100% por IA" (padrão) ou "Discursivas do professor".
@@ -1187,7 +1193,7 @@ export function QuestionGenerationPanel({
               <div className="inline-flex rounded-lg border border-navy-200 bg-white p-0.5">
                 <button
                   type="button"
-                  onClick={() => setProvider('gemini')}
+                  onClick={() => chooseProvider('gemini')}
                   className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
                     provider === 'gemini'
                       ? 'bg-teal-600 text-white shadow-sm'
@@ -1198,7 +1204,7 @@ export function QuestionGenerationPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setProvider('groq')}
+                  onClick={() => chooseProvider('groq')}
                   className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
                     provider === 'groq'
                       ? 'bg-teal-600 text-white shadow-sm'
@@ -1209,7 +1215,7 @@ export function QuestionGenerationPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setProvider('openrouter')}
+                  onClick={() => chooseProvider('openrouter')}
                   className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
                     provider === 'openrouter'
                       ? 'bg-teal-600 text-white shadow-sm'
@@ -1280,7 +1286,7 @@ export function QuestionGenerationPanel({
               <div className="inline-flex rounded-lg border border-navy-200 bg-white p-0.5">
                 <button
                   type="button"
-                  onClick={() => setProvider('gemini')}
+                  onClick={() => chooseProvider('gemini')}
                   disabled={generating}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     provider === 'gemini'
@@ -1292,7 +1298,7 @@ export function QuestionGenerationPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setProvider('groq')}
+                  onClick={() => chooseProvider('groq')}
                   disabled={generating}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     provider === 'groq'
@@ -1304,7 +1310,7 @@ export function QuestionGenerationPanel({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setProvider('openrouter')}
+                  onClick={() => chooseProvider('openrouter')}
                   disabled={generating}
                   className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
                     provider === 'openrouter'
