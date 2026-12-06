@@ -131,9 +131,10 @@ function drawCornerMarker(
   if (position === 'bl') { y = h - CORNER_OFFSET_Y - cs; }
   if (position === 'br') { x = w - CORNER_OFFSET_X - cs; y = h - CORNER_OFFSET_Y - cs; }
 
-  // Draw L-shaped border (matching CSS omr-corner-inner)
+  // Draw L-shaped border (matching CSS omr-corner-inner, 3px thick so the
+  // marker survives blurry photos instead of fragmenting)
   ctx.strokeStyle = '#000';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 3;
   ctx.beginPath();
 
   // Each corner has two sides of the square drawn

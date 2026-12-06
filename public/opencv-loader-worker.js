@@ -49,15 +49,15 @@ function ensureJsQR() {
 // Try QR detection on a corrected A4 image.
 // When regionOnly=true, only checks the expected top-right QR position
 // (used during orientation trial to distinguish correct vs wrong orientations).
-// The QR is 28mm square, 14mm from right edge, 16mm from top.
+// The QR is 30mm square, right edge 17.9mm from the page edge, top at 6mm.
 // We add generous margin to account for slight perspective errors.
 function tryQROnCorrected(imageData, fn, regionOnly) {
   if (!fn) return null;
   const w = imageData.width, h = imageData.height;
-  var qrSize = Math.round((28 / 210) * w);
+  var qrSize = Math.round((30 / 210) * w);
   var margin = Math.round(qrSize * 0.5); // generous margin
-  var qrX = Math.max(0, w - Math.round((14 / 210) * w) - qrSize - margin);
-  var qrY = Math.max(0, Math.round((16 / 297) * h) - margin);
+  var qrX = Math.max(0, w - Math.round((17.9 / 210) * w) - qrSize - margin);
+  var qrY = Math.max(0, Math.round((6 / 297) * h) - margin);
   var qrW = Math.min(w - qrX, qrSize + margin * 2);
   var qrH = Math.min(h - qrY, qrSize + margin * 2);
   if (qrW > 10 && qrH > 10) {
@@ -233,8 +233,21 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics) {
     nearby.sort(function (a, b) {
       return dist({ x: a.cx, y: a.cy }, corner) - dist({ x: b.cx, y: b.cy }, corner);
     });
-    if (nearby.length > 0) {
-      foundMarkers[ci] = { x: nearby[0].cx, y: nearby[0].cy };
+    // FIX: the QR code sits right next to the top-right marker, and its
+    // finder pattern (5mm) is almost as close to the sheet corner as the
+    // real marker (10mm). In a blurry photo the thin L-marker can fragment
+    // and the QR finder wins the "nearest candidate" race, distorting the
+    // warp in the top-right — the top rows of the right table (Q11-13)
+    // then read blank/doubtful. Prefer candidates whose size matches the
+    // real 10mm marker; fall back to nearest if none match.
+    const expectedMarker = (10 / 210) * sheetW;
+    const sized = nearby.filter(function (c) {
+      return c.w >= expectedMarker * 0.6 && c.w <= expectedMarker * 1.6 &&
+             c.h >= expectedMarker * 0.6 && c.h <= expectedMarker * 1.6;
+    });
+    const pick = sized.length > 0 ? sized[0] : (nearby.length > 0 ? nearby[0] : null);
+    if (pick) {
+      foundMarkers[ci] = { x: pick.cx, y: pick.cy };
     }
     markerSearchInfo.push({
       corner: sheetCornerLabels[ci],

@@ -425,7 +425,7 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
   const maxWidth = Math.round(200 * scale * 1.5);
 
   const contourCount = (contours as unknown as { size: () => number }).size();
-  const candidates: Array<{ cx: number; cy: number; area: number }> = [];
+  const candidates: Array<{ cx: number; cy: number; area: number; w: number; h: number }> = [];
 
   for (let i = 0; i < contourCount; i++) {
     const contour = (contours as unknown as { get: (i: number) => unknown }).get(i);
@@ -443,7 +443,7 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
     const cx = moments.m10 / moments.m00;
     const cy = moments.m01 / moments.m00;
 
-    candidates.push({ cx, cy, area });
+    candidates.push({ cx, cy, area, w: rect.width, h: rect.height });
   }
 
   (gray as unknown as { delete: () => void }).delete();
@@ -470,6 +470,13 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
   };
 
   const corners: Record<string, { x: number; y: number }> = {};
+  // The real corner marker is a 10mm L-square. The QR code sits next to the
+  // top-right marker and its finder pattern (5mm) is almost as close to the
+  // corner — in a blurry photo the thin L-marker can fragment and the QR
+  // finder wins the "nearest candidate" race, distorting the warp in the
+  // top-right (top rows of the right table read blank/doubtful). Prefer
+  // candidates whose size matches the 10mm marker; fall back to nearest.
+  const expectedMarker = (10 / 210) * imgW;
   for (const pos of ['tl', 'tr', 'bl', 'br'] as const) {
     const region = cornerRegions[pos];
     const target = cornerTargets[pos];
@@ -479,7 +486,12 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
     );
     if (inRegion.length === 0) continue;
     inRegion.sort((a, b) => Math.hypot(a.cx - target.x, a.cy - target.y) - Math.hypot(b.cx - target.x, b.cy - target.y));
-    corners[pos] = { x: inRegion[0].cx, y: inRegion[0].cy };
+    const sized = inRegion.filter(c =>
+      c.w >= expectedMarker * 0.6 && c.w <= expectedMarker * 1.6 &&
+      c.h >= expectedMarker * 0.6 && c.h <= expectedMarker * 1.6
+    );
+    const pick = sized.length > 0 ? sized[0] : inRegion[0];
+    corners[pos] = { x: pick.cx, y: pick.cy };
   }
 
   if (!corners.tl || !corners.tr || !corners.bl || !corners.br) return null;

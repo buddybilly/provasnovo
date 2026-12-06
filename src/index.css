@@ -597,7 +597,11 @@
   left: 3mm;
   width: 10mm;
   height: 10mm;
-  border: 1.5px solid #000;
+  /* Traço grosso (3px ≈ 0.8mm): o marcador fino (1.5px) sumia em foto
+     desfocada e o QR — vizinho do marcador superior direito — passava a
+     ser confundido com ele, distorcendo a correção no canto superior
+     direito (Q11-13). O quadrado continua 10mm e o centro não muda. */
+  border: 3px solid #000;
   background: white;
 }
 .omr-corner-tl .omr-corner-inner { border-right: none; border-bottom: none; }
