@@ -226,41 +226,62 @@ async function callGroq(prompt: string, model: string): Promise<{ questions: Gen
 
   const url = "https://api.groq.com/openai/v1/chat/completions";
 
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Authorization": `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify({
-      model: model,
-      messages: [
-        { role: "system", content: systemInstruction },
-        { role: "user", content: prompt },
-      ],
-      temperature: 0.7,
-      max_tokens: 8192,
-      response_format: { type: "json_object" },
-    }),
-  });
+  let lastError = "";
+  // Até 3 tentativas: limite de requisições (429) e erros transitórios (5xx)
+  // derrubavam o lote inteiro sem retry, ao contrário do Gemini.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: model,
+          messages: [
+            { role: "system", content: systemInstruction },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.7,
+          max_tokens: 16384,
+          response_format: { type: "json_object" },
+        }),
+      });
 
-  if (!response.ok) {
-    const errText = await response.text();
-    throw new Error(`Groq API error ${response.status}: ${errText}`);
+      if (!response.ok) {
+        const errText = await response.text();
+        lastError = `Groq API error ${response.status}: ${errText}`;
+        // 429 e 5xx são transitórios: tenta de novo. Outros erros, desiste.
+        if (response.status !== 429 && response.status < 500) {
+          throw new Error(lastError);
+        }
+      } else {
+        const data = await response.json();
+        const content = data.choices?.[0]?.message?.content;
+        if (!content) {
+          lastError = "Resposta vazia do Groq";
+        } else {
+          const parsed = JSON.parse(content);
+          if (!parsed.questions || !Array.isArray(parsed.questions)) {
+            lastError = "Formato de resposta inválido do Groq";
+          } else {
+            return { questions: parsed.questions as GeneratedQuestion[] };
+          }
+        }
+      }
+    } catch (err) {
+      // Erro de rede ou JSON inválido (resposta cortada): tenta de novo.
+      if (err instanceof Error && err.message.startsWith("Groq API error")) throw err;
+      lastError = err instanceof Error ? err.message : "Erro desconhecido do Groq";
+    }
+
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+    }
   }
 
-  const data = await response.json();
-  const content = data.choices?.[0]?.message?.content;
-  if (!content) {
-    throw new Error("Resposta vazia do Groq");
-  }
-
-  const parsed = JSON.parse(content);
-  if (!parsed.questions || !Array.isArray(parsed.questions)) {
-    throw new Error("Formato de resposta inválido do Groq");
-  }
-
-  return { questions: parsed.questions as GeneratedQuestion[] };
+  throw new Error(lastError || "Nenhuma resposta válida do Groq");
 }
 
 async function callOpenRouter(prompt: string, model: string): Promise<{ questions: GeneratedQuestion[] }> {

@@ -671,12 +671,12 @@ export function QuestionGenerationPanel({
             } catch { /* not json */ }
           }
           setPartialError(`Lote ${batchIdx + 1} falhou: ${detail}. Questões anteriores foram mantidas.`);
-          break;
+          continue;
         }
 
         if (!data?.questions || !Array.isArray(data.questions)) {
           setPartialError(`Lote ${batchIdx + 1}: resposta inválida da IA.`);
-          break;
+          continue;
         }
 
         const batchQuestions = (data.questions as Record<string, unknown>[]).map((raw, i) => {
