@@ -398,6 +398,17 @@ function ExamPaper({ data }: { data: PdfExamData }) {
       <InstitutionalAnswerSheet data={data} />
       <div className="pdf-document pdf-page">
       <PageHeader data={data} />
+      {/* QR de identificação da avaliação (só nas páginas de questões — a folha
+          de respostas da primeira página reproduz exatamente o modelo, sem QR).
+          O celular lê este QR uma vez para identificar a avaliação e iniciar
+          a correção em lote. */}
+      <div className="pdf-qr-row">
+        <p>
+          <strong>Identificação da avaliação:</strong> aponte o celular para o QR ao lado
+          para identificar esta prova e iniciar a correção em lote.
+        </p>
+        <QrCodeBlock examId={data.exam.id} version={CARTAO_VERSION} />
+      </div>
       <StudentInfoFields fields={data.header?.identification_fields} />
       <div className="pdf-instructions">
         <p>

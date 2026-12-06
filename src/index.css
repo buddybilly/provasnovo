@@ -343,6 +343,23 @@
   line-height: 1.5;
 }
 
+/* Identificação da avaliação por QR (só nas páginas de questões). */
+.pdf-qr-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  padding: 6px 10px;
+  margin-bottom: 14px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.pdf-qr-row p {
+  margin: 0;
+}
+
 .pdf-instructions p { margin: 0; }
 
 .pdf-questions-list {

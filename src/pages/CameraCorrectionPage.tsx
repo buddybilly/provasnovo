@@ -15,8 +15,10 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { correctAnswers, type OmrAnswer, type OmrResult, type CorrectionResult, type GabaritoAnswer, type ProcessingStep, type ProgressUpdate } from '@/lib/omr-processor';
+import { decodeExamQrFromFile } from '@/lib/exam-qr';
 import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
 import { OmrReviewPanel } from '@/components/OmrReviewPanel';
+import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
 import { OmrPhysicalTestPanel } from '@/components/OmrPhysicalTestPanel';
 // OmrLiveReader temporarily disabled — live camera reading is in maintenance
@@ -39,6 +41,7 @@ import {
   FlaskConical,
   Video,
   XCircle,
+  QrCode,
 } from 'lucide-react';
 
 type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
@@ -58,6 +61,16 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [loadingExams, setLoadingExams] = useState(true);
   const [selectedExamId, setSelectedExamId] = useState<string | null>(null);
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
+
+  // Correção em lote: a avaliação identificada (por QR ou por seleção) vale
+  // para todas as folhas do lote, sem identificar de novo, até encerrar o lote.
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchCount, setBatchCount] = useState(0);
+  const [qrScanning, setQrScanning] = useState(false);
+  const [qrError, setQrError] = useState<string | null>(null);
+  const qrInputRef = useRef<HTMLInputElement>(null);
+  const batchModeRef = useRef(false);
+  batchModeRef.current = batchMode;
   const [pdfData, setPdfData] = useState<PdfExamData | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageElement, setImageElement] = useState<HTMLImageElement | null>(null);
@@ -131,6 +144,12 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   );
   const objectiveCount = objectiveQuestions.length;
 
+  // Questões discursivas da avaliação (numeradas após as objetivas, como na folha).
+  const discursiveQuestions = useMemo(
+    () => pdfData?.questions.filter((q) => q.question_type === 'discursiva') ?? [],
+    [pdfData],
+  );
+
   // Build gabarito from pdfData — memoized so it keeps a stable identity
   // across re-renders. Without this, the gabarito array gets a new reference
   // every render, which cascades into OmrLiveReader's useCallback deps and
@@ -153,6 +172,47 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setError(null);
     setPhase('upload');
   }, []);
+
+  const startBatch = useCallback((examId: string) => {
+    setSelectedExamId(examId);
+    setBatchMode(true);
+    setBatchCount(0);
+    setError(null);
+    setPhase('upload');
+  }, []);
+
+  const endBatch = useCallback(() => {
+    setBatchMode(false);
+    setBatchCount(0);
+    setSelectedExamId(null);
+    setSelectedStudentId(null);
+    setPdfData(null);
+    setPhase('select');
+  }, []);
+
+  /** Fotografa o QR da primeira página de questões e inicia o lote dessa avaliação. */
+  const handleQrPhoto = useCallback(async (file: File | null) => {
+    if (!file) return;
+    setQrScanning(true);
+    setQrError(null);
+    try {
+      const examId = await decodeExamQrFromFile(file);
+      if (!examId) {
+        setQrError('Nenhum QR de avaliação encontrado na foto. Fotografe o QR da primeira página de questões, bem enquadrado e com boa luz.');
+        return;
+      }
+      const exam = exams.find((e) => e.id === examId);
+      if (!exam) {
+        setQrError('O QR é de uma avaliação que não está na sua lista. Confira se a prova impressa é desta conta.');
+        return;
+      }
+      startBatch(exam.id);
+    } catch (err) {
+      setQrError(err instanceof Error ? err.message : 'Falha ao ler o QR. Tente outra foto.');
+    } finally {
+      setQrScanning(false);
+    }
+  }, [exams, startBatch]);
 
   const handleFileUpload = useCallback((file: File) => {
     setError(null);
@@ -440,6 +500,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         return;
       }
 
+      if (batchModeRef.current) setBatchCount((c) => c + 1);
       setPhase('saved');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
@@ -566,6 +627,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       }
 
       setLiveReaderMode(false);
+      if (batchModeRef.current) setBatchCount((c) => c + 1);
       setPhase('saved');
       setCorrection(data.correction);
     } catch (err) {
@@ -582,6 +644,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setManualAnswers([]);
     setImagePreview(null);
     setImageElement(null);
+    // Em lote, o próximo cartão é de outro aluno: limpa o aluno, mantém a avaliação.
+    if (batchModeRef.current) setSelectedStudentId(null);
     setPhase('upload');
     setError(null);
     setOpencvError(null);
@@ -818,6 +882,20 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         </div>
       )}
 
+      {/* Lote em andamento: a avaliação fica fixa até encerrar o lote. */}
+      {batchMode && selectedExamId && (
+        <div className="card flex flex-wrap items-center justify-between gap-3 border-teal-200 bg-teal-50 p-4">
+          <p className="text-sm text-teal-800">
+            <strong>Lote em andamento:</strong> {exams.find((e) => e.id === selectedExamId)?.name}
+            {' — '}{batchCount} {batchCount === 1 ? 'cartão corrigido' : 'cartões corrigidos'}.
+            As próximas folhas serão corrigidas como esta avaliação, sem identificar de novo.
+          </p>
+          <button type="button" onClick={endBatch} className="btn-secondary">
+            Encerrar lote
+          </button>
+        </div>
+      )}
+
       {/* Phase: Select exam */}
       {phase === 'select' && (
         <div className="card p-5">
@@ -828,6 +906,41 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           <p className="mb-4 text-sm text-navy-500">
             Apenas avaliações com questões objetivas e gabarito cadastrado podem ser corrigidas por leitura óptica.
           </p>
+
+          {/* Identificação por QR: fotografa o QR da primeira página de questões
+              e inicia a correção em lote dessa avaliação. */}
+          <div className="mb-4 flex flex-wrap items-center gap-3 rounded-lg border border-teal-200 bg-teal-50 p-3">
+            <button
+              type="button"
+              onClick={() => qrInputRef.current?.click()}
+              disabled={qrScanning}
+              className="btn-primary"
+            >
+              {qrScanning ? <Loader2 size={16} className="animate-spin" /> : <QrCode size={16} />}
+              {qrScanning ? 'Lendo QR...' : 'Ler QR da prova'}
+            </button>
+            <span className="text-xs text-navy-500">
+              Fotografe o QR impresso na primeira página de questões: a avaliação é
+              identificada e o lote começa — as próximas folhas não precisam de QR.
+            </span>
+            <input
+              ref={qrInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                void handleQrPhoto(e.target.files?.[0] ?? null);
+                e.target.value = '';
+              }}
+            />
+          </div>
+          {qrError && (
+            <p className="mb-4 flex items-start gap-1 text-sm text-red-600">
+              <AlertCircle size={16} className="mt-0.5 shrink-0" />
+              {qrError}
+            </p>
+          )}
           {exams.length === 0 ? (
             <div className="py-8 text-center">
               <FileImage size={36} className="mx-auto text-navy-200" />
@@ -888,6 +1001,22 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
                 </option>
               ))}
             </select>
+
+            {!batchMode && (
+              <button
+                type="button"
+                onClick={() => startBatch(selectedExamId)}
+                className="btn-secondary mt-3"
+              >
+                <QrCode size={16} />
+                Iniciar correção em lote
+              </button>
+            )}
+            {!batchMode && (
+              <p className="mt-1 text-xs text-navy-400">
+                Em lote, a avaliação fica fixa para as próximas folhas até você encerrar o lote.
+              </p>
+            )}
           </div>
 
           {/* Step 2: Upload or camera */}
@@ -1171,38 +1300,58 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
 
       {/* Phase: Saved */}
       {phase === 'saved' && (
-        <div className="card p-12 text-center">
-          <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-green-50 text-green-600">
-            <CheckCircle2 size={32} />
+        <>
+          <div className="card p-12 text-center">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-green-50 text-green-600">
+              <CheckCircle2 size={32} />
+            </div>
+            <h3 className="font-display text-lg font-semibold text-navy-900">Correção registrada</h3>
+            <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
+              A nota <strong>{correction?.totalScore.toFixed(2).replace('.', ',')}</strong> foi registrada
+              para esta avaliação. As respostas foram salvas no banco de dados.
+            </p>
+            <div className="mt-6 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={handleReset}
+                className="btn-secondary"
+              >
+                <RefreshCw size={16} />
+                {batchMode ? 'Próxima prova do lote' : 'Corrigir outro cartão'}
+              </button>
+              {batchMode && (
+                <button
+                  type="button"
+                  onClick={endBatch}
+                  className="btn-secondary"
+                >
+                  Encerrar lote
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={endBatch}
+                className="btn-primary"
+              >
+                Trocar avaliação
+              </button>
+            </div>
           </div>
-          <h3 className="font-display text-lg font-semibold text-navy-900">Correção registrada</h3>
-          <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
-            A nota <strong>{correction?.totalScore.toFixed(2).replace('.', ',')}</strong> foi registrada
-            para esta avaliação. As respostas foram salvas no banco de dados.
-          </p>
-          <div className="mt-6 flex justify-center gap-3">
-            <button
-              type="button"
-              onClick={handleReset}
-              className="btn-secondary"
-            >
-              <RefreshCw size={16} />
-              Corrigir outro cartão
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setPhase('select');
-                setSelectedExamId(null);
-                setSelectedStudentId(null);
-                setPdfData(null);
-              }}
-              className="btn-primary"
-            >
-              Trocar avaliação
-            </button>
-          </div>
-        </div>
+
+          {/* Respostas discursivas: o aluno escreve nas linhas da prova — o celular lê a escrita à mão. */}
+          {discursiveQuestions.length > 0 && selectedExamId && (
+            <DiscursiveOcrSection
+              examId={selectedExamId}
+              studentId={selectedStudentId}
+              questions={discursiveQuestions.map((q, i) => ({
+                id: q.id,
+                number: objectiveCount + i + 1,
+                content: q.content,
+                score: q.exam_score,
+              }))}
+            />
+          )}
+        </>
       )}
     </div>
   );
