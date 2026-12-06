@@ -24,6 +24,12 @@ interface GenerateRequest {
   provider?: "gemini" | "groq" | "openrouter";
   /** Texto extraído de materiais de base enviados pelo professor (opcional). */
   sourceMaterial?: string;
+  /**
+   * Quando true E há material de base, TODAS as questões devem ser retiradas
+   * exclusivamente do material — nada de conhecimento geral. O professor
+   * escolhe essa opção no painel (botão "Somente questões do material").
+   */
+  strictMaterial?: boolean;
 }
 
 interface GeneratedObjective {
@@ -59,7 +65,7 @@ function errorResponse(message: string, status: number): Response {
   return jsonResponse({ error: message }, status);
 }
 
-function buildPrompt(req: GenerateRequest): string {
+export function buildPrompt(req: GenerateRequest): string {
   const difficultyMap: Record<string, string> = {
     facil: "Fácil",
     intermediaria: "Média",
@@ -76,8 +82,12 @@ function buildPrompt(req: GenerateRequest): string {
     })
     .join("\n");
 
-  const contentsText =
-    req.contents.length > 0
+  const sourceMaterial = (req.sourceMaterial ?? "").trim();
+  const strict = req.strictMaterial === true && sourceMaterial.length > 0;
+
+  const contentsText = strict
+    ? "As questões devem tratar SOMENTE dos assuntos presentes no material de base abaixo."
+    : req.contents.length > 0
       ? `Conteúdos a serem abordados: ${req.contents.join(", ")}`
       : "Conteúdos: geral da disciplina";
 
@@ -86,9 +96,10 @@ function buildPrompt(req: GenerateRequest): string {
       ? `\nEvite duplicar ou parafrasear estas questões já existentes:\n${req.existingQuestions.map((q) => `- ${q}`).join("\n")}`
       : "";
 
-  const sourceMaterial = (req.sourceMaterial ?? "").trim();
   const materialText = sourceMaterial
-    ? `\nMaterial de base (use apenas este conteúdo como fonte das questões, quando fornecido):\n${sourceMaterial.slice(0, 12000)}`
+    ? strict
+      ? `\nMaterial de base — FONTE ÚNICA E OBRIGATÓRIA das questões:\n${sourceMaterial.slice(0, 12000)}`
+      : `\nMaterial de base (use apenas este conteúdo como fonte das questões, quando fornecido):\n${sourceMaterial.slice(0, 12000)}`
     : "";
 
   return `Você é um professor de Odontologia criando questões para uma prova acadêmica.
@@ -105,7 +116,9 @@ ${avoidText}
 Regras:
 - Cada questão objetiva deve ter exatamente 5 alternativas (A, B, C, D, E), com apenas uma correta.
 - O enunciado deve ser claro, clinicamente relevante e no nível de dificuldade especificado.
-- Quando houver material de base, baseie as questões somente no conteúdo dele, sem inventar informações fora dele.
+${strict
+  ? "- REGRA OBRIGATÓRIA: todas as questões devem ser retiradas EXCLUSIVAMENTE do material de base abaixo. É proibido usar conhecimento geral ou qualquer informação que não esteja escrita no material. Cada enunciado, alternativa correta e justificativa deve corresponder a algo presente no material."
+  : "- Quando houver material de base, baseie as questões somente no conteúdo dele, sem inventar informações fora dele."}
 - Para objetivas, inclua uma justificativa explicando por que a alternativa correta está certa.
 - Para discursivas, inclua uma resposta esperada e critérios de correção.
 - Não altere a quantidade, dificuldade ou pontuação das questões.

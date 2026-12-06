@@ -192,6 +192,10 @@ export function QuestionGenerationPanel({
   const [materials, setMaterials] = useState<SourceMaterialFile[]>([]);
   const [extracting, setExtracting] = useState(false);
   const [materialError, setMaterialError] = useState<string | null>(null);
+
+  // Quando há material de base, as questões saem SOMENTE dele (regra do professor).
+  // O botão abaixo permite desativar e deixar a IA completar com conhecimento geral.
+  const [strictMaterial, setStrictMaterial] = useState(true);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const materialsRef = useRef<SourceMaterialFile[]>([]);
   materialsRef.current = materials;
@@ -677,6 +681,7 @@ export function QuestionGenerationPanel({
             questionItems: batch,
             existingQuestions: existingContents,
             provider,
+            strictMaterial,
             ...(batchMaterial ? { sourceMaterial: batchMaterial } : {}),
           },
         });
@@ -800,6 +805,7 @@ export function QuestionGenerationPanel({
           questionItems: [item],
           existingQuestions: existingContents,
           provider,
+          strictMaterial,
           ...(sourceMaterial ? { sourceMaterial } : {}),
         },
       });
@@ -1058,6 +1064,21 @@ export function QuestionGenerationPanel({
                 ? `Conteúdo total: ${totalMaterialChars.toLocaleString('pt-BR')} caracteres em ${materials.length} arquivo(s) — distribuído entre os lotes de geração, para que todos os arquivos sejam usados como fonte das questões.`
                 : `Total enviado à IA: até ${MAX_SOURCE_MATERIAL_CHARS.toLocaleString('pt-BR')} caracteres.`}
             </p>
+            <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-teal-200 bg-teal-50 p-3">
+              <input
+                type="checkbox"
+                checked={strictMaterial}
+                onChange={(e) => setStrictMaterial(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-teal-600"
+              />
+              <span>
+                <span className="block text-sm font-medium text-navy-900">Somente questões do material</span>
+                <span className="block text-xs text-navy-500">
+                  Ativado: todas as questões são retiradas apenas dos materiais enviados — nada de
+                  conhecimento geral. Desative para permitir que a IA complete com conhecimento da disciplina.
+                </span>
+              </span>
+            </label>
           </div>
         )}
       </div>
