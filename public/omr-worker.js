@@ -4,7 +4,11 @@
  *
  * FIX 1: QR Code detected on ORIGINAL image before perspective correction,
  *        then retried on corrected image as fallback.
- * FIX 2: gridTopOffset = mmToPx(88) to match omr-test-generator.ts layout.
+ * FIX 2 (2026-12-06): geometria medida do modelo oficial (a mesma de
+ *        omr-processor.ts): margens 17,9mm, topo da grade 119,9mm, linha de
+ *        cabeçalho 7,9mm, linhas 10mm, bolhas 6mm em colunas de 12,8mm,
+ *        tabelas 76mm com vão de 10mm, coluna Nº 12mm. A geometria antiga
+ *        (margem 14mm, grade a 104mm, linhas 12mm) lia fora das bolhas.
  * FIX 3: Adaptive brightness threshold — analyzes local contrast instead of
  *        fixed brightness < 100. Recognizes pencil 2B and pen marks.
  * FIX 4: QR preprocessing — grayscale, contrast enhancement, binarization
@@ -19,7 +23,7 @@
 
 const JSQR_URLS = ['/jsQR.js', 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'];
 const BUBBLE_LABELS = ['A', 'B', 'C', 'D', 'E'];
-const CARTAO_VERSION = '1.0';
+const CARTAO_VERSION = '2.0';
 const COLS = 2;
 
 let jsqrReady = null;
@@ -84,11 +88,12 @@ function detectQRInWorker(imageData, jsqrFn) {
   const w = imageData.width, h = imageData.height;
   const mmToPx = (mm) => (mm / 210) * w;
 
-  // QR is in the top-right corner: 28mm square, 14mm from right edge, 16mm from top
-  // Add margin to catch it even with slight perspective/rotation
-  const qrSize = mmToPx(28);
+  // QR is in the top-right of the sheet header: 20mm square, right edge at
+  // the content right edge (210 - 17.9mm), top at 6mm. Add margin to catch
+  // it even with slight perspective/rotation.
+  const qrSize = mmToPx(20);
   const margin = Math.round(mmToPx(10));
-  const qrX = Math.max(0, Math.round(w - mmToPx(14) - qrSize - margin));
+  const qrX = Math.max(0, Math.round(w - mmToPx(17.9) - qrSize - margin));
   const qrY = 0;
   const qrW = Math.min(w - qrX, Math.round(qrSize + margin * 2));
   const qrH = Math.min(h, Math.round(qrSize + margin * 2));
@@ -249,20 +254,25 @@ function upscaleImage(imageData, factor) {
 // Measures darkness relative to the local background, recognizing pencil 2B
 // and pen marks that may have brightness 100-160.
 
-function detectBubblesInWorker(imageData, objectiveCount, gridTopMm) {
-  const gridTop = gridTopMm || 88;
+function detectBubblesInWorker(imageData, objectiveCount) {
   const A4_W = imageData.width;
   const A4_H = imageData.height;
   const mmToPx = (mm) => (mm / 210) * A4_W;
-  const padLeft = mmToPx(14);
-  const padTop = mmToPx(16);
-  const contentWidth = A4_W - padLeft - mmToPx(14);
-  const gridTopOffset = mmToPx(gridTop);
-  const bubbleDiameter = mmToPx(7);
-  const bubbleSpacing = mmToPx(12);
-  const rowHeight = mmToPx(12);
-  const colGap = mmToPx(20);
-  const colWidth = (contentWidth - colGap) / 2;
+  // Layout constants — measured from the official institutional model
+  // (same as omr-processor.ts): side margins 17.9mm, table top 119.9mm,
+  // header row 7.9mm, data rows 10mm, tables 76mm wide with a 10mm gap,
+  // Nº column 12mm, bubbles 6mm centered in their 12.8mm column.
+  // The bubble center is the column center (spacing/2) and the row center
+  // (rowHeight/2) — not the bubble radius.
+  const padLeft = mmToPx(17.9);
+  const tableTopY = mmToPx(119.9);
+  const headerHeight = mmToPx(7.9);
+  const bubbleDiameter = mmToPx(6);
+  const bubbleSpacing = mmToPx(12.8);
+  const rowHeight = mmToPx(10);
+  const colGap = mmToPx(10);
+  const colWidth = mmToPx(76);
+  const qNumWidth = mmToPx(12);
   const perCol = Math.ceil(objectiveCount / COLS);
   const answers = [];
 
@@ -270,13 +280,12 @@ function detectBubblesInWorker(imageData, objectiveCount, gridTopMm) {
     const col = Math.floor(qIdx / perCol);
     const rowInCol = qIdx % perCol;
     const colX = padLeft + col * (colWidth + colGap);
-    const qNumWidth = mmToPx(10);
-    const bubblesStartX = colX + qNumWidth + (A4_W >= 1240 ? 8 : Math.round(8 * A4_W / 1240));
-    const rowY = padTop + gridTopOffset + rowInCol * rowHeight;
+    const bubblesStartX = colX + qNumWidth;
+    const rowTopY = tableTopY + headerHeight + rowInCol * rowHeight;
     const fillRatios = {};
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleDiameter / 2;
-      const by = rowY + bubbleDiameter / 2;
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = rowTopY + rowHeight / 2;
       fillRatios[BUBBLE_LABELS[bIdx]] = measureFillRatioAdaptive(imageData, bx, by, bubbleDiameter / 2, A4_W, A4_H);
     }
     const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
@@ -359,11 +368,13 @@ function drawAnnotationsInWorker(imageData, answers, objectiveCount) {
   const annotated = new ImageData(new Uint8ClampedArray(imageData.data), A4_W, A4_H);
   const data = annotated.data;
   const mmToPx = (mm) => (mm / 210) * A4_W;
-  const padLeft = mmToPx(14), padTop = mmToPx(16);
-  const contentWidth = A4_W - padLeft - mmToPx(14);
-  const gridTopOffset = mmToPx(88);
-  const bubbleDiameter = mmToPx(7), bubbleSpacing = mmToPx(12), rowHeight = mmToPx(12), colGap = mmToPx(20);
-  const colWidth = (contentWidth - colGap) / 2;
+  // Same measured model geometry as detectBubblesInWorker above.
+  const padLeft = mmToPx(17.9);
+  const tableTopY = mmToPx(119.9);
+  const headerHeight = mmToPx(7.9);
+  const bubbleDiameter = mmToPx(6), bubbleSpacing = mmToPx(12.8), rowHeight = mmToPx(10), colGap = mmToPx(10);
+  const colWidth = mmToPx(76);
+  const qNumWidth = mmToPx(12);
   const perCol = Math.ceil(objectiveCount / COLS);
   function drawCircle(cx, cy, radius, r, g, b, alpha) {
     const rSq = radius * radius;
@@ -383,12 +394,11 @@ function drawAnnotationsInWorker(imageData, answers, objectiveCount) {
     const col = Math.floor((ans.questionNumber - 1) / perCol);
     const row = (ans.questionNumber - 1) % perCol;
     const colX = padLeft + col * (colWidth + colGap);
-    const qNumWidth = mmToPx(10);
-    const bubblesStartX = colX + qNumWidth + (A4_W >= 1240 ? 8 : Math.round(8 * A4_W / 1240));
-    const rowY = padTop + gridTopOffset + row * rowHeight;
+    const bubblesStartX = colX + qNumWidth;
+    const rowTopY = tableTopY + headerHeight + row * rowHeight;
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleDiameter / 2;
-      const by = rowY + bubbleDiameter / 2;
+      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = rowTopY + rowHeight / 2;
       let r = 200, g = 200, b = 200, alpha = 0.6;
       if (ans.selectedLabel === BUBBLE_LABELS[bIdx]) {
         if (ans.status === 'filled') { r = 0; g = 180; b = 0; alpha = 0.8; }
@@ -489,10 +499,10 @@ self.onmessage = function (e) {
       sendProgress('bubbles', 'Lendo bolhas');
       let answers, usedImage;
       if (workingImageData !== imageData) {
-        answers = detectBubblesInWorker(workingImageData, objectiveCount, 88);
+        answers = detectBubblesInWorker(workingImageData, objectiveCount);
         usedImage = 'corrected';
       } else {
-        answers = detectBubblesInWorker(imageData, objectiveCount, 88);
+        answers = detectBubblesInWorker(imageData, objectiveCount);
         usedImage = 'original';
       }
 

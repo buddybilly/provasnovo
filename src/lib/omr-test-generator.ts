@@ -262,7 +262,7 @@ export function generateTestCard(
   drawCornerMarker(ctx, 'br');
 
   // QR Code
-  const qrPayload = `ODONTOPROVAS|exam=${examId}|v=1.0`;
+  const qrPayload = `ODONTOPROVAS|exam=${examId}|v=2.0`;
   const qrX = PAGE_W - PAD_LEFT - QR_PX - MM_TO_PX(2);
   const qrY = PAD_TOP;
   // White background for QR
@@ -283,7 +283,7 @@ export function generateTestCard(
   ctx.lineWidth = 1.5;
   ctx.strokeRect(PAD_LEFT, idBarY, PAGE_W - 2 * PAD_LEFT, MM_TO_PX(8));
   const shortId = examId.slice(0, 8).toUpperCase();
-  drawText(ctx, `Avaliação: ${shortId}  |  Modelo: v1.0  |  Objetivas: ${objectiveCount}`,
+  drawText(ctx, `Avaliação: ${shortId}  |  Modelo: v2.0  |  Objetivas: ${objectiveCount}`,
     PAD_LEFT + MM_TO_PX(2), idBarY + MM_TO_PX(5), `${MM_TO_PX(3)}px Courier New`, '#000');
 
   // Student info
@@ -374,7 +374,7 @@ export function generateTestCard(
   ctx.moveTo(PAD_LEFT + MM_TO_PX(28), footerY + MM_TO_PX(5));
   ctx.lineTo(PAD_LEFT + MM_TO_PX(80), footerY + MM_TO_PX(5));
   ctx.stroke();
-  drawText(ctx, `Modelo v1.0 · ID: ${shortId}`, PAGE_W - PAD_LEFT - MM_TO_PX(40), footerY + MM_TO_PX(5), `${MM_TO_PX(3)}px Arial`, '#333');
+  drawText(ctx, `Modelo v2.0 · ID: ${shortId}`, PAGE_W - PAD_LEFT - MM_TO_PX(40), footerY + MM_TO_PX(5), `${MM_TO_PX(3)}px Arial`, '#333');
 
   // Apply distortions
   return applyDistortions(canvas, distortion);
