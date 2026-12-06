@@ -129,7 +129,7 @@ function normalizeQuestion(raw: Record<string, unknown>, expectedItem?: Question
 interface BatchProgress {
   current: number;
   total: number;
-  phase: 'generating' | 'idle';
+  phase: 'generating' | 'waiting' | 'idle';
 }
 
 export function QuestionGenerationPanel({
@@ -641,6 +641,13 @@ export function QuestionGenerationPanel({
     try {
       for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
         const batch = batches[batchIdx];
+        // Pausa entre lotes: o plano gratuito do Groq limita a 8000 tokens/min
+        // e cada lote usa ~5000 tokens. Sem a pausa, os lotes seguintes caem
+        // no rate limit (429) e a geração fica parcial (3 de 24 em 06/12).
+        if (batchIdx > 0) {
+          setBatchProgress({ current: batchIdx + 1, total: totalBatches, phase: 'waiting' });
+          await new Promise((resolve) => setTimeout(resolve, 20000));
+        }
         setBatchProgress({ current: batchIdx + 1, total: totalBatches, phase: 'generating' });
 
         const existingContents = [
@@ -1240,7 +1247,9 @@ export function QuestionGenerationPanel({
           <p className="mt-3 text-sm font-medium text-navy-700">
             {batchProgress.phase === 'generating' && batchProgress.total > 0
               ? `Gerando lote ${batchProgress.current} de ${batchProgress.total}...`
-              : 'A IA está gerando as questões...'}
+              : batchProgress.phase === 'waiting' && batchProgress.total > 0
+                ? `Aguardando o limite da IA antes do lote ${batchProgress.current} de ${batchProgress.total}...`
+                : 'A IA está gerando as questões...'}
           </p>
           <p className="mt-1 text-xs text-navy-400">
             {generated.length} de {aiItems.length} questões geradas

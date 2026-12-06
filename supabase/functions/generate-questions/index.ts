@@ -227,9 +227,14 @@ async function callGroq(prompt: string, model: string): Promise<{ questions: Gen
   const url = "https://api.groq.com/openai/v1/chat/completions";
 
   let lastError = "";
-  // Até 3 tentativas: limite de requisições (429) e erros transitórios (5xx)
-  // derrubavam o lote inteiro sem retry, ao contrário do Gemini.
-  for (let attempt = 0; attempt < 3; attempt++) {
+  // Até 4 tentativas: o plano gratuito do Groq limita a 8000 tokens/min e
+  // cada lote pede ~5000 tokens, então 429 em rajada é esperado. O erro 429
+  // do Groq informa em quantos segundos tentar de novo ("try again in 9.435s"):
+  // respeitar esse tempo é o que faz o lote passar na nova tentativa.
+  // Antes o retry esperava só 2s/4s e falhava sempre dentro da mesma janela.
+  let waitMs = 0;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    waitMs = 0;
     try {
       const response = await fetch(url, {
         method: "POST",
@@ -256,15 +261,24 @@ async function callGroq(prompt: string, model: string): Promise<{ questions: Gen
         if (response.status !== 429 && response.status < 500) {
           throw new Error(lastError);
         }
+        if (response.status === 429) {
+          const m = errText.match(/try again in ([\d.]+)s/i);
+          const secs = m ? parseFloat(m[1]) : 10;
+          waitMs = Math.min(30000, Math.ceil(secs + 2) * 1000);
+        } else {
+          waitMs = 5000 * (attempt + 1);
+        }
       } else {
         const data = await response.json();
         const content = data.choices?.[0]?.message?.content;
         if (!content) {
           lastError = "Resposta vazia do Groq";
+          waitMs = 5000 * (attempt + 1);
         } else {
           const parsed = JSON.parse(content);
           if (!parsed.questions || !Array.isArray(parsed.questions)) {
             lastError = "Formato de resposta inválido do Groq";
+            waitMs = 5000 * (attempt + 1);
           } else {
             return { questions: parsed.questions as GeneratedQuestion[] };
           }
@@ -274,10 +288,11 @@ async function callGroq(prompt: string, model: string): Promise<{ questions: Gen
       // Erro de rede ou JSON inválido (resposta cortada): tenta de novo.
       if (err instanceof Error && err.message.startsWith("Groq API error")) throw err;
       lastError = err instanceof Error ? err.message : "Erro desconhecido do Groq";
+      if (!waitMs) waitMs = 5000 * (attempt + 1);
     }
 
-    if (attempt < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
+    if (attempt < 3 && waitMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
 
