@@ -137,6 +137,16 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     };
   }, [cameraStream]);
 
+  // Attach the camera stream to the video element once the modal renders.
+  // startCamera runs before the modal exists, so videoRef is null there and
+  // the stream would never reach the <video> (black camera screen).
+  useEffect(() => {
+    if (cameraActive && cameraStream && videoRef.current) {
+      videoRef.current.srcObject = cameraStream;
+      videoRef.current.play().catch(() => {});
+    }
+  }, [cameraActive, cameraStream]);
+
   const objectiveQuestions = useMemo(
     () => pdfData?.questions.filter((q) => q.question_type === 'objetiva') ?? [],
     [pdfData],

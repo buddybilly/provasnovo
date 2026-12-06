@@ -41,6 +41,7 @@ type Props = {
 
 export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
   const [running, setRunning] = useState(false);
+  const [progressLabel, setProgressLabel] = useState('');
   const [currentIdx, setCurrentIdx] = useState(-1);
   const [results, setResults] = useState<TestResult[]>([]);
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
@@ -78,7 +79,7 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
       // Run through the real OMR pipeline
       let omrResult: OmrResult;
       try {
-        omrResult = await processAnswerCard(img, scenario.objectiveCount);
+        omrResult = await processAnswerCard(img, scenario.objectiveCount, (prog) => setProgressLabel(prog.label));
       } catch (err) {
         allResults.push({
           scenario,
@@ -119,6 +120,7 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
       setResults([...allResults]);
     }
 
+    setProgressLabel('');
     setRunning(false);
     setCurrentIdx(-1);
   }, [scenarios]);
@@ -193,6 +195,13 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
             </button>
           </div>
         </div>
+
+        {running && progressLabel && (
+          <p className="mt-3 text-sm text-navy-600" aria-live="polite">
+            Teste {currentIdx + 1}/{totalTests} — {progressLabel}…
+            {currentIdx === 0 && ' (na primeira vez o celular baixa a biblioteca de leitura; pode levar até ~15s e não travou)'}
+          </p>
+        )}
 
         {/* Progress */}
         {completedTests > 0 && (
