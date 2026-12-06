@@ -196,13 +196,14 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
     if (!form.discipline_id) errors.discipline_id = 'Selecione a disciplina.';
     if (!form.semester.trim()) errors.semester = 'Informe o semestre.';
     if (!form.institution_id) errors.institution_id = 'Selecione a instituição.';
-    if (!form.class_id) errors.class_id = 'Selecione a turma.';
     if (!form.exam_date) errors.exam_date = 'Informe a data da prova.';
     if (!form.professor_name.trim()) errors.professor_name = 'Informe o nome do professor.';
 
     const maxScoreNum = parseFloat(form.max_score);
     if (!form.max_score || isNaN(maxScoreNum) || maxScoreNum <= 0) {
       errors.max_score = 'Informe uma nota máxima válida.';
+    } else if (maxScoreNum > 6000) {
+      errors.max_score = 'A nota máxima é de até 6000 pontos.';
     }
 
     setFieldErrors(errors);
@@ -434,7 +435,7 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
           </div>
 
           <div>
-            <label className="label-field" htmlFor="class">Turma *</label>
+            <label className="label-field" htmlFor="class">Turma <span className="font-normal text-navy-400">(opcional — pode deixar em branco)</span></label>
             <select
               id="class"
               value={form.class_id}
@@ -444,7 +445,7 @@ export function CreateExamPage({ examId, onNavigate, onExamSaved, onEditIdentifi
               }}
               className={`input-field ${fieldErrors.class_id ? 'border-red-400 focus:border-red-400 focus:ring-red-400/20' : ''}`}
             >
-              <option value="">Selecione...</option>
+              <option value="">Sem turma — deixar em branco</option>
               {classes.map((c) => (
                 <option key={c.id} value={c.id}>{c.name}</option>
               ))}
