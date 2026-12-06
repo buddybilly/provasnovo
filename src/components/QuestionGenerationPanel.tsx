@@ -25,6 +25,7 @@ import { loadSettings, saveSettings, PROVIDER_LABELS, type AiProvider } from '@/
 import {
   extractTextFromFile,
   combineSourceMaterial,
+  splitSourceMaterialForBatches,
   kindFromFileName,
   kindLabel,
   MAX_SOURCE_MATERIAL_CHARS,
@@ -513,6 +514,11 @@ export function QuestionGenerationPanel({
     [materials],
   );
 
+  const totalMaterialChars = useMemo(
+    () => materials.reduce((sum, f) => sum + f.charCount, 0),
+    [materials],
+  );
+
   const handleMaterialFiles = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
     setExtracting(true);
@@ -637,6 +643,10 @@ export function QuestionGenerationPanel({
     const batches = createBatches(aiItems);
     const totalBatches = batches.length;
     const allGenerated: GeneratedQuestion[] = [];
+    // O material é distribuído entre os lotes: cada lote recebe um trecho
+    // diferente do conteúdo, para que todos os arquivos sejam usados como
+    // fonte das questões (antes, só os primeiros 12000 caracteres chegavam).
+    const materialChunks = splitSourceMaterialForBatches(materialsRef.current, totalBatches);
 
     try {
       for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
@@ -655,6 +665,9 @@ export function QuestionGenerationPanel({
           ...allGenerated.map((q) => q.content),
         ];
 
+        const batchMaterial =
+          materialChunks.length > 0 ? materialChunks[batchIdx % materialChunks.length] : '';
+
         const { data, error: invokeError } = await supabase.functions.invoke('generate-questions', {
           body: {
             examId,
@@ -664,7 +677,7 @@ export function QuestionGenerationPanel({
             questionItems: batch,
             existingQuestions: existingContents,
             provider,
-            ...(sourceMaterial ? { sourceMaterial } : {}),
+            ...(batchMaterial ? { sourceMaterial: batchMaterial } : {}),
           },
         });
 
@@ -1041,8 +1054,9 @@ export function QuestionGenerationPanel({
               </div>
             ))}
             <p className="text-xs text-navy-400">
-              Total enviado à IA: até {MAX_SOURCE_MATERIAL_CHARS.toLocaleString('pt-BR')} caracteres
-              {materials.length > 1 ? ' (somando todos os arquivos, na ordem enviada)' : ''}.
+              {totalMaterialChars > MAX_SOURCE_MATERIAL_CHARS
+                ? `Conteúdo total: ${totalMaterialChars.toLocaleString('pt-BR')} caracteres em ${materials.length} arquivo(s) — distribuído entre os lotes de geração, para que todos os arquivos sejam usados como fonte das questões.`
+                : `Total enviado à IA: até ${MAX_SOURCE_MATERIAL_CHARS.toLocaleString('pt-BR')} caracteres.`}
             </p>
           </div>
         )}

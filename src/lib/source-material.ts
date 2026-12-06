@@ -43,6 +43,73 @@ export function combineSourceMaterial(files: SourceMaterialFile[]): string {
     .join('\n\n');
 }
 
+/**
+ * Divide o material combinado em trechos, um por lote de geração, para que
+ * todo o conteúdo enviado seja usado. Antes, o texto combinado era cortado
+ * em MAX_SOURCE_MATERIAL_CHARS e só o começo do primeiro arquivo chegava à
+ * IA — os demais arquivos eram ignorados e as questões não vinham dos
+ * materiais. Se o material total couber no limite, todos os lotes recebem o
+ * texto completo; senão, cada lote recebe um trecho diferente do conteúdo,
+ * cortado em quebra de parágrafo, linha, frase ou palavra, perto do ponto
+ * ideal para manter os trechos equilibrados. Nenhum trecho passa de
+ * MAX_SOURCE_MATERIAL_CHARS. (Se o total passar de lotes × 12000
+ * caracteres, o excedente final não é enviado.)
+ */
+export function splitSourceMaterialForBatches(files: SourceMaterialFile[], batchCount: number): string[] {
+  const combined = combineSourceMaterial(files);
+  if (!combined) return [];
+  if (combined.length <= MAX_SOURCE_MATERIAL_CHARS || batchCount <= 1) {
+    return [combined.slice(0, MAX_SOURCE_MATERIAL_CHARS)];
+  }
+  const total = combined.length;
+  const part = total / batchCount;
+  const tolerance = Math.max(1000, part * 0.4);
+  const chunks: string[] = [];
+  let start = 0;
+  for (let i = 0; i < batchCount; i++) {
+    if (start >= total) break;
+    if (i === batchCount - 1) {
+      chunks.push(combined.slice(start, start + MAX_SOURCE_MATERIAL_CHARS));
+      break;
+    }
+    const idealEnd = Math.round(part * (i + 1));
+    const maxEnd = Math.min(start + MAX_SOURCE_MATERIAL_CHARS, total);
+    const cut = findCutPoint(combined, start, idealEnd, maxEnd, tolerance);
+    chunks.push(combined.slice(start, cut).trim());
+    start = cut;
+  }
+  return chunks.filter((c) => c.length > 0);
+}
+
+function findCutPoint(
+  text: string,
+  start: number,
+  idealEnd: number,
+  maxEnd: number,
+  tolerance: number,
+): number {
+  const lo = start + 500;
+  for (const sep of ['\n\n', '\n', '. ', ' ']) {
+    let best = -1;
+    let bestDist = Infinity;
+    const consider = (pos: number) => {
+      if (pos > start && pos >= lo && pos <= maxEnd) {
+        const d = Math.abs(pos - idealEnd);
+        if (d < bestDist) {
+          best = pos;
+          bestDist = d;
+        }
+      }
+    };
+    const before = text.lastIndexOf(sep, Math.min(idealEnd, maxEnd));
+    if (before >= 0) consider(before + sep.length);
+    const after = text.indexOf(sep, Math.min(idealEnd, maxEnd));
+    if (after !== -1) consider(after + sep.length);
+    if (best !== -1 && bestDist <= tolerance) return best;
+  }
+  return Math.min(Math.max(idealEnd, start + 1), maxEnd);
+}
+
 async function extractPdfText(arrayBuffer: ArrayBuffer): Promise<string> {
   const pdfjs = await import('pdfjs-dist');
   const pdfjsLib = pdfjs as unknown as {
