@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
+import { downloadExamPdf } from '@/lib/exam-pdf-download';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import {
   FileText,
@@ -16,6 +17,7 @@ import {
   Bot,
   ArrowRight,
   Printer,
+  Download,
   Loader2,
   PackageCheck,
   Eye,
@@ -45,6 +47,9 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
   const [printData, setPrintData] = useState<PdfExamData | null>(null);
   const [loadingPrint, setLoadingPrint] = useState(false);
   const [printError, setPrintError] = useState<string | null>(null);
+  const [printMode, setPrintMode] = useState<'print' | 'download'>('print');
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const pdfRootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     async function loadStats() {
@@ -104,7 +109,8 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
     loadDelivered();
   }, [tab]);
 
-  async function handlePrint(exam: Exam) {
+  async function loadExamForOutput(exam: Exam, mode: 'print' | 'download') {
+    setPrintMode(mode);
     setPrintExam(exam);
     setPrintData(null);
     setPrintError(null);
@@ -118,18 +124,44 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
       }
       setPrintData(data);
     } catch (err) {
-      setPrintError(err instanceof Error ? err.message : 'Erro ao carregar a avaliação para impressão.');
+      setPrintError(err instanceof Error ? err.message : 'Erro ao carregar a avaliação.');
     } finally {
       setLoadingPrint(false);
     }
   }
 
-  // Abre a impressão (sempre em PDF: no diálogo, escolha "Salvar como PDF") assim que a prévia carrega.
+  async function handlePrint(exam: Exam) {
+    await loadExamForOutput(exam, 'print');
+  }
+
+  async function handleDownload(exam: Exam) {
+    await loadExamForOutput(exam, 'download');
+  }
+
+  async function downloadLoadedPdf() {
+    if (!printExam || !pdfRootRef.current || downloadingPdf) return;
+    setDownloadingPdf(true);
+    try {
+      const safeName = printExam.name.replace(/[^\wÀ-ÿ-]+/g, '_').replace(/_+/g, '_');
+      await downloadExamPdf(pdfRootRef.current, `${safeName}.pdf`);
+    } catch (err) {
+      setPrintError(err instanceof Error ? err.message : 'Erro ao gerar o PDF para download.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }
+
+  // Depois que a prévia carrega: no modo impressão, abre o diálogo (sempre
+  // em PDF: escolha "Salvar como PDF"); no modo download, gera o arquivo.
   useEffect(() => {
     if (!printData) return;
+    if (printMode === 'download') {
+      const t = setTimeout(() => { void downloadLoadedPdf(); }, 400);
+      return () => clearTimeout(t);
+    }
     const t = setTimeout(() => window.print(), 400);
     return () => clearTimeout(t);
-  }, [printData]);
+  }, [printData, printMode]);
 
   const disciplineName = (id: string | null) =>
     id ? disciplines.find((d) => d.id === id)?.name ?? '—' : '—';
@@ -322,19 +354,35 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
                         <strong className="text-navy-900">{Number(exam.max_score)}</strong>
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => handlePrint(exam)}
-                      disabled={loadingPrint && printExam?.id === exam.id}
-                      className="btn-primary shrink-0"
-                    >
-                      {loadingPrint && printExam?.id === exam.id ? (
-                        <Loader2 size={18} className="animate-spin" />
-                      ) : (
-                        <Printer size={18} />
-                      )}
-                      Imprimir PDF
-                    </button>
+                    <div className="flex shrink-0 flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handlePrint(exam)}
+                        disabled={loadingPrint && printExam?.id === exam.id}
+                        className="btn-primary"
+                      >
+                        {loadingPrint && printExam?.id === exam.id && printMode === 'print' ? (
+                          <Loader2 size={18} className="animate-spin" />
+                        ) : (
+                          <Printer size={18} />
+                        )}
+                        Imprimir PDF
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownload(exam)}
+                        disabled={(loadingPrint || downloadingPdf) && printExam?.id === exam.id}
+                        className="btn-secondary"
+                      >
+                        {((loadingPrint && printMode === 'download') || downloadingPdf) &&
+                        printExam?.id === exam.id ? (
+                          <Loader2 size={18} className="animate-spin" />
+                        ) : (
+                          <Download size={18} />
+                        )}
+                        Baixar PDF
+                      </button>
+                    </div>
                   </div>
                 </div>
               ))}
@@ -357,9 +405,22 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
                   <Printer size={18} />
                   Imprimir / Salvar PDF novamente
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void downloadLoadedPdf()}
+                  disabled={downloadingPdf}
+                  className="btn-secondary"
+                >
+                  {downloadingPdf ? (
+                    <Loader2 size={18} className="animate-spin" />
+                  ) : (
+                    <Download size={18} />
+                  )}
+                  Baixar PDF
+                </button>
               </div>
               <div className="pdf-preview-container">
-                <ExamPdfDocument data={printData} docType="prova" />
+                <ExamPdfDocument ref={pdfRootRef} data={printData} docType="prova" />
               </div>
             </div>
           )}
