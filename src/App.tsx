@@ -17,6 +17,7 @@ import { ReportsPage } from '@/pages/ReportsPage';
 import { PdfCenterPage } from '@/pages/PdfCenterPage';
 import { InstitutionHeaderPage } from '@/pages/InstitutionHeaderPage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { UsersPage } from '@/pages/UsersPage';
 import { Loader2 } from 'lucide-react';
 import { ErrorBoundary } from '@/components/ErrorBoundary';
 
@@ -230,6 +231,8 @@ function AppContent() {
         return <InstitutionHeaderPage />;
       case 'configuracoes':
         return <SettingsPage />;
+      case 'usuarios':
+        return <UsersPage />;
       default:
         return <DashboardPage onNavigate={navigate} />;
     }
@@ -259,6 +262,7 @@ function AppContent() {
     pdfs: 'Central de PDFs',
     cabecalho: 'Cabeçalho institucional',
     configuracoes: 'Configurações',
+    usuarios: 'Usuários',
   };
 
   return (

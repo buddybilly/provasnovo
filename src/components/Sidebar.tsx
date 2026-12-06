@@ -13,6 +13,7 @@ import {
   FileDown,
   Building2,
   Settings,
+  UserPlus,
   LogOut,
   X,
   Menu,
@@ -35,7 +36,8 @@ export type NavKey =
   | 'relatorios'
   | 'pdfs'
   | 'cabecalho'
-  | 'configuracoes';
+  | 'configuracoes'
+  | 'usuarios';
 
 type NavItem = {
   key: NavKey;
@@ -63,6 +65,7 @@ const navItems: NavItem[] = [
   { key: 'cabecalho', label: 'Cabeçalho institucional', icon: Building2, group: 'Documentos' },
 
   { key: 'configuracoes', label: 'Configurações', icon: Settings, group: 'Sistema' },
+  { key: 'usuarios', label: 'Usuários', icon: UserPlus, group: 'Sistema' },
 ];
 
 type Props = {
