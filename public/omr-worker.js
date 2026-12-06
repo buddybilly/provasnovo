@@ -326,18 +326,23 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
   }
   if (brightnessValues.length === 0) return 0;
 
-  // Pass 2: sample the local background (ring around the bubble)
-  const bgR = r * 1.8;
-  const bgX0 = Math.max(0, Math.floor(cx - bgR));
-  const bgY0 = Math.max(0, Math.floor(cy - bgR));
-  const bgX1 = Math.min(canvasW, Math.ceil(cx + bgR));
-  const bgY1 = Math.min(canvasH, Math.ceil(cy + bgR));
+  // Pass 2: sample the local background from a ring OUTSIDE the bubble
+  // (1.3x-2.0x the bubble radius). The old ring (0.7x-1.26x) overlapped the
+  // bubble itself, so a filled bubble dragged its own background average
+  // down and the threshold collapsed to 80 — pencil marks (~100-140)
+  // were missed and every answer read as blank.
+  const bgInner = radius * 1.3;
+  const bgOuter = radius * 2.0;
+  const bgX0 = Math.max(0, Math.floor(cx - bgOuter));
+  const bgY0 = Math.max(0, Math.floor(cy - bgOuter));
+  const bgX1 = Math.min(canvasW, Math.ceil(cx + bgOuter));
+  const bgY1 = Math.min(canvasH, Math.ceil(cy + bgOuter));
   const bgBrightness = [];
   for (let py = bgY0; py < bgY1; py++) {
     for (let px = bgX0; px < bgX1; px++) {
       const dx = px - cx, dy = py - cy;
       const distSq = dx * dx + dy * dy;
-      if (distSq < r * r || distSq > bgR * bgR) continue;
+      if (distSq < bgInner * bgInner || distSq > bgOuter * bgOuter) continue;
       const idx = (py * canvasW + px) * 4;
       const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
       bgBrightness.push(brightness);

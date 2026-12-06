@@ -380,14 +380,16 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
       {discursiveQuestions.length > 0 && (
         <div className="omr-sheet-discursive">
           <p className="omr-sheet-discursive-title">QUESTÕES DISCURSIVAS</p>
-          {discursiveQuestions.map((q, i) => (
-            <p key={q.id} className="omr-sheet-discursive-row">
-              Questão {discursiveStart + i + 1} – {fmt(q.exam_score)} pontos
-              <span className="omr-sheet-discursive-nota">
-                Nota: <span className="omr-sheet-discursive-line" />
-              </span>
-            </p>
-          ))}
+          <div className={discursiveQuestions.length > 2 ? 'omr-sheet-discursive-grid' : undefined}>
+            {discursiveQuestions.map((q, i) => (
+              <p key={q.id} className="omr-sheet-discursive-row">
+                Questão {discursiveStart + i + 1} – {fmt(q.exam_score)} pontos
+                <span className="omr-sheet-discursive-nota">
+                  Nota: <span className="omr-sheet-discursive-line" />
+                </span>
+              </p>
+            ))}
+          </div>
         </div>
       )}
 

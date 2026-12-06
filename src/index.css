@@ -105,7 +105,7 @@
    bolhas a cada 12,8mm, tabelas de 76mm com 10mm entre elas.
    Não altere essas medidas sem atualizar o processador (omr-processor.ts). */
 .omr-page {
-  padding: 16mm 17.9mm 12mm;
+  padding: 16mm 17.9mm 6mm;
 }
 .omr-sheet-head {
   height: 104mm;
@@ -225,24 +225,34 @@
   box-sizing: border-box;
 }
 .omr-sheet-attention {
-  margin: 7mm 0 4mm;
-  font-size: 12px;
-  line-height: 1.25;
+  margin: 3mm 0 2mm;
+  font-size: 11px;
+  line-height: 1.15;
 }
 .omr-sheet-attention p { margin: 0 0 2px; }
 .omr-sheet-attention-title { font-weight: bold; }
-.omr-sheet-discursive { margin: 0 0 6mm; }
+.omr-sheet-discursive { margin: 0 0 2mm; }
 .omr-sheet-discursive-title {
   font-weight: bold;
-  font-size: 13px;
-  margin: 0 0 3mm;
+  font-size: 12px;
+  margin: 0 0 2mm;
 }
 .omr-sheet-discursive-row {
-  font-size: 12px;
-  margin: 0 0 3mm;
+  font-size: 11px;
+  margin: 0 0 1mm;
   display: flex;
   gap: 8px;
   align-items: flex-end;
+}
+/* Provas com mais de 2 discursivas: linhas em 2 colunas, para a folha
+   continuar cabendo numa única página A4 (o modelo oficial tem só 2). */
+.omr-sheet-discursive-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 10mm;
+}
+.omr-sheet-discursive-grid .omr-sheet-discursive-line {
+  width: 20mm;
 }
 .omr-sheet-discursive-nota {
   margin-left: auto;
@@ -260,8 +270,8 @@
   display: flex;
   justify-content: space-between;
   border-top: 1px solid #999;
-  margin-top: 8mm;
-  padding-top: 2mm;
+  margin-top: 3mm;
+  padding-top: 1mm;
   font-size: 10px;
   color: #555;
 }
@@ -574,8 +584,12 @@
 }
 .omr-corner-tl { top: 6mm; left: 5mm; }
 .omr-corner-tr { top: 6mm; right: 5mm; }
-.omr-corner-bl { bottom: 6mm; left: 5mm; }
-.omr-corner-br { bottom: 6mm; right: 5mm; }
+/* Marcadores inferiores ancorados a 275mm do topo (e não a 6mm do fim do
+   conteúdo): numa folha A4 de 297mm ficam exatamente a 6mm da borda inferior,
+   mas nunca caem na página seguinte quando a prova tem muitas questões
+   (o modelo oficial tem 16 objetivas; provas com 20 estouravam a página). */
+.omr-corner-bl { top: 275mm; left: 5mm; }
+.omr-corner-br { top: 275mm; right: 5mm; }
 
 .omr-corner-inner {
   position: absolute;

@@ -584,18 +584,23 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     }
     if (brightnessValues.length === 0) return 0;
 
-    // Sample local background from a ring around the bubble
-    const bgR = r * 1.8;
-    const bgX0 = Math.max(0, Math.floor(bx - bgR));
-    const bgY0 = Math.max(0, Math.floor(by - bgR));
-    const bgX1 = Math.min(A4_W, Math.ceil(bx + bgR));
-    const bgY1 = Math.min(A4_H, Math.ceil(by + bgR));
+    // Sample local background from a ring OUTSIDE the bubble (1.3x-2.0x the
+    // bubble radius). The old ring (0.7x-1.26x) overlapped the bubble itself,
+    // so a filled bubble dragged its own background average down and the
+    // threshold collapsed to 80 — pencil marks (~100-140) were missed and
+    // every answer read as blank.
+    const bgInner = (bubbleDiameter / 2) * 1.3;
+    const bgOuter = (bubbleDiameter / 2) * 2.0;
+    const bgX0 = Math.max(0, Math.floor(bx - bgOuter));
+    const bgY0 = Math.max(0, Math.floor(by - bgOuter));
+    const bgX1 = Math.min(A4_W, Math.ceil(bx + bgOuter));
+    const bgY1 = Math.min(A4_H, Math.ceil(by + bgOuter));
     let bgSum = 0, bgCount = 0;
     for (let py = bgY0; py < bgY1; py++) {
       for (let px = bgX0; px < bgX1; px++) {
         const dx = px - bx, dy = py - by;
         const distSq = dx * dx + dy * dy;
-        if (distSq < r * r || distSq > bgR * bgR) continue;
+        if (distSq < bgInner * bgInner || distSq > bgOuter * bgOuter) continue;
         const dataIdx = ((py - regionY) * regionW + (px - regionX)) * 4;
         if (dataIdx < 0 || dataIdx + 2 >= gridData.length) continue;
         const brightness = (gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3;
