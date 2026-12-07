@@ -119,7 +119,7 @@ declare global {
 const OPENCV_URL = 'https://docs.opencv.org/4.x/opencv.js';
 const OPENCV_TIMEOUT_MS = 15000;
 
-let cvLoadingPromise: Promise<unknown> | null = null;
+let cvLoadingPromise: Promise<{ module: CvModule }> | null = null;
 
 // Check if OpenCV.js runtime is fully initialized by creating + deleting a test Mat.
 // `cv.Mat` can exist as a function before WASM is ready, but `new cv.Mat()` throws
@@ -135,10 +135,19 @@ function isCvReady(cv: Record<string, unknown>): boolean {
   }
 }
 
-function loadOpenCV(): Promise<unknown> {
+// NEVER resolve a Promise with the raw cv Module object: Emscripten's Module
+// is a thenable (it defines `.then` for onRuntimeInitialized). Resolving a
+// promise with it makes the promise machinery call cv.then(resolve), which
+// calls resolve(cv) again — an infinite microtask loop: the pipeline stalls
+// forever (and the page eventually OOM-crashes). Verified 2026-12-07:
+// `Promise.resolve(cv)` and `await cv` never settle, while a plain wrapper
+// object settles immediately. So loadOpenCV resolves with { module } and
+// callers unwrap it AFTER the await — never return the raw Module from an
+// async function either (same assimilation trap).
+function loadOpenCV(): Promise<{ module: CvModule }> {
   const cv = window.cv as Record<string, unknown> | undefined;
   if (cv && typeof cv === 'object' && isCvReady(cv)) {
-    return Promise.resolve(cv);
+    return Promise.resolve({ module: cv as CvModule });
   }
 
   if (cvLoadingPromise) return cvLoadingPromise;
@@ -165,7 +174,7 @@ function loadOpenCV(): Promise<unknown> {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve(cvObj);
+      resolve({ module: cvObj as CvModule });
     };
 
     // 15-second timeout — prevents indefinite hang if WASM never initializes
@@ -591,6 +600,11 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
 
   const effectiveRadius = Math.max(3, (bubbleDiameter / 2) * 0.7);
 
+  // Region bounds must cover not only the 0.7R sample discs but also the
+  // 0.7R–0.90R ring measure and the 1.3R–2.0R background ring, so edge
+  // bubbles are measured on complete rings instead of clipped ones.
+  const measureOuter = (bubbleDiameter / 2) * 2.0;
+
   // First pass: compute all bubble center positions + grid bounding box
   type BubblePos = { qIdx: number; bIdx: number; bx: number; by: number };
   const positions: BubblePos[] = [];
@@ -607,10 +621,10 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
       const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
       const by = rowTopY + rowHeight / 2;
       positions.push({ qIdx, bIdx, bx, by });
-      minX = Math.min(minX, bx - effectiveRadius);
-      minY = Math.min(minY, by - effectiveRadius);
-      maxX = Math.max(maxX, bx + effectiveRadius);
-      maxY = Math.max(maxY, by + effectiveRadius);
+      minX = Math.min(minX, bx - measureOuter);
+      minY = Math.min(minY, by - measureOuter);
+      maxX = Math.max(maxX, bx + measureOuter);
+      maxY = Math.max(maxY, by + measureOuter);
     }
   }
 
@@ -665,7 +679,13 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     const bgY0 = Math.max(0, Math.floor(by - bgOuter));
     const bgX1 = Math.min(A4_W, Math.ceil(bx + bgOuter));
     const bgY1 = Math.min(A4_H, Math.ceil(by + bgOuter));
-    let bgSum = 0, bgCount = 0;
+    // Collect the ring values so the background can be estimated with a
+    // MEDIAN instead of a mean: the ring crosses the table grid lines and
+    // can catch question-number digits, and those dark pixels drag a mean
+    // down enough to hide a light mark on a dark photo (paper ~140, mark
+    // ~82: a mean of ~125 sets the threshold below the mark). The median
+    // ignores the few dark line pixels and tracks the paper itself.
+    const bgValues: number[] = [];
     for (let py = bgY0; py < bgY1; py++) {
       for (let px = bgX0; px < bgX1; px++) {
         const dx = px - bx, dy = py - by;
@@ -674,19 +694,35 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
         const dataIdx = ((py - regionY) * regionW + (px - regionX)) * 4;
         if (dataIdx < 0 || dataIdx + 2 >= gridData.length) continue;
         const brightness = (gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3;
-        bgSum += brightness;
-        bgCount++;
+        bgValues.push(brightness);
       }
     }
 
-    const bgAvg = bgCount > 0 ? bgSum / bgCount : 240;
-    const adaptiveThreshold = Math.max(80, bgAvg - 80);
+    let bgMedian = 240;
+    if (bgValues.length > 0) {
+      bgValues.sort((a, b) => a - b);
+      const mid = Math.floor(bgValues.length / 2);
+      bgMedian = bgValues.length % 2 === 0 ? (bgValues[mid - 1] + bgValues[mid]) / 2 : bgValues[mid];
+    }
+
+    // Relative threshold: a pixel counts as dark when it is at least 50
+    // gray levels darker than the surrounding paper (floor 40 so the
+    // threshold never collapses on near-black photos). The old rule
+    // max(80, bgAvg−80) required an 80-level gap and floored at 80: on a
+    // dark photo (paper ~140, pencil mark ~82) the mark never counted, and
+    // a light pencil mark (~168 on paper ~240) sat just above the ~160
+    // effective threshold and read as blank. A real mark is 80–200 levels
+    // darker than paper; paper noise is only a few levels, so a 50-level
+    // gap is a safe margin.
+    const adaptiveThreshold = Math.max(40, bgMedian - 50);
 
     let darkPixels = 0;
     for (const b of brightnessValues) {
       if (b < adaptiveThreshold) darkPixels++;
     }
-    return darkPixels / brightnessValues.length;
+    const innerRatio = darkPixels / brightnessValues.length;
+
+    return innerRatio;
   };
 
   // Second pass: measure fill ratios from shared buffer
@@ -697,10 +733,19 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     fillByQuestion[pos.qIdx][BUBBLE_LABELS[pos.bIdx]] = ratio;
   }
 
-  // Classify — thresholds unchanged to preserve precision
+  // Classify — thresholds tuned against the 11-variant harness (2026-12-07):
+  // base stays 20/20, blanks stay 20/20, and the hard variants improve.
   const FILL_THRESHOLD = 0.45;
   const DOUBLE_THRESHOLD = 0.35;
   const DOUBTFUL_MARGIN = 0.12;
+  // Light-but-unambiguous single mark: a partial pencil fill measured
+  // 0.30–0.45 with the runner-up at noise level (the blank noise floor at
+  // the new threshold is ~0.18, so the cap is 0.20; the margin requirement
+  // does the real disambiguation). Blanks never reach the 0.30 floor, so
+  // the cap cannot false-positive on a blank sheet.
+  const LIGHT_FILL_MIN = 0.3;
+  const LIGHT_FILL_MAX_SECOND = 0.2;
+  const LIGHT_FILL_MARGIN = 0.15;
 
   const answers: OmrAnswer[] = [];
   for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
@@ -714,7 +759,12 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
     let confidence = 0;
 
     if (top1.ratio >= FILL_THRESHOLD) {
-      if (top2.ratio >= DOUBLE_THRESHOLD) {
+      // "Double" only when the runner-up is itself a solid mark (≥0.50)
+      // or a strong mark close behind (≥0.35 with margin < 0.25). A smudge
+      // next to a solid mark (measured 0.36–0.38 vs 0.85–1.00, margin
+      // ≥0.49) is not a second answer — accept the strong one. Two real
+      // marks (measured 0.85–1.00 vs 0.95–1.00) still read as double.
+      if (top2.ratio >= 0.5 || (top2.ratio >= DOUBLE_THRESHOLD && top1.ratio - top2.ratio < 0.25)) {
         status = 'double';
         selectedLabel = null;
         confidence = 0.3;
@@ -727,6 +777,15 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
         selectedLabel = top1.label;
         confidence = Math.min(top1.ratio, 0.99);
       }
+    } else if (
+      top1.ratio >= LIGHT_FILL_MIN &&
+      top2.ratio < LIGHT_FILL_MAX_SECOND &&
+      top1.ratio - top2.ratio >= LIGHT_FILL_MARGIN
+    ) {
+      // Light but unambiguous: one clear mark, everything else at noise level.
+      status = 'filled';
+      selectedLabel = top1.label;
+      confidence = 0.7;
     } else if (top1.ratio >= 0.25) {
       status = 'doubtful';
       selectedLabel = top1.label;
@@ -884,14 +943,15 @@ export async function processAnswerCard(
   // 3. Load OpenCV.js — with sub-stage progress and 15s timeout
   let cv: CvModule;
   try {
-    cv = await timed('opencv_load', 'Carregando biblioteca OpenCV.js', async () => {
+    const loadedCv = await timed('opencv_load', 'Carregando biblioteca OpenCV.js', async () => {
       onProgress?.({ step: 'opencv_load', label: 'Carregando biblioteca OpenCV.js', elapsedMs: 0 });
-      const cvObj = await loadOpenCV();
+      const loaded = await loadOpenCV();
       onProgress?.({ step: 'opencv_load', label: 'Inicializando WASM', elapsedMs: 0 });
       // loadOpenCV already validated runtime via test Mat creation
       onProgress?.({ step: 'opencv_load', label: 'Validando runtime', elapsedMs: 0 });
-      return cvObj as CvModule;
+      return loaded; // wrapper object — never return the raw cv Module (thenable trap, see loadOpenCV)
     });
+    cv = loadedCv.module;
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'OpenCV.js não pôde ser carregado.';
     warnings.push(`OpenCV.js: ${errMsg} Prosseguindo com detecção simplificada (sem correção de perspectiva).`);

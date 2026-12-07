@@ -13,6 +13,13 @@
  *        fixed brightness < 100. Recognizes pencil 2B and pen marks.
  * FIX 4: QR preprocessing — grayscale, contrast enhancement, binarization
  *        attempts before and after perspective correction.
+ * FIX 5 (2026-12-07): detecção sincronizada com omr-processor.ts — limiar
+ *        relativo ao fundo (mediana − 50, piso 40), marca leve inequívoca e
+ *        regra de "dupla" só com segundo colocado forte. ATENÇÃO: a lógica
+ *        de bolhas existe DUPLICADA aqui e em omr-processor.ts (o fluxo do
+ *        celular usa ESTE worker; o painel de validação usa o processador).
+ *        Ao mudar uma, mudar a outra e rodar o harness de 11 variantes
+ *        nos dois.
  *
  * Messages in:  { type: 'process', imageData, width, height, objectiveCount }
  *               { type: 'cancel' }
@@ -359,11 +366,22 @@ function detectBubblesInWorker(imageData, objectiveCount) {
     const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
     const top1 = sorted[0], top2 = sorted[1];
     let status = 'blank', selectedLabel = null, confidence = 0;
+    // Mesmos limiares de omr-processor.ts (ajustes 2026-12-07, validados no
+    // harness de 11 variantes — ver detectBubbles lá para a justificativa
+    // medida de cada regra). Manter os dois arquivos sincronizados: o fluxo
+    // do celular usa ESTE worker, não o processador da thread principal.
     const FILL_THRESHOLD = 0.45, DOUBLE_THRESHOLD = 0.35, DOUBTFUL_MARGIN = 0.12;
+    const LIGHT_FILL_MIN = 0.3, LIGHT_FILL_MAX_SECOND = 0.2, LIGHT_FILL_MARGIN = 0.15;
     if (top1.ratio >= FILL_THRESHOLD) {
-      if (top2.ratio >= DOUBLE_THRESHOLD) { status = 'double'; selectedLabel = null; confidence = 0.3; }
+      // "Dupla" só quando o segundo colocado é marca sólida (≥0,50) ou marca
+      // forte logo atrás (≥0,35 com margem < 0,25). Borrão ao lado de marca
+      // forte não é segunda resposta — aceita a forte.
+      if (top2.ratio >= 0.5 || (top2.ratio >= DOUBLE_THRESHOLD && top1.ratio - top2.ratio < 0.25)) { status = 'double'; selectedLabel = null; confidence = 0.3; }
       else if (top1.ratio - top2.ratio < DOUBTFUL_MARGIN) { status = 'doubtful'; selectedLabel = top1.label; confidence = 0.5; }
       else { status = 'filled'; selectedLabel = top1.label; confidence = Math.min(top1.ratio, 0.99); }
+    } else if (top1.ratio >= LIGHT_FILL_MIN && top2.ratio < LIGHT_FILL_MAX_SECOND && top1.ratio - top2.ratio >= LIGHT_FILL_MARGIN) {
+      // Marca leve mas inequívoca: um só sinal claro, resto em nível de ruído.
+      status = 'filled'; selectedLabel = top1.label; confidence = 0.7;
     } else if (top1.ratio >= 0.25) { status = 'doubtful'; selectedLabel = top1.label; confidence = 0.4; }
     else { status = 'blank'; selectedLabel = null; confidence = 0.9; }
     answers.push({ questionNumber: qIdx + 1, selectedLabel, status, confidence, fillRatios });
@@ -417,16 +435,26 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
     }
   }
 
-  // Compute adaptive threshold from local background
-  let bgAvg = 240; // default white background
+  // Background by MEDIAN, not mean (same as omr-processor.ts): the ring
+  // crosses table grid lines and question-number digits, and those dark
+  // pixels drag a mean down enough to hide a light mark on a dark photo.
+  // The median ignores the few dark line pixels and tracks the paper.
+  let bgMedian = 240; // default white background
   if (bgBrightness.length > 0) {
-    bgAvg = bgBrightness.reduce((a, b) => a + b, 0) / bgBrightness.length;
+    const sortedBg = [...bgBrightness].sort((a, b) => a - b);
+    const mid = Math.floor(sortedBg.length / 2);
+    bgMedian = sortedBg.length % 2 === 0 ? (sortedBg[mid - 1] + sortedBg[mid]) / 2 : sortedBg[mid];
   }
 
-  // Adaptive threshold: a pixel is "dark" if it's significantly darker than the local background
-  // This handles pencil marks (gray ~140) on white paper (bg ~240) — contrast of ~100
-  // And also handles poor lighting where everything is darker
-  const adaptiveThreshold = Math.max(80, bgAvg - 80);
+  // Relative threshold: a pixel counts as dark when it is at least 50 gray
+  // levels darker than the surrounding paper (floor 40 so the threshold
+  // never collapses on near-black photos). The old rule max(80, bgAvg−80)
+  // required an 80-level gap and floored at 80: on a dark photo (paper
+  // ~140, pencil mark ~82) the mark never counted, and a light pencil mark
+  // (~168 on paper ~240) sat just above the ~160 effective threshold and
+  // read as blank. A real mark is 80–200 levels darker than paper; paper
+  // noise is only a few levels, so a 50-level gap is a safe margin.
+  const adaptiveThreshold = Math.max(40, bgMedian - 50);
 
   let darkPixels = 0;
   for (const b of brightnessValues) {

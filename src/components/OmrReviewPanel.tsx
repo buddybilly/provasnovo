@@ -29,6 +29,27 @@ type Props = {
   isSaving: boolean;
 };
 
+/**
+ * Regra da "leitura limpa" — quando a nota pode ser registrada sem revisão
+ * manual do professor.
+ *
+ * Limpa = pelo menos uma resposta lida E nenhuma resposta 'doubtful' nem
+ * 'double'.
+ *
+ * - 'blank' NÃO bloqueia: questão em branco é uma ação válida do aluno
+ *   (deixou sem responder) e o correctAnswers já a conta como 0 pontos.
+ * - 'doubtful' bloqueia: o correctAnswers ainda pontua uma marca duvidosa
+ *   quando ela coincide com o gabarito, então registrar automaticamente
+ *   travaria um palpite da máquina sem ninguém conferir.
+ * - 'double' bloqueia: duas bolhas marcadas é ambíguo por definição — só
+ *   o professor pode decidir o que o aluno quis marcar.
+ * - Zero respostas lidas não é leitura limpa (não há o que registrar).
+ */
+export function isCleanRead(answers: OmrAnswer[]): boolean {
+  if (answers.length === 0) return false;
+  return !answers.some((a) => a.status === 'doubtful' || a.status === 'double');
+}
+
 const statusConfig: Record<BubbleStatus, { label: string; color: string; bg: string; icon: typeof CheckCircle2 }> = {
   filled: { label: 'Preenchida', color: 'text-green-700', bg: 'bg-green-50 border-green-300', icon: CheckCircle2 },
   blank: { label: 'Em branco', color: 'text-navy-600', bg: 'bg-navy-50 border-navy-200', icon: Circle },
@@ -49,6 +70,8 @@ export function OmrReviewPanel({
 }: Props) {
   const [notes, setNotes] = useState('');
   const [confirmed, setConfirmed] = useState(false);
+  const [showConfirmed, setShowConfirmed] = useState(false);
+  const [expandedConfirmed, setExpandedConfirmed] = useState<number | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -61,7 +84,9 @@ export function OmrReviewPanel({
     }
   }, [annotatedCanvas]);
 
-  const doubtfulCount = answers.filter((a) => a.status === 'doubtful' || a.status === 'double').length;
+  const uncertainAnswers = answers.filter((a) => a.status === 'doubtful' || a.status === 'double');
+  const confirmedAnswers = answers.filter((a) => a.status !== 'doubtful' && a.status !== 'double');
+  const doubtfulCount = uncertainAnswers.length;
   const canConfirm = correction !== null;
 
   const handleConfirm = () => {
@@ -94,8 +119,9 @@ export function OmrReviewPanel({
             <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
               <AlertTriangle size={18} className="mt-0.5 shrink-0" />
               <span>
-                {doubtfulCount} {doubtfulCount === 1 ? 'questão exige' : 'questões exigem'} revisão.
-                Confirme ou corrija as respostas destacadas antes de registrar a nota.
+                Nota provisória: <strong>{correction.totalScore.toFixed(2).replace('.', ',')} / {correction.maxScore.toFixed(2).replace('.', ',')}</strong>
+                {' — '}{doubtfulCount} {doubtfulCount === 1 ? 'questão exige' : 'questões exigem'} revisão.
+                Confirme ou corrija as questões destacadas abaixo para registrar a nota.
               </span>
             </div>
           )}
@@ -127,74 +153,67 @@ export function OmrReviewPanel({
           </div>
         </div>
 
-        {/* Answer list */}
+        {/* Answer list — só as incertas em destaque; as confirmadas aparecem
+            compactas, já validadas pela leitura, e continuam editáveis. */}
         <div className="card p-4">
           <h3 className="mb-3 font-display text-base font-semibold text-navy-900">
             Respostas reconhecidas
           </h3>
           <div className="max-h-[500px] space-y-2 overflow-auto">
-            {answers.map((ans) => {
-              const cfg = statusConfig[ans.status];
-              const StatusIcon = cfg.icon;
-              const corr = correction?.answers.find((c) => c.questionNumber === ans.questionNumber);
-              const isDoubtful = ans.status === 'doubtful' || ans.status === 'double';
+            {doubtfulCount > 0 && (
+              <>
+                <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+                  Para conferir ({uncertainAnswers.length})
+                </p>
+                {uncertainAnswers.map((ans) => (
+                  <AnswerRow
+                    key={ans.questionNumber}
+                    ans={ans}
+                    corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
+                    onAnswerChange={onAnswerChange}
+                  />
+                ))}
+              </>
+            )}
 
-              return (
-                <div
-                  key={ans.questionNumber}
-                  className={`rounded-lg border p-3 ${cfg.bg} ${isDoubtful ? 'ring-1 ring-amber-300' : ''}`}
+            {doubtfulCount > 0 && confirmedAnswers.length > 0 && (
+              <div className="pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmed((v) => !v)}
+                  className="text-xs font-semibold uppercase tracking-wide text-navy-500 hover:text-teal-700"
                 >
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      <span className="font-mono text-sm font-bold text-navy-900">
-                        Q{ans.questionNumber.toString().padStart(2, '0')}
-                      </span>
-                      <span className={`badge ${cfg.color} ${cfg.bg.replace('border-', 'bg-').replace('-300', '-100')}`}>
-                        <StatusIcon size={12} />
-                        {cfg.label}
-                      </span>
-                      {corr && (
-                        <span className={`text-xs font-medium ${corr.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
-                          {corr.isCorrect ? '✓ Correta' : `✗ Gabarito: ${corr.correctLabel}`}
-                        </span>
-                      )}
-                    </div>
-                    <span className="text-xs text-navy-400">
-                      {(ans.confidence * 100).toFixed(0)}%
-                    </span>
+                  {showConfirmed ? '▾' : '▸'} Confirmadas ({confirmedAnswers.length}) — já validadas pela leitura
+                </button>
+                {showConfirmed && (
+                  <div className="mt-2 space-y-2">
+                    {confirmedAnswers.map((ans) => (
+                      <AnswerRow
+                        key={ans.questionNumber}
+                        ans={ans}
+                        corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
+                        onAnswerChange={onAnswerChange}
+                        compact
+                        expanded={expandedConfirmed === ans.questionNumber}
+                        onToggleExpand={() =>
+                          setExpandedConfirmed((cur) => (cur === ans.questionNumber ? null : ans.questionNumber))
+                        }
+                      />
+                    ))}
                   </div>
+                )}
+              </div>
+            )}
 
-                  {/* Bubble selector */}
-                  <div className="mt-2 flex gap-1.5">
-                    {LABELS.map((label) => {
-                      const isSelected = ans.selectedLabel === label;
-                      const isCorrect = corr?.correctLabel === label;
-                      return (
-                        <button
-                          key={label}
-                          type="button"
-                          onClick={() => {
-                            const newVal = isSelected ? null : label;
-                            onAnswerChange(ans.questionNumber, newVal);
-                          }}
-                          className={`flex h-8 w-8 items-center justify-center rounded-full border-2 text-xs font-bold transition-all ${
-                            isSelected
-                              ? isCorrect
-                                ? 'border-green-600 bg-green-100 text-green-700'
-                                : 'border-teal-600 bg-teal-100 text-teal-700'
-                              : isCorrect && correction
-                                ? 'border-green-400 bg-green-50 text-green-600'
-                                : 'border-navy-200 text-navy-500 hover:border-teal-400'
-                          }`}
-                        >
-                          {label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              );
-            })}
+            {doubtfulCount === 0 &&
+              answers.map((ans) => (
+                <AnswerRow
+                  key={ans.questionNumber}
+                  ans={ans}
+                  corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
+                  onAnswerChange={onAnswerChange}
+                />
+              ))}
           </div>
         </div>
       </div>
@@ -205,8 +224,19 @@ export function OmrReviewPanel({
           Confirmação do professor
         </h3>
         <p className="mb-4 text-sm text-navy-500">
-          Revise as respostas reconhecidas acima. A nota só será registrada após sua confirmação.
-          Você pode corrigir qualquer resposta clicando nas alternativas.
+          {doubtfulCount > 0 && correction ? (
+            <>
+              Nota provisória: <strong>{correction.totalScore.toFixed(2).replace('.', ',')}</strong>
+              {' / '}{correction.maxScore.toFixed(2).replace('.', ',')}.
+              Confirme ou corrija apenas as questões destacadas acima — as demais já foram
+              validadas pela leitura. Toque em Registrar nota para concluir.
+            </>
+          ) : (
+            <>
+              Revise as respostas reconhecidas acima. A nota só será registrada após sua confirmação.
+              Você pode corrigir qualquer resposta clicando nas alternativas.
+            </>
+          )}
         </p>
 
         <label className="label-field">Observações (opcional)</label>
@@ -268,6 +298,125 @@ export function OmrReviewPanel({
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+type CorrectionAnswer = NonNullable<CorrectionResult>['answers'][number];
+
+function AnswerRow({
+  ans,
+  corr,
+  onAnswerChange,
+  compact = false,
+  expanded = false,
+  onToggleExpand,
+}: {
+  ans: OmrAnswer;
+  corr: CorrectionAnswer | undefined;
+  onAnswerChange: (questionNumber: number, newLabel: string | null) => void;
+  compact?: boolean;
+  expanded?: boolean;
+  onToggleExpand?: () => void;
+}) {
+  const cfg = statusConfig[ans.status];
+  const StatusIcon = cfg.icon;
+  const isUncertain = ans.status === 'doubtful' || ans.status === 'double';
+
+  // Linha compacta: só o essencial da resposta já validada. O seletor de
+  // bolhas aparece ao tocar em "Editar", sem sair da lista.
+  if (compact && !expanded) {
+    return (
+      <div className="flex items-center justify-between gap-2 rounded-lg border border-navy-100 bg-navy-50/50 px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="font-mono font-bold text-navy-900">
+            Q{ans.questionNumber.toString().padStart(2, '0')}
+          </span>
+          <span className={`badge ${cfg.color} ${cfg.bg.replace('border-', 'bg-').replace('-300', '-100')}`}>
+            <StatusIcon size={12} />
+            {cfg.label}
+          </span>
+          <span className="text-navy-600">
+            {ans.selectedLabel ? `Marcada: ${ans.selectedLabel}` : 'Sem marcação'}
+          </span>
+          {corr && (
+            <span className={`text-xs font-medium ${corr.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
+              {corr.isCorrect ? '✓ Correta' : `✗ Gabarito: ${corr.correctLabel}`}
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          className="shrink-0 text-xs font-semibold text-teal-700 hover:text-teal-900"
+        >
+          Editar
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`rounded-lg border p-3 ${cfg.bg} ${isUncertain ? 'ring-1 ring-amber-300' : ''}`}
+    >
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-sm font-bold text-navy-900">
+            Q{ans.questionNumber.toString().padStart(2, '0')}
+          </span>
+          <span className={`badge ${cfg.color} ${cfg.bg.replace('border-', 'bg-').replace('-300', '-100')}`}>
+            <StatusIcon size={12} />
+            {cfg.label}
+          </span>
+          {corr && (
+            <span className={`text-xs font-medium ${corr.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
+              {corr.isCorrect ? '✓ Correta' : `✗ Gabarito: ${corr.correctLabel}`}
+            </span>
+          )}
+        </div>
+        <span className="text-xs text-navy-400">
+          {(ans.confidence * 100).toFixed(0)}%
+        </span>
+      </div>
+
+      {/* Bubble selector */}
+      <div className="mt-2 flex gap-1.5">
+        {LABELS.map((label) => {
+          const isSelected = ans.selectedLabel === label;
+          const isCorrect = corr?.correctLabel === label;
+          return (
+            <button
+              key={label}
+              type="button"
+              onClick={() => {
+                const newVal = isSelected ? null : label;
+                onAnswerChange(ans.questionNumber, newVal);
+              }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full border-2 text-xs font-bold transition-all ${
+                isSelected
+                  ? isCorrect
+                    ? 'border-green-600 bg-green-100 text-green-700'
+                    : 'border-teal-600 bg-teal-100 text-teal-700'
+                  : isCorrect && corr
+                    ? 'border-green-400 bg-green-50 text-green-600'
+                    : 'border-navy-200 text-navy-500 hover:border-teal-400'
+              }`}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+      {compact && (
+        <button
+          type="button"
+          onClick={onToggleExpand}
+          className="mt-2 text-xs font-semibold text-navy-500 hover:text-teal-700"
+        >
+          Recolher
+        </button>
+      )}
     </div>
   );
 }

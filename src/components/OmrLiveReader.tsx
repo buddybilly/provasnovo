@@ -29,7 +29,7 @@ import {
   type GabaritoAnswer,
 } from '@/lib/omr-processor';
 import { recognizeHandwriting } from '@/lib/handwriting-ocr';
-import { OmrReviewPanel } from '@/components/OmrReviewPanel';
+import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import {
   Camera,
   RefreshCw,
@@ -71,13 +71,20 @@ type LiveConfirmData = {
   correction: CorrectionResult;
   omrResult: OmrResult;
   notes: string;
+  /** Verdadeiro quando o registro foi automático (leitura limpa). */
+  auto?: boolean;
 };
 
 type Props = {
   objectiveCount: number;
   gabarito: GabaritoAnswer[];
   examName: string;
-  onConfirm: (data: LiveConfirmData) => Promise<void>;
+  /**
+   * Registra a correção. Devolve false quando o registro não aconteceu
+   * (cartão duplicado, falha de rede etc.) para o leitor cair na revisão
+   * manual sem perder a leitura.
+   */
+  onConfirm: (data: LiveConfirmData) => Promise<boolean>;
   onClose: () => void;
   /** Questões discursivas da avaliação (para leitura ao vivo com OCR + IA). */
   discursiveQuestions?: DiscursiveLiveQuestion[];
@@ -361,6 +368,25 @@ export function OmrLiveReader({
   }, [onClose]);
 
   /**
+   * Registra a correção com os dados informados (não com o estado, que pode
+   * estar desatualizado logo após a leitura). Devolve false quando o registro
+   * não aconteceu — o leitor cai na revisão manual sem perder a leitura.
+   */
+  const confirmWith = useCallback(async (data: LiveConfirmData): Promise<boolean> => {
+    if (!data.omrResult || !data.correction) return false;
+    setIsSaving(true);
+    setError(null);
+    try {
+      return await onConfirm(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao registrar a nota.');
+      return false;
+    } finally {
+      setIsSaving(false);
+    }
+  }, [onConfirm]);
+
+  /**
    * Manual capture — the ONLY way to trigger processing in safe mode.
    * No continuous loop. Processing runs in a Web Worker (non-blocking).
    */
@@ -421,6 +447,19 @@ export function OmrLiveReader({
       setManualAnswers([...result.answers]);
       const corr = correctAnswers(result.answers, gabaritoRef.current);
       setCorrection(corr);
+
+      // Leitura limpa: registra a nota sozinha, sem pedir confirmação.
+      // Se o registro falhar, cai na revisão manual com a leitura intacta.
+      if (isCleanRead(result.answers)) {
+        setFeedback({ status: 'processing', message: 'Leitura limpa — registrando a nota automaticamente...' });
+        const ok = await confirmWith({ answers: result.answers, correction: corr, omrResult: result, notes: '', auto: true });
+        stopCamera();
+        if (ok) return;
+        setError('Não foi possível registrar a nota automaticamente (pode já existir um cartão para este aluno, ou a conexão falhou). Confira as respostas abaixo e toque em "Registrar nota" para tentar de novo.');
+        setPhase('review');
+        return;
+      }
+
       setPhase('review');
       stopCamera();
     } catch (err) {
@@ -629,13 +668,11 @@ export function OmrLiveReader({
 
   const handleConfirm = useCallback(async (notes: string) => {
     if (!omrResult || !correction) return;
-    setIsSaving(true);
-    try {
-      await onConfirm({ answers: manualAnswers, correction, omrResult, notes });
-    } finally {
-      setIsSaving(false);
+    const ok = await confirmWith({ answers: manualAnswers, correction, omrResult, notes });
+    if (!ok) {
+      setError('Não foi possível registrar a nota (pode já existir um cartão para este aluno, ou a conexão falhou). Confira as respostas abaixo e toque em "Registrar nota" para tentar de novo.');
     }
-  }, [onConfirm, omrResult, correction, manualAnswers]);
+  }, [confirmWith, omrResult, correction, manualAnswers]);
 
   /** Confirma a nota sugerida da discursiva (o professor pode ajustar antes). */
   const handleSaveDiscursive = useCallback(async () => {
@@ -723,6 +760,13 @@ export function OmrLiveReader({
             Nota: {correction.totalScore.toFixed(2).replace('.', ',')} de {correction.maxScore.toFixed(2).replace('.', ',')}
           </p>
         </div>
+
+        {error && (
+          <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <AlertCircle size={18} className="mt-0.5 shrink-0" />
+            <span>{error}</span>
+          </div>
+        )}
 
         {omrResult.warnings.length > 0 && (
           <div className="card border-amber-200 p-4">

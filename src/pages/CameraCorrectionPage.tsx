@@ -18,7 +18,7 @@ import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { correctAnswers, type OmrAnswer, type OmrResult, type CorrectionResult, type GabaritoAnswer, type ProcessingStep, type ProgressUpdate } from '@/lib/omr-processor';
 import { decodeExamQrFromFile } from '@/lib/exam-qr';
 import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
-import { OmrReviewPanel } from '@/components/OmrReviewPanel';
+import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
 import { OmrPhysicalTestPanel } from '@/components/OmrPhysicalTestPanel';
@@ -78,6 +78,12 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [manualAnswers, setManualAnswers] = useState<OmrAnswer[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  // Nota registrada sem revisão manual (leitura limpa). Na tela de salvo, a
+  // nota aparece em destaque como "registrada automaticamente"; em lote, o
+  // fluxo avança sozinho para o próximo cartão (ver efeito abaixo).
+  const [autoRegistered, setAutoRegistered] = useState(false);
+  // Contagem regressiva (segundos) do avanço automático no lote.
+  const [autoAdvanceIn, setAutoAdvanceIn] = useState<number | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [progressLabel, setProgressLabel] = useState<string | null>(null);
@@ -196,6 +202,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setSelectedExamId(null);
     setSelectedStudentId(null);
     setPdfData(null);
+    setAutoRegistered(false);
+    setAutoAdvanceIn(null);
     setPhase('select');
   }, []);
 
@@ -282,6 +290,140 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     }
   }, []);
 
+  /**
+   * Salva a correção no banco — o mesmo fluxo para o registro manual e para
+   * o registro automático (leitura limpa): checagem de duplicata, validação
+   * dos IDs das questões, insert do answer_card e das responses, com
+   * rollback do cartão se o insert das responses falhar.
+   *
+   * Devolve true quando o cartão foi registrado; false quando não foi (o
+   * erro fica no estado `error` e a leitura permanece na tela para revisão
+   * manual — a leitura nunca se perde por uma falha de salvamento). Não muda
+   * de fase nem conta lote: quem chama decide o que fazer depois.
+   */
+  const saveCorrection = useCallback(async (args: {
+    answers: OmrAnswer[];
+    correction: CorrectionResult;
+    omrResult: OmrResult | null;
+    notes: string;
+  }): Promise<boolean> => {
+    if (!selectedExamId) return false;
+    if (isConfirmingRef.current) return false;
+    isConfirmingRef.current = true;
+    setIsSaving(true);
+    setError(null);
+
+    try {
+      // Duplicate check: only when a student is selected.
+      // Anonymous cards (no student) are allowed to have multiples per exam.
+      if (selectedStudentId) {
+        const { data: existing } = await supabase
+          .from('answer_cards')
+          .select('id, scan_status')
+          .eq('exam_id', selectedExamId)
+          .eq('student_id', selectedStudentId)
+          .neq('scan_status', 'descartado')
+          .maybeSingle();
+
+        if (existing) {
+          setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
+          return false;
+        }
+      }
+
+      // Prepare marked answers
+      const markedAnswers: Record<string, string | null> = {};
+      for (const ans of args.answers) {
+        markedAnswers[String(ans.questionNumber)] = ans.selectedLabel;
+      }
+
+      const hasReviewNeeded = args.answers.some((a) => a.status === 'doubtful' || a.status === 'double');
+
+      // Validate all question_ids before inserting anything
+      const responseRows: Array<{
+        exam_id: string;
+        student_id: string | null;
+        question_id: string;
+        selected_label: string | null;
+        score: number;
+        approved: boolean;
+      }> = [];
+
+      for (const ans of args.answers) {
+        const q = objectiveQuestions[ans.questionNumber - 1];
+        if (!q?.id) {
+          setError(`Questão ${ans.questionNumber} não possui um ID válido no banco de dados. Não é possível registrar as respostas. Verifique se todas as questões objetivas estão corretamente vinculadas à avaliação.`);
+          return false;
+        }
+        responseRows.push({
+          exam_id: selectedExamId,
+          student_id: selectedStudentId || null,
+          question_id: q.id,
+          selected_label: ans.selectedLabel,
+          score: args.correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
+          approved: true,
+        });
+      }
+
+      // Insert answer_card
+      const { data: cardData, error: cardError } = await supabase
+        .from('answer_cards')
+        .insert({
+          exam_id: selectedExamId,
+          student_id: selectedStudentId || null,
+          marked_answers: markedAnswers,
+          scan_status: 'corrigido',
+          review_needed: hasReviewNeeded,
+          card_version: args.omrResult?.cardVersion ?? null,
+          detected_qr_payload: args.omrResult?.qrPayload ?? null,
+          omr_confidence: args.answers.reduce((sum, a) => sum + a.confidence, 0) / (args.answers.length || 1),
+          final_score: args.correction.totalScore,
+          confirmed_at: new Date().toISOString(),
+          notes: args.notes || null,
+          processed_at: new Date().toISOString(),
+        })
+        .select()
+        .maybeSingle();
+
+      if (cardError) throw cardError;
+
+      const cardRow = cardData as AnswerCard | null;
+      if (!cardRow) {
+        setError('Falha ao registrar cartão: nenhum registro foi retornado após a inserção.');
+        return false;
+      }
+
+      // Insert responses — if this fails, rollback the answer_card by its exact ID
+      const { error: responsesError } = await supabase.from('responses').insert(responseRows);
+
+      if (responsesError) {
+        const { error: rollbackError } = await supabase
+          .from('answer_cards')
+          .delete()
+          .eq('id', cardRow.id);
+
+        if (rollbackError) {
+          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
+            `Tentativa de remover o cartão criado também falhou (ID: ${cardRow.id}). ` +
+            `FALHA PARCIAL: um cartão sem respostas individuais pode ter permanecido no banco. ` +
+            `Entre em contato com o suporte informando o ID do cartão: ${cardRow.id}.`);
+        } else {
+          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
+            `O cartão foi removido para evitar dados incompletos. Tente novamente.`);
+        }
+        return false;
+      }
+
+      return true;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
+      return false;
+    } finally {
+      setIsSaving(false);
+      isConfirmingRef.current = false;
+    }
+  }, [selectedExamId, selectedStudentId, objectiveQuestions]);
+
   const handleProcess = useCallback(async () => {
     if (!imageElement || objectiveCount === 0) return;
     if (phase === 'processing') return; // prevent double-click during processing
@@ -333,6 +475,19 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       const corr = correctAnswers(result.answers, gabarito);
       setCorrection(corr);
 
+      // Leitura limpa: registra a nota sozinha, sem pedir confirmação.
+      // Se o registro falhar, cai na revisão manual com a leitura intacta
+      // (o erro já foi exibido acima) — nunca se perde a leitura.
+      if (isCleanRead(result.answers)) {
+        setProgressLabel('Leitura limpa — registrando a nota automaticamente...');
+        const ok = await saveCorrection({ answers: result.answers, correction: corr, omrResult: result, notes: '' });
+        if (ok) {
+          setAutoRegistered(true);
+          setPhase('saved');
+          return;
+        }
+      }
+
       setPhase('review');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro inesperado durante processamento.';
@@ -360,7 +515,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       setProgressLabel(null);
       setProgressStep(null);
     }
-  }, [imageElement, objectiveCount, gabarito, phase]);
+  }, [imageElement, objectiveCount, gabarito, phase, saveCorrection]);
 
   const handleAnswerChange = useCallback((questionNumber: number, newLabel: string | null) => {
     setManualAnswers((prev) =>
@@ -397,255 +552,34 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   }, [manualAnswers, gabarito]);
 
   const handleConfirm = useCallback(async (notes: string) => {
-    if (!selectedExamId || !correction) return;
-    if (isConfirmingRef.current) return;
-    isConfirmingRef.current = true;
-    setIsSaving(true);
-    setError(null);
+    if (!selectedExamId || !correction || !omrResult) return;
+    const ok = await saveCorrection({ answers: manualAnswers, correction, omrResult, notes });
+    if (!ok) return;
+    setAutoRegistered(false);
+    if (batchModeRef.current) setBatchCount((c) => c + 1);
+    setPhase('saved');
+  }, [selectedExamId, correction, omrResult, manualAnswers, saveCorrection]);
 
-    try {
-      // Duplicate check: only when a student is selected.
-      // Anonymous cards (no student) are allowed to have multiples per exam.
-      if (selectedStudentId) {
-        const { data: existing } = await supabase
-          .from('answer_cards')
-          .select('id, scan_status')
-          .eq('exam_id', selectedExamId)
-          .eq('student_id', selectedStudentId)
-          .neq('scan_status', 'descartado')
-          .maybeSingle();
-
-        if (existing) {
-          setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
-          setIsSaving(false);
-          isConfirmingRef.current = false;
-          return;
-        }
-      }
-
-      // Prepare marked answers
-      const markedAnswers: Record<string, string | null> = {};
-      for (const ans of manualAnswers) {
-        markedAnswers[String(ans.questionNumber)] = ans.selectedLabel;
-      }
-
-      const hasReviewNeeded = manualAnswers.some((a) => a.status === 'doubtful' || a.status === 'double');
-
-      // Validate all question_ids before inserting anything
-      const responseRows: Array<{
-        exam_id: string;
-        student_id: string | null;
-        question_id: string;
-        selected_label: string | null;
-        score: number;
-        approved: boolean;
-      }> = [];
-
-      for (const ans of manualAnswers) {
-        const q = objectiveQuestions[ans.questionNumber - 1];
-        if (!q?.id) {
-          setError(`Questão ${ans.questionNumber} não possui um ID válido no banco de dados. Não é possível registrar as respostas. Verifique se todas as questões objetivas estão corretamente vinculadas à avaliação.`);
-          setIsSaving(false);
-          return;
-        }
-        responseRows.push({
-          exam_id: selectedExamId,
-          student_id: selectedStudentId || null,
-          question_id: q.id,
-          selected_label: ans.selectedLabel,
-          score: correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
-          approved: true,
-        });
-      }
-
-      // Insert answer_card
-      const { data: cardData, error: cardError } = await supabase
-        .from('answer_cards')
-        .insert({
-          exam_id: selectedExamId,
-          student_id: selectedStudentId || null,
-          marked_answers: markedAnswers,
-          scan_status: 'corrigido',
-          review_needed: hasReviewNeeded,
-          card_version: omrResult?.cardVersion ?? null,
-          detected_qr_payload: omrResult?.qrPayload ?? null,
-          omr_confidence: manualAnswers.reduce((sum, a) => sum + a.confidence, 0) / (manualAnswers.length || 1),
-          final_score: correction.totalScore,
-          confirmed_at: new Date().toISOString(),
-          notes: notes || null,
-          processed_at: new Date().toISOString(),
-        })
-        .select()
-        .maybeSingle();
-
-      if (cardError) throw cardError;
-
-      const cardRow = cardData as AnswerCard | null;
-      if (!cardRow) {
-        setError('Falha ao registrar cartão: nenhum registro foi retornado após a inserção.');
-        setIsSaving(false);
-        return;
-      }
-
-      // Insert responses — if this fails, rollback the answer_card by its exact ID
-      const { error: responsesError } = await supabase.from('responses').insert(responseRows);
-
-      if (responsesError) {
-        const { error: rollbackError } = await supabase
-          .from('answer_cards')
-          .delete()
-          .eq('id', cardRow.id);
-
-        if (rollbackError) {
-          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
-            `Tentativa de remover o cartão criado também falhou (ID: ${cardRow.id}). ` +
-            `FALHA PARCIAL: um cartão sem respostas individuais pode ter permanecido no banco. ` +
-            `Entre em contato com o suporte informando o ID do cartão: ${cardRow.id}.`);
-        } else {
-          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
-            `O cartão foi removido para evitar dados incompletos. Tente novamente.`);
-        }
-        setIsSaving(false);
-        return;
-      }
-
-      if (batchModeRef.current) setBatchCount((c) => c + 1);
-      setPhase('saved');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
-    } finally {
-      setIsSaving(false);
-      isConfirmingRef.current = false;
-    }
-  }, [selectedExamId, selectedStudentId, correction, manualAnswers, omrResult, objectiveQuestions]);
-
-  // Confirm handler for live reader — receives processed data from the live component
+  // Confirm handler for live reader — receives processed data from the live component.
+  // Devolve false quando o registro não aconteceu, para o leitor ao vivo cair
+  // na revisão manual sem perder a leitura.
   const handleLiveConfirm = useCallback(async (data: {
     answers: OmrAnswer[];
     correction: CorrectionResult;
     omrResult: OmrResult;
     notes: string;
-  }) => {
-    if (!selectedExamId) return;
-    if (isConfirmingRef.current) return;
-    isConfirmingRef.current = true;
-    setIsSaving(true);
-    setError(null);
-
-    try {
-      // Duplicate check: only when a student is selected.
-      // Anonymous cards (no student) are allowed to have multiples per exam.
-      if (selectedStudentId) {
-        const { data: existing } = await supabase
-          .from('answer_cards')
-          .select('id, scan_status')
-          .eq('exam_id', selectedExamId)
-          .eq('student_id', selectedStudentId)
-          .neq('scan_status', 'descartado')
-          .maybeSingle();
-
-        if (existing) {
-          setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
-          setIsSaving(false);
-          isConfirmingRef.current = false;
-          return;
-        }
-      }
-
-      const markedAnswers: Record<string, string | null> = {};
-      for (const ans of data.answers) {
-        markedAnswers[String(ans.questionNumber)] = ans.selectedLabel;
-      }
-
-      const hasReviewNeeded = data.answers.some((a) => a.status === 'doubtful' || a.status === 'double');
-
-      // Validate all question_ids before inserting anything
-      const responseRows: Array<{
-        exam_id: string;
-        student_id: string | null;
-        question_id: string;
-        selected_label: string | null;
-        score: number;
-        approved: boolean;
-      }> = [];
-
-      for (const ans of data.answers) {
-        const q = objectiveQuestions[ans.questionNumber - 1];
-        if (!q?.id) {
-          setError(`Questão ${ans.questionNumber} não possui um ID válido no banco de dados. Não é possível registrar as respostas.`);
-          setIsSaving(false);
-          return;
-        }
-        responseRows.push({
-          exam_id: selectedExamId,
-          student_id: selectedStudentId || null,
-          question_id: q.id,
-          selected_label: ans.selectedLabel,
-          score: data.correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
-          approved: true,
-        });
-      }
-
-      const { data: cardData, error: cardError } = await supabase
-        .from('answer_cards')
-        .insert({
-          exam_id: selectedExamId,
-          student_id: selectedStudentId || null,
-          marked_answers: markedAnswers,
-          scan_status: 'corrigido',
-          review_needed: hasReviewNeeded,
-          card_version: data.omrResult.cardVersion ?? null,
-          detected_qr_payload: data.omrResult.qrPayload ?? null,
-          omr_confidence: data.answers.reduce((sum, a) => sum + a.confidence, 0) / (data.answers.length || 1),
-          final_score: data.correction.totalScore,
-          confirmed_at: new Date().toISOString(),
-          notes: data.notes || null,
-          processed_at: new Date().toISOString(),
-        })
-        .select()
-        .maybeSingle();
-
-      if (cardError) throw cardError;
-
-      const cardRow = cardData as AnswerCard | null;
-      if (!cardRow) {
-        setError('Falha ao registrar cartão: nenhum registro foi retornado após a inserção.');
-        setIsSaving(false);
-        return;
-      }
-
-      const { error: responsesError } = await supabase.from('responses').insert(responseRows);
-
-      if (responsesError) {
-        const { error: rollbackError } = await supabase
-          .from('answer_cards')
-          .delete()
-          .eq('id', cardRow.id);
-
-        if (rollbackError) {
-          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
-            `Tentativa de remover o cartão criado também falhou (ID: ${cardRow.id}). ` +
-            `FALHA PARCIAL: um cartão sem respostas individuais pode ter permanecido no banco. ` +
-            `Entre em contato com o suporte informando o ID do cartão: ${cardRow.id}.`);
-        } else {
-          setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
-            `O cartão foi removido para evitar dados incompletos. Tente novamente.`);
-        }
-        setIsSaving(false);
-        return;
-      }
-
-      setLiveReaderMode(false);
-      if (batchModeRef.current) setBatchCount((c) => c + 1);
-      setPhase('saved');
-      setCorrection(data.correction);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
-    } finally {
-      setIsSaving(false);
-      isConfirmingRef.current = false;
-    }
-  }, [selectedExamId, selectedStudentId, objectiveQuestions]);
+    auto?: boolean;
+  }): Promise<boolean> => {
+    if (!selectedExamId) return false;
+    const ok = await saveCorrection({ answers: data.answers, correction: data.correction, omrResult: data.omrResult, notes: data.notes });
+    if (!ok) return false;
+    setAutoRegistered(data.auto ?? false);
+    setLiveReaderMode(false);
+    if (batchModeRef.current) setBatchCount((c) => c + 1);
+    setPhase('saved');
+    setCorrection(data.correction);
+    return true;
+  }, [selectedExamId, saveCorrection]);
 
   /**
    * Correção ao vivo da discursiva: salva o texto lido (OCR) e pede a nota
@@ -735,12 +669,34 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setManualAnswers([]);
     setImagePreview(null);
     setImageElement(null);
+    setAutoRegistered(false);
+    setAutoAdvanceIn(null);
     // Em lote, o próximo cartão é de outro aluno: limpa o aluno, mantém a avaliação.
     if (batchModeRef.current) setSelectedStudentId(null);
     setPhase('upload');
     setError(null);
     setOpencvError(null);
   }, []);
+
+  // Lote + registro automático: depois de um cartão com leitura limpa, a nota
+  // já está registrada — avança sozinho para o próximo cartão após 3s, para
+  // o professor só posicionar a próxima folha. O botão "Avançar agora" pula
+  // a espera; "Encerrar lote" cancela. Registro manual não avança sozinho.
+  useEffect(() => {
+    if (phase !== 'saved' || !autoRegistered || !batchMode) {
+      setAutoAdvanceIn(null);
+      return;
+    }
+    setAutoAdvanceIn(3);
+    const timer = window.setInterval(() => {
+      setAutoAdvanceIn((s) => (s === null || s <= 1 ? 0 : s - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [phase, autoRegistered, batchMode]);
+
+  useEffect(() => {
+    if (autoAdvanceIn === 0) handleReset();
+  }, [autoAdvanceIn, handleReset]);
 
   const handleCancelProcess = useCallback(() => {
     cancelRef.current = true;
@@ -921,7 +877,9 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         <span>
           <strong>MVP em validação.</strong> O reconhecimento óptico funciona com fotografias de cartões impressos,
           mas ainda não foi testado com fotos reais de cartões preenchidos por alunos.
-          Toda correção pode ser revisada manualmente antes de ser registrada.
+          Leituras sem dúvidas são registradas automaticamente; só as questões duvidosas ou com
+          marcação dupla pedem sua revisão antes do registro — e todo cartão registrado pode
+          ser revisado depois.
         </span>
       </div>
 
@@ -1391,11 +1349,30 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-green-50 text-green-600">
               <CheckCircle2 size={32} />
             </div>
-            <h3 className="font-display text-lg font-semibold text-navy-900">Correção registrada</h3>
-            <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
-              A nota <strong>{correction?.totalScore.toFixed(2).replace('.', ',')}</strong> foi registrada
-              para esta avaliação. As respostas foram salvas no banco de dados.
-            </p>
+            <h3 className="font-display text-lg font-semibold text-navy-900">
+              {autoRegistered ? 'Nota registrada automaticamente' : 'Correção registrada'}
+            </h3>
+            {autoRegistered && correction ? (
+              <>
+                <p className="mt-2 font-display text-3xl font-bold text-teal-700">
+                  Nota: {correction.totalScore.toFixed(2).replace('.', ',')} / {correction.maxScore.toFixed(2).replace('.', ',')}
+                </p>
+                <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
+                  Leitura sem dúvidas — registrada sem revisão manual. O cartão continua
+                  revisável depois, em Avaliações Entregues.
+                </p>
+                {batchMode && autoAdvanceIn !== null && autoAdvanceIn > 0 && (
+                  <p className="mx-auto mt-3 max-w-md rounded-lg bg-teal-50 px-4 py-2 text-sm font-semibold text-teal-700">
+                    Próxima folha em {autoAdvanceIn}s — prepare o próximo cartão.
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
+                A nota <strong>{correction?.totalScore.toFixed(2).replace('.', ',')}</strong> foi registrada
+                para esta avaliação. As respostas foram salvas no banco de dados.
+              </p>
+            )}
             <div className="mt-6 flex flex-wrap justify-center gap-3">
               <button
                 type="button"
@@ -1403,7 +1380,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
                 className="btn-secondary"
               >
                 <RefreshCw size={16} />
-                {batchMode ? 'Próxima prova do lote' : 'Corrigir outro cartão'}
+                {batchMode ? (autoRegistered ? 'Avançar agora' : 'Próxima prova do lote') : 'Corrigir outro cartão'}
               </button>
               {batchMode && (
                 <button
