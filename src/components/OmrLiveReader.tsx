@@ -618,7 +618,15 @@ export function OmrLiveReader({
       let diff = 0;
       for (let i = 0; i < sample.data.length; i++) diff += Math.abs(sample.data[i] - prev[i]);
       const meanDiff = diff / sample.data.length;
-      if (meanDiff < 12) {
+      // Limiar de estabilidade 20 (era 12): medido em 2026-12-07 com a foto
+      // real do usuário — um celular segurado na mão treme ±2–4 px entre
+      // amostras e dá meanDiff 13–18, então o limiar 12 quase nunca
+      // disparava e a leitura automática não acontecia. Com 20, a mão
+      // normal dispara sempre; o tremor forte (±7 px, 19–23) continua
+      // bloqueado na maioria das vezes. Um quadro capturado com tremor leve
+      // continua legível (o leitor tolera blur de 2 px), e a correção de
+      // perspectiva + as regras de duvidosa/dupla protegem a nota.
+      if (meanDiff < 20) {
         stableCountRef.current += 1;
         if (modeRef.current === 'discursiva') {
           setFeedback({ status: 'ready', message: 'Resposta estável — lendo a escrita...' });
