@@ -59,6 +59,25 @@ function hardTerminateWorker(): void {
 }
 
 /**
+ * Pré-aquece o worker: cria o Web Worker e pede o carregamento do jsQR e
+ * do OpenCV em segundo plano. Chamar quando o usuário entra na correção
+ * (abre a câmera ao vivo ou a página de correção), para a primeira leitura
+ * não pagar o download/compilação do OpenCV (~11 MB de WASM) no meio da
+ * captura. O 'process' posterior reutiliza as mesmas promises em cache no
+ * worker. Fire-and-forget: se o aquecimento falhar, o process normal tenta
+ * carregar de novo e relata o erro como antes.
+ */
+export function warmUpWorker(): void {
+  const worker = getWorker();
+  if (!worker) return;
+  try {
+    worker.postMessage({ type: 'warmup' });
+  } catch {
+    // Worker indisponível — o process normal vai relatar o erro.
+  }
+}
+
+/**
  * Check if Web Worker support is available. Call this before attempting
  * processing to decide whether to show the upload UI or an unsupported-browser
  * message.
@@ -296,10 +315,14 @@ export function cancelWorkerProcessing(): void {
  * (not copied), so the caller must not use it after calling this function.
  *
  * Rejects if the worker is unavailable — does NOT fall back to main thread.
+ * onProgress (opcional) recebe as etapas reais do worker ("Detectando QR…",
+ * "Corrigindo perspectiva…", "Lendo bolhas…") para a interface mostrar o
+ * que está acontecendo em vez de um "Processando..." parado.
  */
 export function processViaWorker(
   imageData: ImageData,
   objectiveCount: number,
+  onProgress?: (step: string, label: string) => void,
 ): Promise<WorkerOmrResult> {
   const worker = getWorker();
 
@@ -325,6 +348,10 @@ export function processViaWorker(
     const onMessage = (e: MessageEvent) => {
       if (settled) return;
       const msg = e.data;
+      if (msg.type === 'progress') {
+        onProgress?.(msg.step, msg.label);
+        return;
+      }
       if (msg.type === 'result') {
         settled = true;
         clearTimeout(timeoutId);

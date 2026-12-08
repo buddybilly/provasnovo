@@ -1517,6 +1517,17 @@ export function QuestionGenerationPanel({
                 >
                   OpenRouter
                 </button>
+                <button
+                  type="button"
+                  onClick={() => chooseProvider('nvidia')}
+                  className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+                    provider === 'nvidia'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-navy-600 hover:bg-navy-50'
+                  }`}
+                >
+                  NVIDIA NIM
+                </button>
               </div>
             </div>
             <button type="button" onClick={handleGenerate} disabled={aiItems.length === 0} className="btn-primary mt-1">
@@ -1614,6 +1625,18 @@ export function QuestionGenerationPanel({
                   }`}
                 >
                   OpenRouter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => chooseProvider('nvidia')}
+                  disabled={generating}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    provider === 'nvidia'
+                      ? 'bg-teal-600 text-white shadow-sm'
+                      : 'text-navy-600 hover:bg-navy-50'
+                  }`}
+                >
+                  NVIDIA NIM
                 </button>
               </div>
               <button type="button" onClick={handleGenerate} className="btn-secondary">

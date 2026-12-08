@@ -488,6 +488,17 @@ export function AiCorrectionPage() {
                   >
                     OpenRouter
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setProvider('nvidia')}
+                    className={`flex-1 rounded-lg border px-3 py-2.5 text-sm font-semibold transition-all ${
+                      provider === 'nvidia'
+                        ? 'border-teal-600 bg-teal-600 text-white'
+                        : 'border-navy-200 bg-white text-navy-700 hover:bg-navy-50'
+                    }`}
+                  >
+                    NVIDIA NIM
+                  </button>
                 </div>
                 <p className="mt-1 text-xs text-navy-500">
                   O provedor padrão vem de Configurações e pode ser trocado aqui.

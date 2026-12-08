@@ -524,6 +524,19 @@ self.onmessage = function (e) {
     if (opencvWorker) { try { opencvWorker.terminate(); } catch (e2) {} opencvWorker = null; opencvWorkerReady = null; }
     return;
   }
+  if (msg.type === 'warmup') {
+    // Pré-aquecimento (2026-12-08): carrega jsQR e o OpenCV em segundo
+    // plano, para a primeira leitura não pagar o download/compilação do
+    // WASM (só o opencv.js tem ~11 MB). loadJsQR/initOpenCVWorker guardam
+    // as promises em cache, então o 'process' posterior reutiliza o mesmo
+    // carregamento e fica instantâneo. Falha aqui não quebra nada: o
+    // process tenta carregar de novo normalmente.
+    Promise.all([loadJsQR(), initOpenCVWorker()]).then(
+      () => self.postMessage({ type: 'warmup-ready' }),
+      (err) => self.postMessage({ type: 'warmup-error', message: err.message || String(err) }),
+    );
+    return;
+  }
   if (msg.type !== 'process') return;
   cancelRequested = false;
   const { imageData, objectiveCount, returnDiagnostics } = msg;

@@ -899,7 +899,7 @@ export function QuestionBankAssembly({
                     <p className="font-medium text-navy-900">Gerar com IA</p>
                   </div>
                   <p className="mb-3 text-xs text-navy-500">
-                    Cria as questões faltantes com Gemini, Groq ou OpenRouter, salva no banco e remonta automaticamente.
+                    Cria as questões faltantes com Gemini, Groq, OpenRouter ou NVIDIA NIM, salva no banco e remonta automaticamente.
                     A pontuação e dificuldade configuradas são preservadas.
                   </p>
                   <div className="mb-3 flex items-center gap-2">
@@ -931,6 +931,15 @@ export function QuestionBankAssembly({
                         }`}
                       >
                         OpenRouter
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGenProvider('nvidia')}
+                        className={`rounded px-2 py-1 text-xs font-medium transition-colors ${
+                          genProvider === 'nvidia' ? 'bg-teal-600 text-white' : 'text-navy-500 hover:text-navy-700'
+                        }`}
+                      >
+                        NVIDIA NIM
                       </button>
                     </div>
                   </div>

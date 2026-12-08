@@ -169,6 +169,7 @@ export function SettingsPage() {
               <option value="gemini">Gemini</option>
               <option value="groq">Groq</option>
               <option value="openrouter">OpenRouter</option>
+              <option value="nvidia">NVIDIA NIM</option>
             </select>
           </div>
           <div>

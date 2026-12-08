@@ -10,9 +10,10 @@ const corsHeaders = {
 interface CorrectRequest {
   examId: string;
   responseId: string;
-  provider?: "gemini" | "groq" | "openrouter";
+  provider?: "gemini" | "groq" | "openrouter" | "nvidia";
   groqModel?: string;
   openrouterModel?: string;
+  nvidiaModel?: string;
 }
 
 interface CriterionSuggestion {
@@ -284,6 +285,64 @@ async function callOpenRouter(prompt: string, model: string, maxScore: number): 
   return parseSuggestion(extractJson(content), maxScore);
 }
 
+async function callNvidia(prompt: string, model: string, maxScore: number): Promise<Suggestion> {
+  const apiKey = Deno.env.get("NVIDIA_API_KEY");
+  if (!apiKey) {
+    throw new Error("NVIDIA_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um corretor de respostas discursivas de Odontologia que retorna apenas JSON válido.";
+
+  // NVIDIA NIM (build.nvidia.com) — nível gratuito, sem cartão, API
+  // compatível com OpenAI. Mesmo modelo padrão da geração de questões
+  // (Nemotron 3.5 Lightning); o suporte a response_format JSON não foi
+  // confirmado — se a API recusar, tenta de novo sem ele.
+  const url = "https://integrate.api.nvidia.com/v1/chat/completions";
+
+  const doCall = async (withJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.2,
+      max_tokens: 8192,
+    };
+    if (withJsonFormat) body.response_format = { type: "json_object" };
+    return await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+  };
+
+  let response = await doCall(true);
+  if (!response.ok) {
+    const errText = await response.text();
+    if (response.status === 400 && /response_format|json/i.test(errText)) {
+      response = await doCall(false);
+      if (!response.ok) {
+        throw new Error(`NVIDIA API error ${response.status}: ${await response.text()}`);
+      }
+    } else {
+      throw new Error(`NVIDIA API error ${response.status}: ${errText}`);
+    }
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("Resposta vazia da NVIDIA");
+  }
+
+  return parseSuggestion(extractJson(content), maxScore);
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 200, headers: corsHeaders });
@@ -425,6 +484,11 @@ Deno.serve(async (req: Request) => {
         body.openrouterModel || Deno.env.get("OPENROUTER_MODEL") ||
         "meta-llama/llama-3.3-70b-instruct:free";
       suggestion = await callOpenRouter(prompt, openrouterModel, maxScore);
+    } else if (provider === "nvidia") {
+      const nvidiaModel =
+        body.nvidiaModel || Deno.env.get("NVIDIA_MODEL") ||
+        "nvidia/nemotron-3.5-lightning";
+      suggestion = await callNvidia(prompt, nvidiaModel, maxScore);
     } else {
       suggestion = await callGemini(prompt, maxScore);
     }

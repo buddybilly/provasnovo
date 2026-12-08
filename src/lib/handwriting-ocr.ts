@@ -47,6 +47,16 @@ export async function terminateOcrWorker(): Promise<void> {
   if (worker) await worker.terminate();
 }
 
+/**
+ * Pré-carrega o motor OCR (Tesseract + português) em segundo plano.
+ * Chamar quando o usuário abre a aba de discursivas, para a primeira
+ * leitura não pagar o download do motor. Fire-and-forget: se falhar, o
+ * recognizeHandwriting normal tenta de novo.
+ */
+export function warmUpOcr(): void {
+  getWorker().catch(() => {});
+}
+
 /** Carrega a imagem de uma URL (blob/object URL ou data URL). */
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {

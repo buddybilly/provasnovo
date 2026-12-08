@@ -19,6 +19,7 @@ import {
   processViaWorker,
   workerResultToOmrResult,
   terminateWorker,
+  warmUpWorker,
   captureVideoFrameImageData,
 } from '@/lib/omr-worker-client';
 import {
@@ -28,7 +29,7 @@ import {
   type CorrectionResult,
   type GabaritoAnswer,
 } from '@/lib/omr-processor';
-import { recognizeHandwriting } from '@/lib/handwriting-ocr';
+import { recognizeHandwriting, warmUpOcr } from '@/lib/handwriting-ocr';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import {
   Camera,
@@ -192,6 +193,8 @@ export function OmrLiveReader({
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isCapturing, setIsCapturing] = useState(false);
+  /** Etapa real do worker durante o processamento ("Lendo bolhas…"). */
+  const [processingStage, setProcessingStage] = useState('');
 
   // Leitura automática (sem fotografar) + modo discursiva.
   const [mode, setMode] = useState<'objetiva' | 'discursiva'>('objetiva');
@@ -209,6 +212,9 @@ export function OmrLiveReader({
   const processingRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
   const mountedRef = useRef(true);
+  /** Canvas 80x60 reutilizado pelas amostras de estabilidade e de luz:
+   * antes, cada amostra (a cada 600 ms) criava e descartava um canvas. */
+  const sampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const objectiveCountRef = useRef(objectiveCount);
   const gabaritoRef = useRef(gabarito);
@@ -230,6 +236,12 @@ export function OmrLiveReader({
 
   useEffect(() => { objectiveCountRef.current = objectiveCount; }, [objectiveCount]);
   useEffect(() => { gabaritoRef.current = gabarito; }, [gabarito]);
+
+  // Quando o usuário abre a aba de discursivas, pré-carrega o OCR em
+  // segundo plano para a primeira leitura não pagar o download do motor.
+  useEffect(() => {
+    if (mode === 'discursiva') warmUpOcr();
+  }, [mode]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -290,6 +302,11 @@ export function OmrLiveReader({
       setCameraState('on');
       setPhase('camera');
 
+      // Pré-aquece o worker (jsQR + OpenCV) enquanto o professor enquadra
+      // o cartão: a primeira leitura não paga o download/compilação do
+      // WASM (~11 MB) no meio da captura.
+      warmUpWorker();
+
       if (videoRef.current) {
         videoRef.current.srcObject = newStream;
         try {
@@ -324,13 +341,22 @@ export function OmrLiveReader({
     void startCamera(newMode);
   }, [facingMode, startCamera]);
 
+  /** Canvas 80x60 compartilhado por checkBrightness e sampleFrame. */
+  const getSampleCanvas = useCallback((): HTMLCanvasElement | null => {
+    if (!sampleCanvasRef.current) {
+      sampleCanvasRef.current = document.createElement('canvas');
+      sampleCanvasRef.current.width = 80;
+      sampleCanvasRef.current.height = 60;
+    }
+    return sampleCanvasRef.current;
+  }, []);
+
   const checkBrightness = useCallback((): 'ok' | 'low' | 'dark' => {
     const video = videoRef.current;
     if (!video || video.videoWidth === 0 || video.readyState < 2) return 'ok';
 
-    const sampleCanvas = document.createElement('canvas');
-    sampleCanvas.width = 80;
-    sampleCanvas.height = 60;
+    const sampleCanvas = getSampleCanvas();
+    if (!sampleCanvas) return 'ok';
     const sampleCtx = sampleCanvas.getContext('2d');
     if (!sampleCtx) return 'ok';
     try {
@@ -348,7 +374,7 @@ export function OmrLiveReader({
     if (avg < 40) return 'dark';
     if (avg < 80) return 'low';
     return 'ok';
-  }, []);
+  }, [getSampleCanvas]);
 
   /**
    * Emergency exit — stops everything immediately:
@@ -430,8 +456,14 @@ export function OmrLiveReader({
 
       setFeedback({ status: 'processing', message: 'Processando no Web Worker (não bloqueia a interface)...' });
       setPhase('processing');
+      setProcessingStage('');
 
-      const workerResult = await processViaWorker(imageData, objectiveCountRef.current);
+      // O callback mostra a etapa real do worker ("Lendo bolhas…") em vez
+      // de um "Processando..." parado. Com o pré-aquecimento, o OpenCV já
+      // está carregado e essa etapa é instantânea.
+      const workerResult = await processViaWorker(imageData, objectiveCountRef.current, (_step, label) => {
+        if (mountedRef.current) setProcessingStage(label);
+      });
 
       if (!mountedRef.current) return;
 
@@ -561,9 +593,8 @@ export function OmrLiveReader({
   const sampleFrame = useCallback((): { data: Uint8ClampedArray; avg: number } | null => {
     const video = videoRef.current;
     if (!video || video.videoWidth === 0 || video.readyState < 2) return null;
-    const c = document.createElement('canvas');
-    c.width = 80;
-    c.height = 60;
+    const c = getSampleCanvas();
+    if (!c) return null;
     const ctx = c.getContext('2d');
     if (!ctx) return null;
     try {
@@ -580,7 +611,7 @@ export function OmrLiveReader({
       sum += g;
     }
     return { data: gray, avg: sum / gray.length };
-  }, []);
+  }, [getSampleCanvas]);
 
   /**
    * Leitura automática: com a câmera ligada e a leitura automática ativa,
@@ -837,8 +868,8 @@ export function OmrLiveReader({
         </div>
         <div className="card p-12 text-center">
           <Loader2 size={40} className="mx-auto animate-spin text-teal-600" />
-          <p className="mt-4 text-sm text-navy-600">Processando no Web Worker — a interface não está bloqueada.</p>
-          <p className="mt-1 text-xs text-navy-400">Isso pode levar alguns segundos na primeira vez (carregando OpenCV.js).</p>
+          <p className="mt-4 text-sm font-semibold text-navy-700">{processingStage || 'Processando…'}</p>
+          <p className="mt-1 text-xs text-navy-400">O processamento roda em segundo plano — a interface não trava. O OpenCV já foi pré-carregado ao abrir a câmera.</p>
           <p className="mt-3 text-xs text-blue-600">Se demorar mais de 30s, clique em "Parar tudo" acima.</p>
         </div>
       </div>

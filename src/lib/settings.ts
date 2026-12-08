@@ -1,9 +1,10 @@
-export type AiProvider = 'gemini' | 'groq' | 'openrouter';
+export type AiProvider = 'gemini' | 'groq' | 'openrouter' | 'nvidia';
 
 export const PROVIDER_LABELS: Record<AiProvider, string> = {
   gemini: 'Gemini',
   groq: 'Groq',
   openrouter: 'OpenRouter',
+  nvidia: 'NVIDIA NIM',
 };
 export type Difficulty = 'facil' | 'intermediaria' | 'avancada';
 
@@ -24,7 +25,7 @@ export const DEFAULT_SETTINGS: OdontoSettings = {
 };
 
 function isAiProvider(value: unknown): value is AiProvider {
-  return value === 'gemini' || value === 'groq' || value === 'openrouter';
+  return value === 'gemini' || value === 'groq' || value === 'openrouter' || value === 'nvidia';
 }
 
 function isDifficulty(value: unknown): value is Difficulty {

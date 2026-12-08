@@ -21,7 +21,7 @@ interface GenerateRequest {
   contents: string[];
   questionItems: QuestionItemConfig[];
   existingQuestions: string[];
-  provider?: "gemini" | "groq" | "openrouter";
+  provider?: "gemini" | "groq" | "openrouter" | "nvidia";
   /** Texto extraído de materiais de base enviados pelo professor (opcional). */
   sourceMaterial?: string;
   /**
@@ -155,6 +155,21 @@ Retorne um JSON válido no seguinte formato:
 }
 
 Retorne apenas o JSON, sem texto adicional.`;
+}
+
+/** Extrai o JSON de uma resposta que pode vir pura, com cercas ```json ou com texto ao redor. */
+function extractJson(content: string): unknown {
+  const trimmed = content.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (fenced) return JSON.parse(fenced[1].trim());
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start !== -1 && end > start) return JSON.parse(trimmed.slice(start, end + 1));
+    throw new Error("Não foi possível extrair JSON da resposta");
+  }
 }
 
 async function callGemini(prompt: string): Promise<{ questions: GeneratedQuestion[] }> {
@@ -360,6 +375,73 @@ async function callOpenRouter(prompt: string, model: string): Promise<{ question
   return { questions: parsed.questions as GeneratedQuestion[] };
 }
 
+async function callNvidia(prompt: string, model: string): Promise<{ questions: GeneratedQuestion[] }> {
+  const apiKey = Deno.env.get("NVIDIA_API_KEY");
+  if (!apiKey) {
+    throw new Error("NVIDIA_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um gerador de questões acadêmicas de Odontologia que retorna apenas JSON válido.";
+
+  // NVIDIA NIM (build.nvidia.com) — nível gratuito, sem cartão, API
+  // compatível com OpenAI: https://integrate.api.nvidia.com/v1.
+  // Limites não publicados pela NVIDIA (relatos: ~40 req/min, ~1000/dia,
+  // sem teto de tokens por minuto). Modelo padrão: Nemotron 3.5 Lightning
+  // (rápido); troque por nvidia/nemotron-3-ultra-550b-a55b via NVIDIA_MODEL
+  // para mais qualidade. O suporte a response_format JSON não foi
+  // confirmado na documentação — se a API recusar, tenta de novo sem ele
+  // e extrai o JSON da resposta.
+  const url = "https://integrate.api.nvidia.com/v1/chat/completions";
+
+  const doCall = async (withJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.7,
+      max_tokens: 8192,
+    };
+    if (withJsonFormat) body.response_format = { type: "json_object" };
+    return await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+  };
+
+  let response = await doCall(true);
+  if (!response.ok) {
+    const errText = await response.text();
+    if (response.status === 400 && /response_format|json/i.test(errText)) {
+      response = await doCall(false);
+      if (!response.ok) {
+        throw new Error(`NVIDIA API error ${response.status}: ${await response.text()}`);
+      }
+    } else {
+      throw new Error(`NVIDIA API error ${response.status}: ${errText}`);
+    }
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("Resposta vazia da NVIDIA");
+  }
+
+  const parsed = extractJson(content) as { questions?: unknown };
+  if (!parsed.questions || !Array.isArray(parsed.questions)) {
+    throw new Error("Formato de resposta inválido da NVIDIA");
+  }
+
+  return { questions: parsed.questions as GeneratedQuestion[] };
+}
+
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") {
     return new Response(null, { status: 200, headers: corsHeaders });
@@ -435,6 +517,10 @@ Deno.serve(async (req: Request) => {
       const openrouterModel =
         Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-3.3-70b-instruct:free";
       result = await callOpenRouter(prompt, openrouterModel);
+    } else if (provider === "nvidia") {
+      const nvidiaModel =
+        Deno.env.get("NVIDIA_MODEL") || "nvidia/nemotron-3.5-lightning";
+      result = await callNvidia(prompt, nvidiaModel);
     } else {
       result = await callGemini(prompt);
     }

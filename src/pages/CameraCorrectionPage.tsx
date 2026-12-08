@@ -17,7 +17,7 @@ import { supabase } from '@/lib/supabase';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { correctAnswers, type OmrAnswer, type OmrResult, type CorrectionResult, type GabaritoAnswer, type ProcessingStep, type ProgressUpdate } from '@/lib/omr-processor';
 import { decodeExamQrFromFile } from '@/lib/exam-qr';
-import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
+import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, warmUpWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
@@ -134,6 +134,12 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         setStudents((data as Student[]) ?? []);
       });
   }, [selectedExamId]);
+
+  // Pré-aquece o worker (jsQR + OpenCV) ao entrar na página, para a
+  // primeira foto enviada não pagar o download/compilação do WASM (~11 MB).
+  useEffect(() => {
+    warmUpWorker();
+  }, []);
 
   // Cleanup camera + worker on unmount
   useEffect(() => {
