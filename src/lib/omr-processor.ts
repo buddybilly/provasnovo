@@ -582,7 +582,7 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
   // and matching ExamPdfDocument.tsx exactly: .omr-page padding 16mm/17,9mm,
   // .omr-sheet-head 104mm → table top at 119,9mm; header row 7,9mm;
   // data rows 10mm; tables 76mm wide with a 10mm gap; Nº column 12mm;
-  // bubbles 6mm, centered in their 12,8mm column; first bubble center
+  // bubbles 7mm, centered in their 12,8mm column; first bubble center
   // at 132,8mm from the page top. The bubble center is the column center
   // (spacing/2) and the row center (rowHeight/2) — not the bubble radius.
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
@@ -590,7 +590,7 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAn
   const padLeft = mmToPx(17.9);
   const tableTopY = mmToPx(119.9);
   const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(6);
+  const bubbleDiameter = mmToPx(7);
   const bubbleSpacing = mmToPx(12.8);
   const rowHeight = mmToPx(10);
   const colGap = mmToPx(10);
@@ -830,7 +830,7 @@ function drawAnnotations(
   const padLeft = mmToPx(17.9);
   const tableTopY = mmToPx(119.9);
   const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(6);
+  const bubbleDiameter = mmToPx(7);
   const bubbleSpacing = mmToPx(12.8);
   const rowHeight = mmToPx(10);
   const colGap = mmToPx(10);

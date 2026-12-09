@@ -101,7 +101,7 @@
    Medidas medidas no PDF oficial (p. 1): margens laterais 17,9mm; cabeçalho
    (.omr-sheet-head) de 104mm, então a grade começa a 120mm do topo
    (tabela: topo 119,9mm, linha de cabeçalho 7,9mm, linhas de 10mm);
-   primeira bolha (6mm) com centro a 132,8mm do topo; colunas Nº de 12mm,
+   primeira bolha (7mm) com centro a 132,8mm do topo; colunas Nº de 12mm,
    bolhas a cada 12,8mm, tabelas de 76mm com 10mm entre elas.
    Não altere essas medidas sem atualizar o processador (omr-processor.ts). */
 .omr-page {
@@ -214,11 +214,16 @@
   width: 12mm;
   font-weight: bold;
 }
+/* Números das questões mais visíveis (bolha maior pede número mais
+   presente): 13px em negrito, ainda cabendo na coluna de 12mm. */
+.omr-sheet-table td.omr-sheet-numcol {
+  font-size: 13px;
+}
 .omr-sheet-bubble {
   display: inline-block;
-  width: 6mm;
-  height: 6mm;
-  border: 1.5px solid #000;
+  width: 7mm;
+  height: 7mm;
+  border: 2px solid #000;
   border-radius: 50%;
   background: white;
   vertical-align: middle;

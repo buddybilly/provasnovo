@@ -15,7 +15,7 @@ import type { OmrAnswer } from '@/lib/omr-processor';
 // ─── Layout constants (must match omr-processor.ts exactly) ──────────────────
 // Measured from the official institutional model (p. 1): side margins 17,9mm,
 // table top at 119,9mm (first data row top 127,8mm), header 7,9mm, rows 10mm,
-// tables 76mm wide with a 10mm gap, Nº column 12mm, bubbles 6mm centered in
+// tables 76mm wide with a 10mm gap, Nº column 12mm, bubbles 7mm centered in
 // their 12,8mm column (first bubble center 132,8mm from the page top).
 
 const A4_W_MM = 210;
@@ -29,7 +29,7 @@ const PAGE_H = MM_TO_PX(A4_H_MM); // 1754
 const PAD_LEFT = MM_TO_PX(17.9);
 const PAD_TOP = MM_TO_PX(16);
 const GRID_TOP_OFFSET = MM_TO_PX(111.8);
-const BUBBLE_D = MM_TO_PX(6);
+const BUBBLE_D = MM_TO_PX(7);
 const BUBBLE_SPACING = MM_TO_PX(12.8);
 const ROW_HEIGHT = MM_TO_PX(10);
 const COL_GAP = MM_TO_PX(10);
@@ -196,9 +196,10 @@ function drawBubble(
   radius: number,
   fillType: 'empty' | 'filled' | 'partial' | 'crossed',
 ) {
-  // Draw empty bubble circle
+  // Draw empty bubble circle — thick ring (~0,5mm at 150 DPI) to match
+  // the printed sheet (.omr-sheet-bubble, border 2px) and survive photos.
   ctx.strokeStyle = '#000';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.stroke();
@@ -332,8 +333,9 @@ export function generateTestCard(
     const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
     const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
 
-    // Question number
-    drawText(ctx, qNum, colX, rowY + ROW_HEIGHT * 0.5, `bold ${MM_TO_PX(4)}px Courier New`);
+    // Question number — bold and slightly larger (4,5mm) to match the
+    // printed sheet (td.omr-sheet-numcol, 13px bold).
+    drawText(ctx, qNum, colX, rowY + ROW_HEIGHT * 0.5, `bold ${MM_TO_PX(4.5)}px Courier New`);
 
     // Bubbles
     const fillForQ = fillPattern[qIdx + 1];

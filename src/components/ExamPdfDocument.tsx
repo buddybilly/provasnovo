@@ -224,7 +224,7 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
  * Geometria OMR (medida no PDF oficial, p. 1): .omr-page tem padding
  * 16mm/17,9mm e o bloco .omr-sheet-head tem altura fixa de 104mm; a tabela
  * da grade começa a 119,9mm do topo, cabeçalho de 7,9mm, linhas de 10mm,
- * e a primeira bolha (6mm) tem o centro a 132,8mm. Não altere essas
+ * e a primeira bolha (7mm) tem o centro a 132,8mm. Não altere essas
  * medidas sem atualizar o processador.
  */
 function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {

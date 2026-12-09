@@ -6,7 +6,7 @@
  *        then retried on corrected image as fallback.
  * FIX 2 (2026-12-06): geometria medida do modelo oficial (a mesma de
  *        omr-processor.ts): margens 17,9mm, topo da grade 119,9mm, linha de
- *        cabeçalho 7,9mm, linhas 10mm, bolhas 6mm em colunas de 12,8mm,
+ *        cabeçalho 7,9mm, linhas 10mm, bolhas 7mm em colunas de 12,8mm,
  *        tabelas 76mm com vão de 10mm, coluna Nº 12mm. A geometria antiga
  *        (margem 14mm, grade a 104mm, linhas 12mm) lia fora das bolhas.
  * FIX 3: Adaptive brightness threshold — analyzes local contrast instead of
@@ -336,13 +336,13 @@ function detectBubblesInWorker(imageData, objectiveCount) {
   // Layout constants — measured from the official institutional model
   // (same as omr-processor.ts): side margins 17.9mm, table top 119.9mm,
   // header row 7.9mm, data rows 10mm, tables 76mm wide with a 10mm gap,
-  // Nº column 12mm, bubbles 6mm centered in their 12.8mm column.
+  // Nº column 12mm, bubbles 7mm centered in their 12.8mm column.
   // The bubble center is the column center (spacing/2) and the row center
   // (rowHeight/2) — not the bubble radius.
   const padLeft = mmToPx(17.9);
   const tableTopY = mmToPx(119.9);
   const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(6);
+  const bubbleDiameter = mmToPx(7);
   const bubbleSpacing = mmToPx(12.8);
   const rowHeight = mmToPx(10);
   const colGap = mmToPx(10);
@@ -473,7 +473,7 @@ function drawAnnotationsInWorker(imageData, answers, objectiveCount) {
   const padLeft = mmToPx(17.9);
   const tableTopY = mmToPx(119.9);
   const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(6), bubbleSpacing = mmToPx(12.8), rowHeight = mmToPx(10), colGap = mmToPx(10);
+  const bubbleDiameter = mmToPx(7), bubbleSpacing = mmToPx(12.8), rowHeight = mmToPx(10), colGap = mmToPx(10);
   const colWidth = mmToPx(76);
   const qNumWidth = mmToPx(12);
   const perCol = Math.ceil(objectiveCount / COLS);
