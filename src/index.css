@@ -251,21 +251,21 @@
   box-sizing: border-box;
 }
 .omr-sheet-attention {
-  margin: 3mm 0 2mm;
+  margin: 2mm 0 1.5mm;
   font-size: 11px;
   line-height: 1.15;
 }
 .omr-sheet-attention p { margin: 0 0 2px; }
 .omr-sheet-attention-title { font-weight: bold; }
-.omr-sheet-discursive { margin: 0 0 2mm; }
+.omr-sheet-discursive { margin: 0 0 1mm; }
 .omr-sheet-discursive-title {
   font-weight: bold;
   font-size: 12px;
-  margin: 0 0 2mm;
+  margin: 0 0 1mm;
 }
 .omr-sheet-discursive-row {
   font-size: 11px;
-  margin: 0 0 1mm;
+  margin: 0 0 0.6mm;
   display: flex;
   gap: 8px;
   align-items: flex-end;
@@ -296,7 +296,7 @@
   display: flex;
   justify-content: space-between;
   border-top: 1px solid #999;
-  margin-top: 3mm;
+  margin-top: 2mm;
   padding-top: 1mm;
   font-size: 10px;
   color: #555;
@@ -472,21 +472,21 @@
   box-sizing: border-box;
 }
 .omr-m-attention {
-  margin: 3mm 0 2mm;
+  margin: 2mm 0 1.5mm;
   font-size: 11px;
   line-height: 1.15;
 }
 .omr-m-attention p { margin: 0 0 2px; }
 .omr-m-attention-title { font-weight: bold; }
-.omr-m-discursive { margin: 0 0 2mm; }
+.omr-m-discursive { margin: 0 0 1mm; }
 .omr-m-discursive-title {
   font-weight: bold;
   font-size: 12px;
-  margin: 0 0 2mm;
+  margin: 0 0 1mm;
 }
 .omr-m-discursive-row {
   font-size: 11px;
-  margin: 0 0 1mm;
+  margin: 0 0 0.6mm;
   display: flex;
   gap: 8px;
   align-items: flex-end;
@@ -515,7 +515,7 @@
   display: flex;
   justify-content: space-between;
   border-top: 1px solid #000;
-  margin-top: 3mm;
+  margin-top: 2mm;
   padding-top: 1mm;
   font-size: 10px;
   color: #000;
@@ -1157,27 +1157,76 @@
   }
 }
 
-/* Print-only: show page numbers */
+/* Print: cada documento sai em A4 de verdade.
+   - Folha de respostas (.omr-page): página nomeada SEM margem e caixa de
+     210×297mm — as medidas em mm (QR, marcadores, bolhas) saem fiéis no
+     papel, sem o navegador espremer a folha na área imprimível. Antes,
+     @page tinha margem de 8mm e a folha era comprimida para 194mm de
+     largura (grade de 182mm espremida) e vazava para a 2ª página.
+   - Prova e gabarito: @page com margens, texto fluindo por páginas A4.
+   - A interface do app sai do layout (display:none), não só da vista:
+     visibility:hidden mantinha a altura da tela e gerava páginas em
+     branco no fim da impressão. */
 @media print {
-  body * { visibility: hidden; }
-  .pdf-print-root, .pdf-print-root * { visibility: visible; }
-  .pdf-print-root {
-    position: absolute;
-    left: 0;
-    top: 0;
-    width: 100%;
+  body *:not(:has(.pdf-print-root)):not(.pdf-print-root):not(.pdf-print-root *) {
+    display: none !important;
   }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #fff;
+  }
+  .pdf-preview-container {
+    background: none;
+    padding: 0;
+    margin: 0;
+    border-radius: 0;
+    overflow: visible;
+    height: auto !important;
+  }
+  .pdf-print-root {
+    position: static;
+    width: auto;
+  }
+  /* Documentos que fluem (prova/gabarito): largura da área imprimível,
+     sem o padding de tela (quem dá a margem é o @page, em toda página). */
   .pdf-document {
     box-shadow: none;
     margin: 0;
     width: 100%;
     min-height: auto;
+    padding: 0;
     transform: none !important;
   }
-  .pdf-preview-container { background: none; padding: 0; border-radius: 0; overflow: visible; }
+  /* Folha de respostas: exatamente uma página A4, medidas fiéis. */
+  .pdf-document.omr-page {
+    page: omr-sheet;
+    width: 210mm;
+    height: 297mm;
+    min-height: 297mm;
+    padding: 16mm 17.9mm 6mm;
+    overflow: hidden;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .pdf-document.omr-m-page {
+    padding: 14mm 12mm 6mm;
+  }
+  .pdf-page {
+    break-after: page;
+    page-break-after: always;
+  }
+  .pdf-page:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
   @page {
     size: A4;
-    margin: 8mm;
+    margin: 16mm 16mm 18mm;
+  }
+  @page omr-sheet {
+    size: A4;
+    margin: 0;
   }
   html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
