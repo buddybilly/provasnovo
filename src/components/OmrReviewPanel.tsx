@@ -36,13 +36,12 @@ type Props = {
  * Limpa = pelo menos uma resposta lida E nenhuma resposta 'doubtful' nem
  * 'double'.
  *
- * - 'blank' NÃO bloqueia: questão em branco é uma ação válida do aluno
- *   (deixou sem responder) e o correctAnswers já a conta como 0 pontos.
- * - 'doubtful' bloqueia: o correctAnswers ainda pontua uma marca duvidosa
- *   quando ela coincide com o gabarito, então registrar automaticamente
- *   travaria um palpite da máquina sem ninguém conferir.
- * - 'double' bloqueia: duas bolhas marcadas é ambíguo por definição — só
- *   o professor pode decidir o que o aluno quis marcar.
+ * - 'blank' NÃO bloqueia: questão em branco conta como errada (0 pontos)
+ *   pela regra de pontuação, sem precisar de conferência.
+ * - 'doubtful' bloqueia: rasurada/duvidosa conta como errada se ficar
+ *   assim; só pontua se o professor conferir e confirmar a alternativa.
+ * - 'double' bloqueia: duas alternativas preenchidas conta como errada
+ *   se ficar assim; o professor pode conferir e decidir na revisão.
  * - Zero respostas lidas não é leitura limpa (não há o que registrar).
  */
 export function isCleanRead(answers: OmrAnswer[]): boolean {
@@ -53,8 +52,8 @@ export function isCleanRead(answers: OmrAnswer[]): boolean {
 const statusConfig: Record<BubbleStatus, { label: string; color: string; bg: string; icon: typeof CheckCircle2 }> = {
   filled: { label: 'Preenchida', color: 'text-green-700', bg: 'bg-green-50 border-green-300', icon: CheckCircle2 },
   blank: { label: 'Em branco', color: 'text-navy-600', bg: 'bg-navy-50 border-navy-200', icon: Circle },
-  double: { label: 'Marcação dupla', color: 'text-red-700', bg: 'bg-red-50 border-red-300', icon: Copy },
-  doubtful: { label: 'Duvidosa', color: 'text-amber-700', bg: 'bg-amber-50 border-amber-300', icon: AlertTriangle },
+  double: { label: 'Marcação dupla — conferir', color: 'text-red-700', bg: 'bg-red-50 border-red-300', icon: Copy },
+  doubtful: { label: 'Duvidosa — conferir', color: 'text-red-700', bg: 'bg-red-50 border-red-300', icon: AlertTriangle },
 };
 
 const LABELS = ['A', 'B', 'C', 'D', 'E'];
@@ -107,7 +106,7 @@ export function OmrReviewPanel({
             <SummaryStat label="Erros" value={correction.wrongCount} color="text-red-600" />
             <SummaryStat label="Em branco" value={correction.blankCount} color="text-navy-500" />
             <SummaryStat label="Duplas" value={correction.doubleCount} color="text-red-600" />
-            <SummaryStat label="Duvidosas" value={correction.doubtfulCount} color="text-amber-600" />
+            <SummaryStat label="Duvidosas" value={correction.doubtfulCount} color="text-red-600" />
             <SummaryStat
               label="Nota"
               value={`${correction.totalScore.toFixed(2).replace('.', ',')} / ${correction.maxScore.toFixed(2).replace('.', ',')}`}
@@ -115,13 +114,20 @@ export function OmrReviewPanel({
               big
             />
           </div>
+          <p className="mt-3 text-xs text-navy-500">
+            Regra: questão <strong>em branco</strong>, <strong>rasurada/duvidosa</strong> ou com{' '}
+            <strong>duas alternativas</strong> conta como <strong className="text-red-600">errada (0 pontos)</strong> —
+            já incluída em "Erros". <span className="font-semibold text-green-700">Verde = resposta correta (gabarito)</span>;{' '}
+            <span className="font-semibold text-red-600">vermelho = conferir / alternativa que o aluno marcou</span>.
+          </p>
           {doubtfulCount > 0 && (
-            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
               <AlertTriangle size={18} className="mt-0.5 shrink-0" />
               <span>
                 Nota provisória: <strong>{correction.totalScore.toFixed(2).replace('.', ',')} / {correction.maxScore.toFixed(2).replace('.', ',')}</strong>
                 {' — '}{doubtfulCount} {doubtfulCount === 1 ? 'questão exige' : 'questões exigem'} revisão.
-                Confirme ou corrija as questões destacadas abaixo para registrar a nota.
+                As questões em vermelho contam como erradas se ficarem assim. Confira e confirme
+                a alternativa do aluno, ou registre a nota como está.
               </span>
             </div>
           )}
@@ -146,9 +152,8 @@ export function OmrReviewPanel({
             )}
           </div>
           <div className="mt-3 flex flex-wrap gap-3 text-xs">
-            <LegendItem color="bg-green-500" label="Correta" />
-            <LegendItem color="bg-amber-500" label="Duvidosa" />
-            <LegendItem color="bg-red-500" label="Dupla/Erro" />
+            <LegendItem color="bg-green-500" label="Resposta correta (gabarito)" />
+            <LegendItem color="bg-red-500" label="Conferir / aluno marcou" />
             <LegendItem color="bg-navy-300" label="Não marcada" />
           </div>
         </div>
@@ -162,8 +167,8 @@ export function OmrReviewPanel({
           <div className="max-h-[500px] space-y-2 overflow-auto">
             {doubtfulCount > 0 && (
               <>
-                <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
-                  Para conferir ({uncertainAnswers.length})
+                <p className="rounded-md bg-red-600 px-2 py-1 text-xs font-bold uppercase tracking-wide text-white">
+                  ⚠ Para conferir ({uncertainAnswers.length}) — contam como erradas se ficarem assim
                 </p>
                 {uncertainAnswers.map((ans) => (
                   <AnswerRow
@@ -336,12 +341,16 @@ function AnswerRow({
             <StatusIcon size={12} />
             {cfg.label}
           </span>
-          <span className="text-navy-600">
-            {ans.selectedLabel ? `Marcada: ${ans.selectedLabel}` : 'Sem marcação'}
-          </span>
+          {ans.selectedLabel ? (
+            <span className={corr?.isCorrect ? 'font-semibold text-green-700' : 'font-semibold text-red-600'}>
+              Aluno marcou: {ans.selectedLabel}
+            </span>
+          ) : (
+            <span className="font-semibold text-red-600">Em branco = errada</span>
+          )}
           {corr && (
-            <span className={`text-xs font-medium ${corr.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
-              {corr.isCorrect ? '✓ Correta' : `✗ Gabarito: ${corr.correctLabel}`}
+            <span className="rounded bg-green-100 px-1.5 py-0.5 text-xs font-bold text-green-700">
+              ✓ Gabarito: {corr.correctLabel}
             </span>
           )}
         </div>
@@ -358,7 +367,7 @@ function AnswerRow({
 
   return (
     <div
-      className={`rounded-lg border p-3 ${cfg.bg} ${isUncertain ? 'ring-1 ring-amber-300' : ''}`}
+      className={`rounded-lg border p-3 ${cfg.bg} ${isUncertain ? 'border-2 border-red-500 ring-2 ring-red-200' : ''}`}
     >
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
@@ -370,8 +379,13 @@ function AnswerRow({
             {cfg.label}
           </span>
           {corr && (
-            <span className={`text-xs font-medium ${corr.isCorrect ? 'text-green-600' : 'text-red-600'}`}>
-              {corr.isCorrect ? '✓ Correta' : `✗ Gabarito: ${corr.correctLabel}`}
+            <span className="rounded bg-green-100 px-1.5 py-0.5 text-xs font-bold text-green-700">
+              ✓ Gabarito: {corr.correctLabel}
+            </span>
+          )}
+          {isUncertain && (
+            <span className="rounded bg-red-600 px-1.5 py-0.5 text-xs font-bold text-white">
+              CONFERIR
             </span>
           )}
         </div>
@@ -380,26 +394,38 @@ function AnswerRow({
         </span>
       </div>
 
-      {/* Bubble selector */}
+      {/* Bolhas: VERDE = resposta correta (gabarito); VERMELHO =
+          alternativa que o aluno marcou / questão para conferir.
+          Se o aluno marcou a correta numa questão duvidosa, a bolha
+          fica verde com anel vermelho (conferir antes de pontuar). */}
       <div className="mt-2 flex gap-1.5">
         {LABELS.map((label) => {
           const isSelected = ans.selectedLabel === label;
+          const studentMarked =
+            isSelected || (ans.fillRatios?.[label] ?? 0) >= 0.3;
           const isCorrect = corr?.correctLabel === label;
           return (
             <button
               key={label}
               type="button"
+              title={
+                isCorrect
+                  ? `${label} — resposta correta (gabarito)`
+                  : studentMarked
+                    ? `${label} — alternativa que o aluno marcou`
+                    : label
+              }
               onClick={() => {
                 const newVal = isSelected ? null : label;
                 onAnswerChange(ans.questionNumber, newVal);
               }}
-              className={`flex h-8 w-8 items-center justify-center rounded-full border-2 text-xs font-bold transition-all ${
-                isSelected
-                  ? isCorrect
-                    ? 'border-green-600 bg-green-100 text-green-700'
-                    : 'border-teal-600 bg-teal-100 text-teal-700'
-                  : isCorrect && corr
-                    ? 'border-green-400 bg-green-50 text-green-600'
+              className={`flex h-9 w-9 items-center justify-center rounded-full border-2 text-sm font-bold transition-all ${
+                isCorrect && corr
+                  ? studentMarked && isUncertain
+                    ? 'border-green-700 bg-green-500 text-white ring-4 ring-red-500'
+                    : 'border-green-700 bg-green-500 text-white'
+                  : studentMarked
+                    ? 'border-red-700 bg-red-500 text-white'
                     : 'border-navy-200 text-navy-500 hover:border-teal-400'
               }`}
             >
@@ -408,6 +434,25 @@ function AnswerRow({
           );
         })}
       </div>
+      {corr && (
+        <p className="mt-2 text-xs">
+          <span className="font-bold text-green-700">Verde = gabarito ({corr.correctLabel})</span>
+          {' · '}
+          <span className="font-bold text-red-600">
+            Vermelho = aluno marcou (
+            {LABELS.filter((l) => ans.selectedLabel === l || (ans.fillRatios?.[l] ?? 0) >= 0.3).join(' + ') || 'nada — em branco'}
+            )
+          </span>
+          {isUncertain && (
+            <span className="font-semibold text-red-700">
+              {' '}— se ficar assim, conta como errada (0 pontos). Toque na alternativa para confirmar o que o aluno marcou.
+            </span>
+          )}
+          {ans.status === 'blank' && (
+            <span className="font-semibold text-red-700"> — em branco conta como errada (0 pontos).</span>
+          )}
+        </p>
+      )}
       {compact && (
         <button
           type="button"

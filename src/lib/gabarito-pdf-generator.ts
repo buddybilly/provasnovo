@@ -65,8 +65,8 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   // ── Header ──
   // Sem nome, sigla, texto institucional ou logotipo: nenhuma indicação
   // de onde a avaliação foi realizada.
+  // A disciplina é o nome da avaliação: título único, sem linha separada.
   writeText(data.exam.name, { fontSize: 13, bold: true });
-  writeText(`Disciplina: ${data.discipline?.name ?? '—'}`, { fontSize: 10, color: [85, 85, 85] });
   if (data.professors.length > 0) {
     writeText(
       `${data.professors.length > 1 ? 'Professores' : 'Professor(a)'}: ${data.professors.join(' / ')}`,

@@ -38,14 +38,15 @@ function formatDate(dateStr: string | null): string {
 }
 
 function PageHeader({ data }: { data: PdfExamData }) {
-  const { exam, discipline } = data;
+  const { exam } = data;
   // Nenhuma indicação de onde a avaliação foi realizada: sem nome, sigla,
   // texto de cabeçalho institucional ou logotipo em qualquer documento.
+  // A disciplina é o nome da avaliação (regra do professor, 2026-12-11):
+  // o título já é o nome da avaliação, sem linha de disciplina separada.
   return (
     <div className="pdf-header">
       <div className="pdf-exam-title">
         <h1>{exam.name}</h1>
-        <p>Disciplina: {discipline?.name ?? '—'}</p>
         {data.professors.length > 0 && (
           <p>
             {data.professors.length > 1 ? 'Professores' : 'Professor(a)'}:{' '}
@@ -222,7 +223,7 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
  * medidas sem atualizar o processador.
  */
 function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
-  const { exam, discipline } = data;
+  const { exam } = data;
 
   const ordered = orderedQuestions(data);
   const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
@@ -283,7 +284,7 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
           </div>
           <div className="omr-sheet-idrow">
             <span className="omr-sheet-idlabel omr-sheet-discipline">
-              Disciplina: {discipline?.name ?? '—'}
+              Avaliação: {exam.name}
             </span>
             <span className="omr-sheet-idlabel omr-sheet-idright">
               Data: {formatDate(exam.exam_date)}
@@ -373,7 +374,7 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
       )}
 
       <div className="omr-sheet-footer">
-        <span>{discipline?.name ?? 'Odontologia'}</span>
+        <span>{exam.name}</span>
         <span>Folha de respostas – Página 1</span>
       </div>
     </div>
@@ -393,7 +394,7 @@ const CARTAO_MOBILE_VERSION = '3.0';
  * e moldura de enquadramento para alinhar na leitura ao vivo.
  */
 function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
-  const { exam, discipline } = data;
+  const { exam } = data;
 
   const ordered = orderedQuestions(data);
   const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
@@ -442,7 +443,10 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
         <div className="omr-m-logo" aria-hidden="true" />
 
         <h2 className="omr-m-title">FOLHA DE RESPOSTAS – AVALIAÇÃO</h2>
-        <p className="omr-m-subtitle">Folha otimizada para leitura pelo celular</p>
+        {/* Sem subtítulo impresso (pedido do professor); o espaço é
+            mantido vazio para a caixa de identificação, o QR e a grade
+            de bolhas não se moverem um milímetro. */}
+        <p className="omr-m-subtitle" aria-hidden="true">&nbsp;</p>
 
         <div className="omr-m-idbox">
           <div className="omr-m-idrow">
@@ -456,7 +460,7 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
           </div>
           <div className="omr-m-idrow">
             <span className="omr-m-idlabel omr-m-discipline">
-              Disciplina: {discipline?.name ?? '—'}
+              Avaliação: {exam.name}
             </span>
             <span className="omr-m-idlabel omr-m-idright">
               Data: {formatDate(exam.exam_date)}
@@ -546,8 +550,8 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
       )}
 
       <div className="omr-m-footer">
-        <span>{discipline?.name ?? 'Odontologia'}</span>
-        <span>Folha otimizada p/ celular – Página 1</span>
+        <span>{exam.name}</span>
+        <span>Página 1</span>
       </div>
     </div>
   );

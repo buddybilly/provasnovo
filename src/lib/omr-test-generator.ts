@@ -51,6 +51,18 @@ export type Distortion = {
   scaleFactor?: number; // <1 = smaller image (lower quality)
   shiftX?: number; // pixels to shift content
   shiftY?: number;
+  /** Apaga (branco) os últimos N mm da folha — margem da impressora
+   * cortando as barras inferiores dos marcadores de baixo (foto real
+   * de 2026-12-11: barras a 289–290mm não imprimiram). */
+  clipBottomMm?: number;
+  /** Perspectiva: topo da folha recuado (fração da largura de cada
+   * lado), como foto tirada de cima com a base mais perto. */
+  perspective?: number;
+  /** Escala do conteúdo dentro da página (impressão "ajustar à
+   * página" 0,97 / ampliada 1,03, ou folha ocupando parte do quadro
+   * da foto com fundo cinza ao redor). */
+  contentScale?: number;
+  contentBg?: string;
 };
 
 export type TestScenario = {
@@ -152,7 +164,10 @@ function geometryForVariant(variant: OmrSheetVariant): CardGeometry {
     cornerOffsetY: MM_TO_PX(variant === 'celular' ? 4 : 6),
     cornerInnerOffset: MM_TO_PX(3),
     cornerInnerSize: MM_TO_PX(layout.markerInnerMm),
-    cornerBarW: variant === 'celular' ? 4 : 3,
+    // Traço do marcador na mesma espessura da impressão (celular 4px CSS
+    // ≈ 1,06mm; oficial 3px CSS ≈ 0,79mm), para o centróide do L no
+    // harness ser o mesmo da folha impressa.
+    cornerBarW: MM_TO_PX(variant === 'celular' ? 1.06 : 0.79),
     idBarOffset: MM_TO_PX(variant === 'celular' ? 20 : 35),
     footerFromBottom: MM_TO_PX(variant === 'celular' ? 24 : 20),
   };
@@ -447,6 +462,20 @@ export function generateTestCard(
 function applyDistortions(canvas: HTMLCanvasElement, d: Distortion): HTMLCanvasElement {
   let result = canvas;
 
+  if (d.contentScale && d.contentScale !== 1) {
+    result = applyContentScale(result, d.contentScale, d.contentBg ?? '#fff');
+  }
+
+  if (d.perspective && d.perspective > 0) {
+    result = applyPerspective(result, d.perspective);
+  }
+
+  if (d.clipBottomMm && d.clipBottomMm > 0) {
+    const ctx = result.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, result.height - MM_TO_PX(d.clipBottomMm), result.width, MM_TO_PX(d.clipBottomMm));
+  }
+
   if (d.rotationDeg && d.rotationDeg !== 0) {
     result = applyRotation(result, d.rotationDeg);
   }
@@ -472,6 +501,85 @@ function applyDistortions(canvas: HTMLCanvasElement, d: Distortion): HTMLCanvasE
   }
 
   return result;
+}
+
+function applyContentScale(canvas: HTMLCanvasElement, factor: number, bg: string): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = canvas.width;
+  out.height = canvas.height;
+  const ctx = out.getContext('2d')!;
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, out.width, out.height);
+  const w = canvas.width * factor;
+  const h = canvas.height * factor;
+  ctx.drawImage(canvas, (out.width - w) / 2, (out.height - h) / 2, w, h);
+  return out;
+}
+
+// Perspectiva simples: cantos superiores recuados para dentro (base da
+// folha mais perto da câmera). Mapeamento inverso por pixel com
+// amostragem bilinear; fora da folha, fundo cinza (mesa/papéis).
+function applyPerspective(canvas: HTMLCanvasElement, inset: number): HTMLCanvasElement {
+  const w = canvas.width;
+  const h = canvas.height;
+  const srcCtx = canvas.getContext('2d', { willReadFrequently: true })!;
+  const src = srcCtx.getImageData(0, 0, w, h);
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  const ctx = out.getContext('2d')!;
+  const dst = ctx.createImageData(w, h);
+  // Cantos destino (foto) dos cantos da folha: topo recuado, base cheia.
+  const dx = w * inset;
+  const dy = h * inset * 0.6;
+  const dstCorners = [[dx, dy], [w - dx, dy], [w, h], [0, h]];
+  const srcCorners = [[0, 0], [w, 0], [w, h], [0, h]];
+  // Homografia dst->src resolvida por sistema linear 8x8 (eliminação gaussiana).
+  const A: number[][] = [];
+  const b: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const [x, y] = dstCorners[i];
+    const [u, v] = srcCorners[i];
+    A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]); b.push(u);
+    A.push([0, 0, 0, x, y, 1, -v * x, -v * y]); b.push(v);
+  }
+  for (let col = 0; col < 8; col++) {
+    let piv = col;
+    for (let r = col + 1; r < 8; r++) if (Math.abs(A[r][col]) > Math.abs(A[piv][col])) piv = r;
+    [A[col], A[piv]] = [A[piv], A[col]];
+    [b[col], b[piv]] = [b[piv], b[col]];
+    for (let r = 0; r < 8; r++) {
+      if (r === col) continue;
+      const f = A[r][col] / A[col][col];
+      for (let c = col; c < 8; c++) A[r][c] -= f * A[col][c];
+      b[r] -= f * b[col];
+    }
+  }
+  const H = A.map((row, i) => b[i] / row[i]);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const den = H[6] * x + H[7] * y + 1;
+      const u = (H[0] * x + H[1] * y + H[2]) / den;
+      const v = (H[3] * x + H[4] * y + H[5]) / den;
+      const di = (y * w + x) * 4;
+      if (u < 0 || v < 0 || u >= w - 1 || v >= h - 1) {
+        dst.data[di] = 120; dst.data[di + 1] = 120; dst.data[di + 2] = 120; dst.data[di + 3] = 255;
+        continue;
+      }
+      const x0 = Math.floor(u), y0 = Math.floor(v);
+      const fx = u - x0, fy = v - y0;
+      for (let ch = 0; ch < 3; ch++) {
+        const p00 = src.data[(y0 * w + x0) * 4 + ch];
+        const p10 = src.data[(y0 * w + x0 + 1) * 4 + ch];
+        const p01 = src.data[((y0 + 1) * w + x0) * 4 + ch];
+        const p11 = src.data[((y0 + 1) * w + x0 + 1) * 4 + ch];
+        dst.data[di + ch] = Math.round(p00 * (1 - fx) * (1 - fy) + p10 * fx * (1 - fy) + p01 * (1 - fx) * fy + p11 * fx * fy);
+      }
+      dst.data[di + 3] = 255;
+    }
+  }
+  ctx.putImageData(dst, 0, 0);
+  return out;
 }
 
 function applyRotation(canvas: HTMLCanvasElement, deg: number): HTMLCanvasElement {
@@ -750,6 +858,69 @@ export function buildTestScenarios(objectiveCount: number, variant: OmrSheetVari
       objectiveCount,
       fillPattern: smudgePattern,
       distortion: {},
+      expectedQr: true,
+    }),
+    // Cenários da foto real de 2026-12-11 (IMG_4202): marcadores de
+    // baixo cortados na impressão, perspectiva, folha menor no quadro
+    // sobre outros papéis e escala de impressão fora de 100%.
+    base({
+      id: 'clipped-markers',
+      name: 'Marcadores inferiores cortados na impressão',
+      description: 'Últimos 9mm apagados: barras inferiores dos marcadores de baixo não imprimiram.',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { clipBottomMm: 9 },
+      expectedQr: true,
+    }),
+    base({
+      id: 'perspective',
+      name: 'Foto com perspectiva (base mais perto)',
+      description: 'Topo recuado 6% de cada lado, fundo cinza ao redor.',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { perspective: 0.06 },
+      expectedQr: true,
+    }),
+    base({
+      id: 'perspective-clipped',
+      name: 'Perspectiva + marcadores cortados (foto real)',
+      description: 'Combinação da foto real: perspectiva, corte inferior e sombra leve.',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { perspective: 0.05, clipBottomMm: 9, lightingGradient: 0.4, blurRadius: 1 },
+      expectedQr: true,
+    }),
+    base({
+      id: 'print-scale-97',
+      name: 'Impressão a 97% (ajustar à página)',
+      description: 'Conteúdo reduzido a 97% dentro da página.',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { contentScale: 0.97 },
+      expectedQr: true,
+    }),
+    base({
+      id: 'print-scale-103',
+      name: 'Impressão a 103%',
+      description: 'Conteúdo ampliado a 103% (bordas/marcadores perto do corte).',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { contentScale: 1.03 },
+      expectedQr: true,
+    }),
+    base({
+      id: 'photo-frame',
+      name: 'Folha ocupando 80% do quadro sobre papéis',
+      description: 'Folha menor no quadro, fundo cinza, leve desfoque e sombra.',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { contentScale: 0.8, contentBg: '#8a8a8a', blurRadius: 1, lightingGradient: 0.4 },
       expectedQr: true,
     }),
   ];

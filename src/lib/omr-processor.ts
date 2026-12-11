@@ -422,6 +422,58 @@ function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: 
 
 type CvModule = Record<string, unknown>;
 
+// Geometria real do marcador em L: o leitor detecta o CENTRÓIDE do
+// contorno do L (duas barras), ~3mm mais perto do canto da folha que o
+// centro do quadrado (13/14mm). Mapear o centróide para (13,14)
+// deslocava as amostras em até ~2,7mm nas bordas (foto real de
+// 2026-12-11). Mesmos valores de public/opencv-loader-worker.js.
+function markerGeometry(markerMm: number): { centroidX: number; centroidY: number; rectW: number; rectH: number } {
+  if (markerMm >= 14) return { centroidX: 9.89, centroidY: 10.89, rectW: 190.2, rectH: 275.2 };
+  return { centroidX: 10.79, centroidY: 11.79, rectW: 188.4, rectH: 273.4 };
+}
+
+// Candidato a marcador precisa parecer um L: tamanho do marcador e
+// área bem menor que a caixa (L ≈ 15% da caixa; letras 45–75%, QR
+// ~85%, bolha ~79%). Sem isso, fragmento de moldura/texto vira
+// "marcador" quando a barra inferior é cortada na impressão.
+function isMarkerCandidate(c: { area: number; w: number; h: number }, expectedMarker: number): boolean {
+  if (c.w < expectedMarker * 0.6 || c.w > expectedMarker * 1.6) return false;
+  if (c.h < expectedMarker * 0.6 || c.h > expectedMarker * 1.6) return false;
+  return c.area / Math.max(1, c.w * c.h) <= 0.4;
+}
+
+// Estima marcadores faltantes (ex.: barras inferiores cortadas pela
+// margem da impressora) a partir dos encontrados e do retângulo
+// conhecido dos centróides. Ordem: [tl, tr, br, bl].
+function estimateMissingMarkers(
+  markers: Array<{ x: number; y: number } | null>,
+  geom: { rectW: number; rectH: number },
+): Array<{ x: number; y: number }> | null {
+  const [tl, tr, br, bl] = markers;
+  const found = markers.filter(Boolean).length;
+  if (found === 4) return markers as Array<{ x: number; y: number }>;
+  if (found === 3) {
+    const out = markers.slice() as Array<{ x: number; y: number }>;
+    if (!tl && tr && br && bl) out[0] = { x: tr.x + bl.x - br.x, y: tr.y + bl.y - br.y };
+    if (!tr && tl && br && bl) out[1] = { x: tl.x + br.x - bl.x, y: tl.y + br.y - bl.y };
+    if (!br && tl && tr && bl) out[2] = { x: tr.x + bl.x - tl.x, y: tr.y + bl.y - tl.y };
+    if (!bl && tl && tr && br) out[3] = { x: tl.x + br.x - tr.x, y: tl.y + br.y - tr.y };
+    return out;
+  }
+  if (found !== 2) return null;
+  const ratioH = geom.rectH / geom.rectW;
+  const ratioW = geom.rectW / geom.rectH;
+  const sub = (a: { x: number; y: number }, b: { x: number; y: number }) => ({ x: a.x - b.x, y: a.y - b.y });
+  const add = (a: { x: number; y: number }, v: { x: number; y: number }, s: number) => ({ x: a.x + v.x * s, y: a.y + v.y * s });
+  const rotCw = (v: { x: number; y: number }) => ({ x: -v.y, y: v.x });
+  const rotCcw = (v: { x: number; y: number }) => ({ x: v.y, y: -v.x });
+  if (tl && tr) { const v = rotCw(sub(tr, tl)); return [tl, tr, add(tr, v, ratioH), add(tl, v, ratioH)]; }
+  if (bl && br) { const v = rotCw(sub(br, bl)); return [add(bl, v, -ratioH), add(br, v, -ratioH), br, bl]; }
+  if (tl && bl) { const u = rotCcw(sub(bl, tl)); return [tl, add(tl, u, ratioW), add(bl, u, ratioW), bl]; }
+  if (tr && br) { const u = rotCcw(sub(br, tr)); return [add(tr, u, -ratioW), tr, br, add(br, u, -ratioW)]; }
+  return null;
+}
+
 function findCornerMarkers(cv: CvModule, src: Record<string, unknown>, expectedMarkerMm = 10): CornerMarkers {
   const gray = new (cv as unknown as { Mat: new () => unknown }).Mat();
   const binary = new (cv as unknown as { Mat: new () => unknown }).Mat();
@@ -494,27 +546,32 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>, expectedM
   // to the corner — in a blurry photo the thin L-marker can fragment and
   // the QR finder wins the "nearest candidate" race, distorting the warp
   // in the top-right (top rows of the right table read blank/doubtful).
-  // Prefer candidates whose size matches the expected marker; fall back
-  // to nearest.
+  // Só aceita candidato com tamanho E forma de L (isMarkerCandidate);
+  // marcador sem candidato válido é estimado depois pela geometria A4
+  // (estimateMissingMarkers), nunca substituído pelo fragmento próximo.
   const expectedMarker = (expectedMarkerMm / 210) * imgW;
-  for (const pos of ['tl', 'tr', 'bl', 'br'] as const) {
+  const found: Array<{ x: number; y: number } | null> = [null, null, null, null];
+  const order = ['tl', 'tr', 'br', 'bl'] as const;
+  for (let i = 0; i < order.length; i++) {
+    const pos = order[i];
     const region = cornerRegions[pos];
     const target = cornerTargets[pos];
     const inRegion = candidates.filter(c =>
       c.cx >= region.x0 && c.cx <= region.x1 &&
-      c.cy >= region.y0 && c.cy <= region.y1
+      c.cy >= region.y0 && c.cy <= region.y1 &&
+      isMarkerCandidate(c, expectedMarker)
     );
     if (inRegion.length === 0) continue;
     inRegion.sort((a, b) => Math.hypot(a.cx - target.x, a.cy - target.y) - Math.hypot(b.cx - target.x, b.cy - target.y));
-    const sized = inRegion.filter(c =>
-      c.w >= expectedMarker * 0.6 && c.w <= expectedMarker * 1.6 &&
-      c.h >= expectedMarker * 0.6 && c.h <= expectedMarker * 1.6
-    );
-    const pick = sized.length > 0 ? sized[0] : inRegion[0];
-    corners[pos] = { x: pick.cx, y: pick.cy };
+    found[i] = { x: inRegion[0].cx, y: inRegion[0].cy };
   }
 
-  if (!corners.tl || !corners.tr || !corners.bl || !corners.br) return null;
+  const estimated = estimateMissingMarkers(found, markerGeometry(expectedMarkerMm));
+  if (!estimated) return null;
+  corners.tl = estimated[0];
+  corners.tr = estimated[1];
+  corners.br = estimated[2];
+  corners.bl = estimated[3];
 
   // Geometric validation: check quadrilateral shape is roughly A4
   const wTop = Math.hypot(corners.tr.x - corners.tl.x, corners.tr.y - corners.tl.y);
@@ -541,6 +598,7 @@ function correctPerspective(
   cv: CvModule,
   src: Record<string, unknown>,
   corners: NonNullable<CornerMarkers>,
+  markerMm = 10,
 ): Record<string, unknown> | null {
   const A4_W = 1240; // ~210mm at 150 DPI
   const A4_H = 1754; // ~297mm at 150 DPI
@@ -549,11 +607,11 @@ function correctPerspective(
   const srcPts = new MatCtor(4, 1, (cv as unknown as { CV_32FC2: number }).CV_32FC2);
   const dstPts = new MatCtor(4, 1, (cv as unknown as { CV_32FC2: number }).CV_32FC2);
 
-  // Corner marker centroids are at 13mm X / 14mm Y from the A4 edge:
-  // CORNER_OFFSET_X(5) + CORNER_INNER_OFFSET(3) + CORNER_INNER_SIZE/2(5) = 13mm
-  // CORNER_OFFSET_Y(6) + CORNER_INNER_OFFSET(3) + CORNER_INNER_SIZE/2(5) = 14mm
-  const markerOffsetX = Math.round((13 / 210) * A4_W);
-  const markerOffsetY = Math.round((14 / 210) * A4_W);
+  // Destino = posição do CENTRÓIDE do L na folha (ver markerGeometry),
+  // não o centro do quadrado do marcador (13/14mm).
+  const geom = markerGeometry(markerMm);
+  const markerOffsetX = Math.round((geom.centroidX / 210) * A4_W);
+  const markerOffsetY = Math.round((geom.centroidY / 210) * A4_W);
   const srcArr = [corners.tl.x, corners.tl.y, corners.tr.x, corners.tr.y, corners.br.x, corners.br.y, corners.bl.x, corners.bl.y];
   const dstArr = [markerOffsetX, markerOffsetY, A4_W - markerOffsetX, markerOffsetY, A4_W - markerOffsetX, A4_H - markerOffsetY, markerOffsetX, A4_H - markerOffsetY];
 
@@ -620,10 +678,10 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
   // Region bounds must cover not only the 0.7R sample discs but also the
   // 0.7R–0.90R ring measure and the 1.3R–2.0R background ring, so edge
   // bubbles are measured on complete rings instead of clipped ones.
-  const measureOuter = (bubbleDiameter / 2) * 2.0;
+  const measureOuter = (bubbleDiameter / 2) * 2.0 + 28;
 
   // First pass: compute all bubble center positions + grid bounding box
-  type BubblePos = { qIdx: number; bIdx: number; bx: number; by: number };
+  type BubblePos = { qIdx: number; bIdx: number; col: number; row: number; bx: number; by: number };
   const positions: BubblePos[] = [];
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
 
@@ -637,7 +695,7 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
       const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
       const by = rowTopY + rowHeight / 2;
-      positions.push({ qIdx, bIdx, bx, by });
+      positions.push({ qIdx, bIdx, col, row: rowInCol, bx, by });
       minX = Math.min(minX, bx - measureOuter);
       minY = Math.min(minY, by - measureOuter);
       maxX = Math.max(maxX, bx + measureOuter);
@@ -655,6 +713,91 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
   if (regionW > 0 && regionH > 0) {
     const imageData = ctx.getImageData(regionX, regionY, regionW, regionH);
     gridData = imageData.data;
+  }
+
+  // Refinamento de alinhamento por tabela: a correção de perspectiva
+  // deixa erro residual de até ~3mm (marcador estimado, perspectiva
+  // forte, escala de impressão), o bastante para a amostra 0,7R cair
+  // metade fora da marca — razões caem, dúvidas sobem e a alternativa
+  // vizinha pode vencer (foto real de 2026-12-11). O anel impresso da
+  // bolha existe em toda bolha, marcada ou não: procurar o
+  // deslocamento (dx, dy) por tabela que maximiza a escuridão sobre o
+  // anel (raio R) alinha a grade com as bolhas de verdade. Busca
+  // ±24px (~4mm) em passos de 3, refino de 1px — menos que metade do
+  // passo entre alternativas/linhas, sem risco de travar na vizinha.
+  if (gridData) {
+    const brightnessAt = (x: number, y: number): number => {
+      const px = Math.round(x) - regionX;
+      const py = Math.round(y) - regionY;
+      if (px < 0 || py < 0 || px >= regionW || py >= regionH) return 255;
+      const i = (py * regionW + px) * 4;
+      return (gridData![i] + gridData![i + 1] + gridData![i + 2]) / 3;
+    };
+    const ringR = bubbleDiameter / 2;
+    const ringPts: Array<[number, number]> = [];
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      ringPts.push([Math.cos(a) * ringR, Math.sin(a) * ringR]);
+    }
+    // Deslocamento por metade da tabela (linhas de cima / de baixo),
+    // interpolado por linha: o erro residual da perspectiva varia ao
+    // longo da tabela (base mais larga que o topo), um deslocamento
+    // único não basta nas linhas de baixo.
+    const findShift = (subset: BubblePos[]): { dx: number; dy: number } => {
+      const score = (dx: number, dy: number): number => {
+        let sum = 0;
+        for (const p of subset) {
+          for (const [ox, oy] of ringPts) sum += brightnessAt(p.bx + dx + ox, p.by + dy + oy);
+        }
+        return sum;
+      };
+      let bestDx = 0, bestDy = 0, bestScore = score(0, 0);
+      const searchBox = (x0: number, x1: number, y0: number, y1: number) => {
+        for (let dy = y0; dy <= y1; dy += 3) {
+          for (let dx = x0; dx <= x1; dx += 3) {
+            const s = score(dx, dy);
+            if (s < bestScore) { bestScore = s; bestDx = dx; bestDy = dy; }
+          }
+        }
+      };
+      searchBox(-36, 36, -36, 36);
+      // Se o melhor deslocamento encosta na borda da busca, o erro da
+      // perspectiva é maior que a janela: estender só naquela direção
+      // (até ±63px) seguindo o vale do anel, sem abrir a janela inteira
+      // (que poderia travar nos anéis da alternativa vizinha).
+      for (let guard = 0; guard < 3; guard++) {
+        if (bestDx >= 36 && bestDx < 63) searchBox(bestDx + 3, Math.min(63, bestDx + 27), bestDy - 12, bestDy + 12);
+        else if (bestDx <= -36 && bestDx > -63) searchBox(Math.max(-63, bestDx - 27), bestDx - 3, bestDy - 12, bestDy + 12);
+        else if (bestDy >= 36 && bestDy < 63) searchBox(bestDx - 12, bestDx + 12, bestDy + 3, Math.min(63, bestDy + 27));
+        else if (bestDy <= -36 && bestDy > -63) searchBox(bestDx - 12, bestDx + 12, Math.max(-63, bestDy - 27), bestDy - 3);
+        else break;
+      }
+      for (let dy = bestDy - 2; dy <= bestDy + 2; dy++) {
+        for (let dx = bestDx - 2; dx <= bestDx + 2; dx++) {
+          const s = score(dx, dy);
+          if (s < bestScore) { bestScore = s; bestDx = dx; bestDy = dy; }
+        }
+      }
+      return { dx: bestDx, dy: bestDy };
+    };
+    for (let col = 0; col < layout.cols; col++) {
+      const colPositions = positions.filter((p) => p.col === col);
+      if (colPositions.length === 0) continue;
+      const half = Math.ceil(perCol / 2);
+      const top = colPositions.filter((p) => p.row < half);
+      const bottom = colPositions.filter((p) => p.row >= half);
+      const shiftTop = findShift(top.length ? top : colPositions);
+      const shiftBottom = findShift(bottom.length ? bottom : colPositions);
+      const rowTop = (half - 1) / 2;
+      const rowBottom = half + (perCol - half - 1) / 2;
+      for (const p of colPositions) {
+        const t = rowBottom > rowTop
+          ? Math.min(1, Math.max(0, (p.row - rowTop) / (rowBottom - rowTop)))
+          : 0;
+        p.bx += shiftTop.dx + (shiftBottom.dx - shiftTop.dx) * t;
+        p.by += shiftTop.dy + (shiftBottom.dy - shiftTop.dy) * t;
+      }
+    }
   }
 
   // Adaptive fill ratio: measures darkness relative to local background
@@ -873,7 +1016,7 @@ function drawAnnotations(
 
       if (ans.selectedLabel === BUBBLE_LABELS[bIdx]) {
         if (ans.status === 'filled') color = 'rgba(0,180,0,0.8)';
-        else if (ans.status === 'doubtful') color = 'rgba(255,165,0,0.8)';
+        else if (ans.status === 'doubtful') color = 'rgba(255,0,0,0.9)'; // vermelho = conferir
         else if (ans.status === 'double') color = 'rgba(255,0,0,0.8)';
         strokeWidth = 3;
       } else if (ans.status === 'double') {
@@ -1049,7 +1192,7 @@ export async function processAnswerCard(
 
   // 5. Perspective correction
   let workingCanvas: HTMLCanvasElement;
-  const corrected = await timed('perspective', 'Corrigindo perspectiva', () => correctPerspective(cv, src, corners));
+  const corrected = await timed('perspective', 'Corrigindo perspectiva', () => correctPerspective(cv, src, corners, expectedMarkerMm));
   (src as unknown as { delete: () => void }).delete();
 
   if (corrected) {
@@ -1114,6 +1257,13 @@ export function correctAnswers(
     let isCorrect = false;
     let earnedScore = 0;
 
+    // Regra de pontuação (professor, 2026-12-11): questão em branco,
+    // rasurada/duvidosa ou com duas alternativas preenchidas conta
+    // como ERRADA — zero na questão, sem parcial e sem ficar fora da
+    // conta. Uma duvidosa só pontua se o professor conferir na revisão
+    // e confirmar a alternativa (aí ela vira 'filled' pela edição
+    // manual); registrada como está, vale zero mesmo se a alternativa
+    // provável coincidir com o gabarito.
     switch (ans.status) {
       case 'filled':
         if (ans.selectedLabel === correctLabel) {
@@ -1127,19 +1277,15 @@ export function correctAnswers(
         break;
       case 'blank':
         blankCount++;
+        wrongCount++;
         break;
       case 'double':
         doubleCount++;
+        wrongCount++;
         break;
       case 'doubtful':
         doubtfulCount++;
-        if (ans.selectedLabel === correctLabel) {
-          isCorrect = true;
-          earnedScore = score;
-          totalScore += score;
-        } else {
-          wrongCount++;
-        }
+        wrongCount++;
         break;
     }
 

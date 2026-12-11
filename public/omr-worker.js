@@ -379,17 +379,108 @@ function detectBubblesInWorker(imageData, objectiveCount, variant) {
   const perCol = Math.ceil(objectiveCount / layout.cols);
   const answers = [];
 
+  // Posições esperadas de todas as bolhas + refinamento de alinhamento
+  // por tabela (mesmo algoritmo de omr-processor.ts): procurar o
+  // deslocamento que maximiza a escuridão sobre o anel impresso das
+  // bolhas, absorvendo o erro residual da perspectiva (até ~3mm na
+  // foto real de 2026-12-11, o bastante para dessincronizar
+  // questão×alternativa). Busca ±36px, refino de 1px.
+  const positions = [];
   for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
     const col = Math.floor(qIdx / perCol);
     const rowInCol = qIdx % perCol;
     const colX = padLeft + col * (colWidth + colGap);
     const bubblesStartX = colX + qNumWidth;
     const rowTopY = tableTopY + headerHeight + rowInCol * rowHeight;
+    for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
+      positions.push({
+        qIdx, bIdx, col, row: rowInCol,
+        bx: bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2,
+        by: rowTopY + rowHeight / 2,
+      });
+    }
+  }
+  {
+    const data = imageData.data;
+    const brightnessAt = (x, y) => {
+      const px = Math.round(x), py = Math.round(y);
+      if (px < 0 || py < 0 || px >= A4_W || py >= A4_H) return 255;
+      const i = (py * A4_W + px) * 4;
+      return (data[i] + data[i + 1] + data[i + 2]) / 3;
+    };
+    const ringR = bubbleDiameter / 2;
+    const ringPts = [];
+    for (let k = 0; k < 16; k++) {
+      const a = (k / 16) * Math.PI * 2;
+      ringPts.push([Math.cos(a) * ringR, Math.sin(a) * ringR]);
+    }
+    // Deslocamento por metade da tabela, interpolado por linha (o
+    // erro residual da perspectiva varia ao longo da tabela).
+    const findShift = (subset) => {
+      const score = (dx, dy) => {
+        let sum = 0;
+        for (const p of subset) {
+          for (const [ox, oy] of ringPts) sum += brightnessAt(p.bx + dx + ox, p.by + dy + oy);
+        }
+        return sum;
+      };
+      let bestDx = 0, bestDy = 0, bestScore = score(0, 0);
+      const searchBox = (x0, x1, y0, y1) => {
+        for (let dy = y0; dy <= y1; dy += 3) {
+          for (let dx = x0; dx <= x1; dx += 3) {
+            const s = score(dx, dy);
+            if (s < bestScore) { bestScore = s; bestDx = dx; bestDy = dy; }
+          }
+        }
+      };
+      searchBox(-36, 36, -36, 36);
+      // Melhor deslocamento na borda = erro maior que a janela:
+      // estender só naquela direção (até ±63px) seguindo o vale.
+      for (let guard = 0; guard < 3; guard++) {
+        if (bestDx >= 36 && bestDx < 63) searchBox(bestDx + 3, Math.min(63, bestDx + 27), bestDy - 12, bestDy + 12);
+        else if (bestDx <= -36 && bestDx > -63) searchBox(Math.max(-63, bestDx - 27), bestDx - 3, bestDy - 12, bestDy + 12);
+        else if (bestDy >= 36 && bestDy < 63) searchBox(bestDx - 12, bestDx + 12, bestDy + 3, Math.min(63, bestDy + 27));
+        else if (bestDy <= -36 && bestDy > -63) searchBox(bestDx - 12, bestDx + 12, Math.max(-63, bestDy - 27), bestDy - 3);
+        else break;
+      }
+      for (let dy = bestDy - 2; dy <= bestDy + 2; dy++) {
+        for (let dx = bestDx - 2; dx <= bestDx + 2; dx++) {
+          const s = score(dx, dy);
+          if (s < bestScore) { bestScore = s; bestDx = dx; bestDy = dy; }
+        }
+      }
+      return { dx: bestDx, dy: bestDy };
+    };
+    for (let col = 0; col < layout.cols; col++) {
+      const colPositions = positions.filter((p) => p.col === col);
+      if (colPositions.length === 0) continue;
+      const half = Math.ceil(perCol / 2);
+      const top = colPositions.filter((p) => p.row < half);
+      const bottom = colPositions.filter((p) => p.row >= half);
+      const shiftTop = findShift(top.length ? top : colPositions);
+      const shiftBottom = findShift(bottom.length ? bottom : colPositions);
+      const rowTop = (half - 1) / 2;
+      const rowBottom = half + (perCol - half - 1) / 2;
+      for (const p of colPositions) {
+        const t = rowBottom > rowTop
+          ? Math.min(1, Math.max(0, (p.row - rowTop) / (rowBottom - rowTop)))
+          : 0;
+        p.bx += shiftTop.dx + (shiftBottom.dx - shiftTop.dx) * t;
+        p.by += shiftTop.dy + (shiftBottom.dy - shiftTop.dy) * t;
+      }
+    }
+  }
+  const posByQ = {};
+  for (const p of positions) {
+    if (!posByQ[p.qIdx]) posByQ[p.qIdx] = {};
+    posByQ[p.qIdx][p.bIdx] = p;
+  }
+
+  for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
     const fillRatios = {};
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
-      const by = rowTopY + rowHeight / 2;
-      fillRatios[BUBBLE_LABELS[bIdx]] = measureFillRatioAdaptive(imageData, bx, by, bubbleDiameter / 2, A4_W, A4_H);
+      const p = posByQ[qIdx][bIdx];
+      fillRatios[BUBBLE_LABELS[bIdx]] = measureFillRatioAdaptive(imageData, p.bx, p.by, bubbleDiameter / 2, A4_W, A4_H);
     }
     const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
     const top1 = sorted[0], top2 = sorted[1];
@@ -533,7 +624,7 @@ function drawAnnotationsInWorker(imageData, answers, objectiveCount, variant) {
       let r = 200, g = 200, b = 200, alpha = 0.6;
       if (ans.selectedLabel === BUBBLE_LABELS[bIdx]) {
         if (ans.status === 'filled') { r = 0; g = 180; b = 0; alpha = 0.8; }
-        else if (ans.status === 'doubtful') { r = 255; g = 165; b = 0; alpha = 0.8; }
+        else if (ans.status === 'doubtful') { r = 255; g = 0; b = 0; alpha = 0.9; } // vermelho = conferir
         else if (ans.status === 'double') { r = 255; g = 0; b = 0; alpha = 0.8; }
       } else if (ans.status === 'double') {
         const ratio = ans.fillRatios[BUBBLE_LABELS[bIdx]] ?? 0;

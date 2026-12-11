@@ -23,6 +23,65 @@ function mmToPxVal(canvasWidth, mm) {
   return Math.round((mm / 210) * canvasWidth);
 }
 
+// Geometria real do marcador em L: o leitor detecta o CENTRÓIDE do
+// contorno do L (duas barras), que fica ~3mm mais perto do canto da
+// folha do que o centro do quadrado do marcador (13/14mm). Mapear o
+// centróide para (13,14) na correção de perspectiva deslocava as
+// amostras das bolhas em até ~2,7mm nas colunas das bordas (medido na
+// foto real IMG_4202, 2026-12-11). Os offsets abaixo são o centróide
+// teórico do L impresso (celular: quadrado 14mm a (6,7)mm, traço
+// 4px≈1,06mm; oficial: quadrado 10mm a (8,9)mm, traço 3px≈0,79mm).
+function markerGeometry(markerMm) {
+  if ((markerMm || 10) >= 14) return { centroidX: 9.89, centroidY: 10.89, rectW: 190.2, rectH: 275.2 };
+  return { centroidX: 10.79, centroidY: 11.79, rectW: 188.4, rectH: 273.4 };
+}
+
+// Um candidato a marcador precisa parecer um L: caixa do tamanho do
+// marcador e área bem menor que a caixa (o L ocupa ~15% da caixa;
+// letras/números ocupam 45–75%, o padrão do QR ~85%, a bolha ~79%).
+// Sem isso, o fallback aceitava fragmento da moldura/texto como
+// marcador inferior quando a barra de baixo do marcador era cortada
+// na impressão — e a perspectiva saía torta sem nenhum aviso.
+function isMarkerCandidate(c, expectedMarker) {
+  if (c.w < expectedMarker * 0.6 || c.w > expectedMarker * 1.6) return false;
+  if (c.h < expectedMarker * 0.6 || c.h > expectedMarker * 1.6) return false;
+  const fill = c.area / Math.max(1, c.w * c.h);
+  return fill <= 0.4;
+}
+
+// Estima marcadores faltantes a partir dos encontrados e do retângulo
+// conhecido dos centróides (rectW × rectH mm). Caso real: barras
+// inferiores dos marcadores de baixo cortadas pela margem da
+// impressora — só os dois marcadores de cima são detectáveis, e a
+// estimativa por semelhança (aresta superior + proporção A4) fica a
+// poucos mm do lugar certo, muito melhor que aceitar um fragmento
+// qualquer como marcador. markers: [tl, tr, br, bl], null = faltante.
+function estimateMissingMarkers(markers, geom) {
+  const [tl, tr, br, bl] = markers;
+  const found = markers.filter(Boolean).length;
+  if (found === 4) return markers;
+  if (found === 3) {
+    const out = markers.slice();
+    if (!tl) out[0] = { x: tr.x + bl.x - br.x, y: tr.y + bl.y - br.y };
+    if (!tr) out[1] = { x: tl.x + br.x - bl.x, y: tl.y + br.y - bl.y };
+    if (!br) out[2] = { x: tr.x + bl.x - tl.x, y: tr.y + bl.y - tl.y };
+    if (!bl) out[3] = { x: tl.x + br.x - tr.x, y: tl.y + br.y - tr.y };
+    return out;
+  }
+  if (found !== 2) return null;
+  const ratioH = geom.rectH / geom.rectW;
+  const ratioW = geom.rectW / geom.rectH;
+  const rotCw = (v) => ({ x: -v.y, y: v.x });   // direita -> baixo (coords de imagem)
+  const rotCcw = (v) => ({ x: v.y, y: -v.x });  // baixo -> direita
+  const sub = (a, b) => ({ x: a.x - b.x, y: a.y - b.y });
+  const add = (a, v, s) => ({ x: a.x + v.x * s, y: a.y + v.y * s });
+  if (tl && tr) { const v = rotCw(sub(tr, tl)); return [tl, tr, add(tr, v, ratioH), add(tl, v, ratioH)]; }
+  if (bl && br) { const v = rotCw(sub(br, bl)); return [add(bl, v, -ratioH), add(br, v, -ratioH), br, bl]; }
+  if (tl && bl) { const u = rotCcw(sub(bl, tl)); return [tl, add(tl, u, ratioW), add(bl, u, ratioW), bl]; }
+  if (tr && br) { const u = rotCcw(sub(br, tr)); return [add(tr, u, -ratioW), tr, br, add(br, u, -ratioW)]; }
+  return null; // diagonais apenas: sem estimativa confiável
+}
+
 function dist(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
@@ -244,8 +303,13 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
   );
 
   // ─── Find markers near each sheet corner ──────────────────────────────────
-  // Markers are within ~15% of sheet dimension from each corner.
-  const maxMarkerDist = Math.min(sheetW, sheetH) * 0.18;
+  // Markers are within ~15% of sheet dimension from each corner. O raio
+  // é 25% (não 18%) porque a detecção da folha pode devolver a imagem
+  // inteira (folha sobre outros papéis) e os marcadores de baixo ficam
+  // a mais de 18% dos cantos da imagem — a validação de forma abaixo
+  // (isMarkerCandidate) é o que impede aceitar fragmento errado.
+  const maxMarkerDist = Math.min(sheetW, sheetH) * 0.25;
+  const expectedMarker = ((markerMm || 10) / 210) * sheetW;
   const sheetCornerPts = [orderedSheet.tl, orderedSheet.tr, orderedSheet.br, orderedSheet.bl];
   const sheetCornerLabels = ['tl', 'tr', 'br', 'bl'];
   const foundMarkers = [null, null, null, null];
@@ -265,14 +329,12 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
     // photo the thin L-marker can fragment and the QR finder wins the
     // "nearest candidate" race, distorting the warp in the top-right —
     // the top rows of the right table (Q11-13) then read blank/doubtful.
-    // Prefer candidates whose size matches the real marker (markerMm,
-    // 10 by default); fall back to nearest if none match.
-    const expectedMarker = ((markerMm || 10) / 210) * sheetW;
-    const sized = nearby.filter(function (c) {
-      return c.w >= expectedMarker * 0.6 && c.w <= expectedMarker * 1.6 &&
-             c.h >= expectedMarker * 0.6 && c.h <= expectedMarker * 1.6;
-    });
-    const pick = sized.length > 0 ? sized[0] : (nearby.length > 0 ? nearby[0] : null);
+    // Só aceita candidato com tamanho E forma de L (isMarkerCandidate);
+    // sem candidato válido, o marcador fica faltante e é estimado
+    // depois (estimateMissingMarkers) — nunca substituído pelo
+    // fragmento mais próximo.
+    const sized = nearby.filter(function (c) { return isMarkerCandidate(c, expectedMarker); });
+    const pick = sized.length > 0 ? sized[0] : null;
     if (pick) {
       foundMarkers[ci] = { x: pick.cx, y: pick.cy };
     }
@@ -323,40 +385,45 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
 
   // ─── If all 4 markers found, try 4 orientations ──────────────────────────
   if (markersFound === 4) {
-    return tryOrientations(cv, srcMat, foundMarkers, diagnostics, returnDiagnostics);
+    return tryOrientations(cv, srcMat, foundMarkers, diagnostics, returnDiagnostics, markerMm);
   }
 
-  // ─── Fallback: not all markers found near sheet corners ──────────────────
-  // Try the old method: search in image corners
-  const fallbackResult = fallbackImageCornerSearch(candidates, imgW, imgH, diagnostics);
-
-  if (fallbackResult.allFound) {
+  // ─── Fallback: procurar os marcadores faltantes nos cantos da imagem ────
+  // Mesma validação de tamanho/forma da busca principal. Antes, este
+  // fallback aceitava o candidato mais próximo sem validar nada: na
+  // foto real de 2026-12-11, as barras inferiores dos marcadores de
+  // baixo foram cortadas na impressão, e fragmentos da moldura/texto
+  // viraram "marcadores" ~130px acima do lugar certo — a perspectiva
+  // saiu torta, as respostas dessincronizaram (Q16 C+D leu D+E, Q20 C
+  // leu D) e nada avisou, porque o QR ainda decodificava.
+  const fallbackResult = fallbackImageCornerSearch(candidates, imgW, imgH, diagnostics, expectedMarker);
+  const merged = foundMarkers.map(function (m, i) { return m || fallbackResult.markers[i]; });
+  const mergedFound = merged.filter(Boolean).length;
+  if (mergedFound > markersFound) {
     diagnostics.fallbackUsed = true;
-    diagnostics.fallbackReason = 'Not all markers found near sheet corners (' + markersFound + '/4), using image-corner search';
-    return tryOrientations(cv, srcMat, fallbackResult.markers, diagnostics, returnDiagnostics);
+    diagnostics.fallbackReason = 'Marcadores faltantes procurados nos cantos da imagem (' + markersFound + '/4 na folha, ' + mergedFound + '/4 após fallback)';
   }
 
-  // ─── Last resort: use sheet corners directly (without markers) ───────────
-  if (markersFound >= 2) {
-    // Use whichever markers we found + sheet corners for the rest
-    for (let ci = 0; ci < 4; ci++) {
-      if (!foundMarkers[ci]) {
-        foundMarkers[ci] = sheetCornerPts[ci];
-        diagnostics.markerSearch[ci].note = 'Used sheet corner as fallback (no marker found)';
-      }
+  // ─── Estimar marcadores que não existem na foto (cortados na impressão) ──
+  const geom = markerGeometry(markerMm);
+  const estimated = estimateMissingMarkers(merged, geom);
+  if (estimated) {
+    if (mergedFound < 4) {
+      diagnostics.estimatedMarkers = merged.map(function (m) { return !m; });
+      diagnostics.estimationNote = 'Marcador(es) não detectado(s) estimado(s) pela geometria A4 a partir dos encontrados (' + mergedFound + '/4)';
     }
-    diagnostics.sheetCornerFallback = true;
-    return tryOrientations(cv, srcMat, foundMarkers, diagnostics, returnDiagnostics);
+    return tryOrientations(cv, srcMat, estimated, diagnostics, returnDiagnostics, markerMm);
   }
 
-  // Complete failure
-  diagnostics.rejectReason = 'Could not find enough markers (' + markersFound + '/4) and fallback also failed';
+  // Sem marcadores suficientes: melhor não corrigir perspectiva do que
+  // corrigir com cantos inventados (o chamador avisa e lê sem warp).
+  diagnostics.rejectReason = 'Marcadores insuficientes (' + mergedFound + '/4) e sem estimativa confiável';
   if (returnDiagnostics) return { corners: null, diagnostics, correctedImageData: null };
   return { corners: null, diagnostics: null, correctedImageData: null };
 }
 
 // ─── Fallback: search in image corners (old method) ───────────────────────────
-function fallbackImageCornerSearch(candidates, imgW, imgH, diagnostics) {
+function fallbackImageCornerSearch(candidates, imgW, imgH, diagnostics, expectedMarker) {
   const marginX = imgW * 0.25;
   const marginY = imgH * 0.20;
   // Order must match tryOrientations: [TL, TR, BR, BL]
@@ -370,8 +437,12 @@ function fallbackImageCornerSearch(candidates, imgW, imgH, diagnostics) {
   const markers = [null, null, null, null];
   for (let i = 0; i < 4; i++) {
     const r = regions[i];
+    // Só candidato com tamanho e forma de marcador em L — o mais
+    // próximo sem validar já foi fragmento de moldura/texto (ver
+    // comentário no chamador).
     const inRegion = candidates.filter(function (c) {
-      return c.cx >= r.x0 && c.cx <= r.x1 && c.cy >= r.y0 && c.cy <= r.y1;
+      return c.cx >= r.x0 && c.cx <= r.x1 && c.cy >= r.y0 && c.cy <= r.y1 &&
+        isMarkerCandidate(c, expectedMarker);
     });
     if (inRegion.length === 0) continue;
     inRegion.sort(function (a, b) {
@@ -395,7 +466,7 @@ function fallbackImageCornerSearch(candidates, imgW, imgH, diagnostics) {
 // For each rotation, we reassign which marker is the "true" TL/TR/BR/BL of the
 // upright A4 sheet. The correct assignment produces an upright corrected image
 // where QR is detectable.
-function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics) {
+function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics, markerMm) {
   const rotations = [
     { rot: 0,   order: [0, 1, 2, 3] },  // TL=photo-TL, TR=photo-TR, BR=photo-BR, BL=photo-BL
     { rot: 90,  order: [3, 0, 1, 2] },  // TL=photo-BL, TR=photo-TL, BR=photo-TR, BL=photo-BR
@@ -453,7 +524,7 @@ function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics) {
     // direito: sem isso, uma orientação errada (folha girada 90°) vence
     // a correta só porque o jsQR achou o QR em algum lugar da imagem
     // — foi o que acontecia com a folha otimizada inclinada 5°.
-    const corrected = correctPerspective(cv, srcMat, corners);
+    const corrected = correctPerspective(cv, srcMat, corners, markerMm);
     var qrRegion = tryQROnCorrected(corrected, fn, true);
     var qrFull = qrRegion ? null : tryQROnCorrected(corrected, fn, false);
     if (qrFull && !qrInTopRightQuadrant(qrFull.center, corrected.width, corrected.height)) {
@@ -534,10 +605,13 @@ function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics) {
 
 // ─── Perspective correction ───────────────────────────────────────────────────
 
-function correctPerspective(cv, srcMat, corners) {
+function correctPerspective(cv, srcMat, corners, markerMm) {
   const A4_W = 1240, A4_H = 1754;
-  const markerOffsetX = mmToPxVal(A4_W, 13);
-  const markerOffsetY = mmToPxVal(A4_W, 14);
+  // Destino = posição do CENTRÓIDE do L na folha (não o centro do
+  // quadrado) — ver markerGeometry.
+  const geom = markerGeometry(markerMm);
+  const markerOffsetX = mmToPxVal(A4_W, geom.centroidX);
+  const markerOffsetY = mmToPxVal(A4_W, geom.centroidY);
   const srcPts = new cv.Mat(4, 1, cv.CV_32FC2);
   const dstPts = new cv.Mat(4, 1, cv.CV_32FC2);
   const srcArr = [corners.tl.x, corners.tl.y, corners.tr.x, corners.tr.y, corners.br.x, corners.br.y, corners.bl.x, corners.bl.y];
@@ -593,7 +667,7 @@ self.onmessage = function (e) {
         let correctedImageData = result.correctedImageData || null;
         // If corners found but no corrected image yet (e.g. aspect-ratio fallback), correct now
         if (cornerMarkers && !correctedImageData) {
-          correctedImageData = correctPerspective(cvInstance, srcMat, cornerMarkers);
+          correctedImageData = correctPerspective(cvInstance, srcMat, cornerMarkers, markerMm);
         }
         srcMat.delete();
         self.postMessage({ type: 'result', cornerMarkers, correctedImageData, diagnostics }, correctedImageData ? [correctedImageData.data.buffer] : []);
