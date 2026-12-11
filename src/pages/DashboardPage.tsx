@@ -6,6 +6,8 @@ import { downloadExamPdf } from '@/lib/exam-pdf-download';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
 import { loadSheetVariantPreference, saveSheetVariantPreference } from '@/lib/sheet-variant';
+import { formatExamDate } from '@/lib/exam-date';
+import { CreationTimeline } from '@/components/CreationTimeline';
 import {
   FileText,
   BookOpen,
@@ -185,11 +187,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
     );
     return names.length > 0 ? names.join(', ') : '—';
   };
-  const formatDate = (value: string | null) => {
-    if (!value) return '—';
-    const [y, m, d] = value.split('-');
-    return y && m && d ? `${d}/${m}/${y}` : value;
-  };
+  const formatDate = (value: string | null) => formatExamDate(value) ?? 'Sem data definida';
 
   const firstName = profile?.full_name?.split(' ')[0] ?? 'Professor(a)';
 
@@ -268,6 +266,18 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
             </div>
           );
         })}
+      </div>
+
+      {/* Guia passo a passo da confecção de avaliações e exames */}
+      <div className="card p-5 sm:p-6">
+        <h2 className="font-display text-lg font-bold text-navy-900">
+          Como criar uma avaliação, passo a passo
+        </h2>
+        <p className="mb-5 mt-1 text-sm text-navy-500">
+          Siga esta ordem, do início à correção. Durante a criação, o mesmo guia fica
+          no botão “Ver guia completo”, no topo da tela.
+        </p>
+        <CreationTimeline />
       </div>
 
       {/* Abas */}

@@ -1,4 +1,6 @@
-import { Check } from 'lucide-react';
+import { useState } from 'react';
+import { Check, ChevronDown, ChevronUp, ListOrdered } from 'lucide-react';
+import { CreationTimeline } from '@/components/CreationTimeline';
 
 /**
  * Indicador de progresso da criação de avaliação/exame.
@@ -23,6 +25,10 @@ type Props = {
 };
 
 export function CreationSteps({ current, onGoIdentification, onGoConfig }: Props) {
+  const [showGuide, setShowGuide] = useState(false);
+  // Etapas da linha do tempo completa correspondentes a cada tela:
+  // identificação = 1, configuração = 2, questões = 3 a 6.
+  const activeTimelineSteps = current === 1 ? [1] : current === 2 ? [2] : [3, 4, 5, 6];
   const handlers: Record<number, (() => void) | undefined> = {
     1: current > 1 ? onGoIdentification : undefined,
     2: current > 2 ? onGoConfig : undefined,
@@ -31,9 +37,21 @@ export function CreationSteps({ current, onGoIdentification, onGoConfig }: Props
 
   return (
     <div className="card p-4">
-      <p className="font-display text-lg font-bold text-navy-900">
-        Passo {current} de 3 — {STEPS[current - 1].label}
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="font-display text-lg font-bold text-navy-900">
+          Passo {current} de 3 — {STEPS[current - 1].label}
+        </p>
+        <button
+          type="button"
+          onClick={() => setShowGuide((v) => !v)}
+          className="btn-secondary"
+          aria-expanded={showGuide}
+        >
+          <ListOrdered size={18} />
+          {showGuide ? 'Esconder guia completo' : 'Ver guia completo'}
+          {showGuide ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+        </button>
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         {STEPS.map((step, i) => {
           const done = step.n < current;
@@ -83,6 +101,14 @@ export function CreationSteps({ current, onGoIdentification, onGoConfig }: Props
         {current === 2 && 'Diga quantas questões a prova terá e o valor de cada uma. Depois toque em "Salvar configuração e ir para as questões".'}
         {current === 3 && 'Insira as questões que você já tem, complemente o que faltar e, no fim, salve e entregue.'}
       </p>
+      {showGuide && (
+        <div className="mt-4 border-t border-navy-100 pt-4">
+          <p className="mb-4 text-base font-bold text-navy-900">
+            Como criar uma avaliação, passo a passo
+          </p>
+          <CreationTimeline activeSteps={activeTimelineSteps} />
+        </div>
+      )}
     </div>
   );
 }

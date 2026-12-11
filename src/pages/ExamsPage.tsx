@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { FileText, Loader2, Calendar, User, Pencil, Settings2, FileImage } from 'lucide-react';
+import { FileText, Loader2, Calendar, CalendarDays, User, Pencil, Settings2, FileImage } from 'lucide-react';
+import { formatExamDate } from '@/lib/exam-date';
 import type { Exam, Discipline } from '@/types/database';
 import type { NavKey } from '@/components/Sidebar';
 
@@ -83,6 +84,19 @@ export function ExamsPage({ onEditExam, onConfigureExam, onGenerateOmrCard }: Pr
                 <p className="flex items-center gap-2">
                   <FileText size={15} className="text-navy-400" />
                   {disciplineName(exam.discipline_id)}
+                </p>
+                <p className="flex items-center gap-2">
+                  <CalendarDays size={15} className="text-navy-400" />
+                  {formatExamDate(exam.exam_date) ? (
+                    <span>
+                      Data da avaliação:{' '}
+                      <strong className="font-semibold text-navy-700">
+                        {formatExamDate(exam.exam_date)}
+                      </strong>
+                    </span>
+                  ) : (
+                    <span className="text-navy-400">Sem data definida</span>
+                  )}
                 </p>
                 {exam.semester && (
                   <p className="flex items-center gap-2">
