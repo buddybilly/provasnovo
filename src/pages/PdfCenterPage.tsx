@@ -5,6 +5,7 @@ import { generateGabaritoPdf } from '@/lib/gabarito-pdf-generator';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import type { Exam, Discipline } from '@/types/database';
 import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
+import { loadSheetVariantPreference, saveSheetVariantPreference } from '@/lib/sheet-variant';
 import {
   FileText,
   FileDown,
@@ -85,24 +86,14 @@ export function PdfCenterPage() {
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Variante da folha de respostas (só afeta 'prova' e 'cartao', que
-  // trazem a folha). A oficial é o padrão; a escolha fica salva no
-  // navegador para as próximas impressões.
-  const [sheetVariant, setSheetVariant] = useState<OmrSheetVariant>(() => {
-    try {
-      const saved = localStorage.getItem('omr_sheet_variant');
-      return saved === 'celular' ? 'celular' : 'oficial';
-    } catch {
-      return 'oficial';
-    }
-  });
+  // trazem a folha). Regra do professor: imprimir sempre em modo
+  // otimizado para celular — esse é o padrão; se ele trocar no seletor,
+  // a escolha fica salva no navegador para as próximas impressões.
+  const [sheetVariant, setSheetVariant] = useState<OmrSheetVariant>(loadSheetVariantPreference);
   const previewRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('omr_sheet_variant', sheetVariant);
-    } catch {
-      // Armazenamento indisponível — a escolha vale só nesta sessão.
-    }
+    saveSheetVariantPreference(sheetVariant);
   }, [sheetVariant]);
 
   useEffect(() => {
@@ -373,12 +364,12 @@ export function PdfCenterPage() {
                       Folha de respostas
                     </p>
                     <p className="mt-1 text-xs text-navy-500">
-                      A folha oficial é o modelo da instituição. A otimizada tem bolhas maiores (9mm),
+                      A otimizada é o padrão de impressão: bolhas maiores (9mm),
                       mais espaço entre as questões e moldura de enquadramento — feita para a leitura
-                      pelo celular ser mais exata. O conteúdo e o QR são os mesmos.
+                      pelo celular ser mais exata. A oficial é o modelo da instituição. O conteúdo e o QR são os mesmos.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Variante da folha de respostas">
-                      {(['oficial', 'celular'] as const).map((v) => (
+                      {(['celular', 'oficial'] as const).map((v) => (
                         <button
                           key={v}
                           type="button"

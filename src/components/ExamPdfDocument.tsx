@@ -9,7 +9,7 @@ type DocType = 'prova' | 'gabarito' | 'cartao';
 type Props = {
   data: PdfExamData;
   docType: DocType;
-  /** Variante da folha de respostas ('oficial' é o padrão). */
+  /** Variante da folha de respostas ('celular' é o padrão de impressão). */
   sheetVariant?: OmrSheetVariant;
 };
 
@@ -311,16 +311,16 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
             <span className="omr-sheet-idline" />
           </div>
           <div className="omr-sheet-idrow">
-            <span className="omr-sheet-idlabel">
+            <span className="omr-sheet-idlabel omr-sheet-professor">
               Professor/Preceptor: {data.professors.join(' / ') || '—'}
-            </span>
-            <span className="omr-sheet-idlabel omr-sheet-idright">
-              Data: {formatDate(exam.exam_date)}
             </span>
           </div>
           <div className="omr-sheet-idrow">
-            <span className="omr-sheet-idlabel">
+            <span className="omr-sheet-idlabel omr-sheet-discipline">
               Disciplina: {discipline?.name ?? '—'}
+            </span>
+            <span className="omr-sheet-idlabel omr-sheet-idright">
+              Data: {formatDate(exam.exam_date)}
             </span>
           </div>
           <div className="omr-sheet-idrow">
@@ -500,16 +500,16 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
             <span className="omr-m-idline" />
           </div>
           <div className="omr-m-idrow">
-            <span className="omr-m-idlabel">
+            <span className="omr-m-idlabel omr-m-professor">
               Professor/Preceptor: {data.professors.join(' / ') || '—'}
-            </span>
-            <span className="omr-m-idlabel omr-m-idright">
-              Data: {formatDate(exam.exam_date)}
             </span>
           </div>
           <div className="omr-m-idrow">
-            <span className="omr-m-idlabel">
+            <span className="omr-m-idlabel omr-m-discipline">
               Disciplina: {discipline?.name ?? '—'}
+            </span>
+            <span className="omr-m-idlabel omr-m-idright">
+              Data: {formatDate(exam.exam_date)}
             </span>
           </div>
           <div className="omr-m-idrow">
@@ -603,7 +603,7 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
   );
 }
 
-function ExamPaper({ data, sheetVariant = 'oficial' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
+function ExamPaper({ data, sheetVariant = 'celular' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
   const questions = orderedQuestions(data);
   let qNum = 0;
   return (
@@ -811,7 +811,7 @@ function QrCodeBlock({
  * primeira folha da prova — uma única folha para preencher e corrigir.
  * Com sheetVariant 'celular', usa a folha otimizada v3.0.
  */
-function AnswerCard({ data, sheetVariant = 'oficial' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
+function AnswerCard({ data, sheetVariant = 'celular' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
   return sheetVariant === 'celular' ? (
     <MobileOptimizedAnswerSheet data={data} />
   ) : (
@@ -820,7 +820,7 @@ function AnswerCard({ data, sheetVariant = 'oficial' }: { data: PdfExamData; she
 }
 
 
-export const ExamPdfDocument = forwardRef<HTMLDivElement, Props>(({ data, docType, sheetVariant = 'oficial' }, ref) => {
+export const ExamPdfDocument = forwardRef<HTMLDivElement, Props>(({ data, docType, sheetVariant = 'celular' }, ref) => {
   return (
     <div ref={ref} className="pdf-print-root">
       {docType === 'prova' && <ExamPaper data={data} sheetVariant={sheetVariant} />}

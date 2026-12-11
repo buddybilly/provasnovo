@@ -125,6 +125,10 @@
   height: 14mm;
   display: flex;
   align-items: center;
+  /* Reserva a faixa do QR (30mm + 4mm de folga): nenhum conteúdo do
+     cabeçalho fica embaixo dele. O QR não se move. */
+  padding-right: 34mm;
+  box-sizing: border-box;
 }
 .omr-sheet-logo-fallback {
   display: flex;
@@ -140,12 +144,20 @@
   letter-spacing: 0.5px;
   line-height: 1.2;
   margin: 6mm 0 2mm;
+  /* Título centralizado só na área livre, fora da faixa do QR. */
+  padding-right: 34mm;
+  box-sizing: border-box;
 }
 .omr-sheet-idbox {
   border: 1px solid #666;
   height: 37mm;
   box-sizing: border-box;
-  margin-bottom: 8mm;
+  /* Começa abaixo do QR (que termina a 36mm do topo do cabeçalho):
+     nenhuma borda, linha ou texto da caixa passa embaixo dele. A
+     margem de baixo encolhe na mesma medida, então valores e grade
+     não se movem. */
+  margin-top: 12mm;
+  margin-bottom: 2mm;
 }
 .omr-sheet-idrow {
   display: flex;
@@ -161,7 +173,16 @@
 }
 .omr-sheet-idrow:last-child { border-bottom: none; }
 .omr-sheet-idlabel { white-space: nowrap; }
-.omr-sheet-idright { margin-left: auto; }
+.omr-sheet-idright { margin-left: auto; flex: none; }
+/* Nomes longos de professores quebram em até 2 linhas dentro da
+   própria linha da caixa, sem invadir a data (que foi para a linha da
+   disciplina) nem sair da caixa. */
+.omr-sheet-professor,
+.omr-sheet-discipline {
+  white-space: normal;
+  line-height: 1.05;
+  overflow-wrap: break-word;
+}
 .omr-sheet-idline {
   flex: 1;
   border-bottom: 1px solid #000;
@@ -321,6 +342,11 @@
   height: 11mm;
   display: flex;
   align-items: center;
+  /* Reserva a faixa do QR (30mm + 5,9mm de afastamento da borda +
+     4mm de folga): nenhum conteúdo do cabeçalho fica embaixo dele.
+     O QR não se move. */
+  padding-right: 39.9mm;
+  box-sizing: border-box;
 }
 .omr-m-logo-fallback {
   display: flex;
@@ -336,18 +362,27 @@
   letter-spacing: 0.5px;
   line-height: 1.2;
   margin: 2mm 0 1mm;
+  /* Título centralizado só na área livre, fora da faixa do QR. */
+  padding-right: 39.9mm;
+  box-sizing: border-box;
 }
 .omr-m-subtitle {
   text-align: center;
   font-size: 10px;
   font-weight: bold;
   margin: 0 0 2mm;
+  padding-right: 39.9mm;
+  box-sizing: border-box;
 }
 .omr-m-idbox {
   border: 1.5px solid #000;
   height: 30mm;
   box-sizing: border-box;
   margin-bottom: 2mm;
+  /* A caixa termina antes do QR: nenhuma borda, linha ou texto passa
+     embaixo dele. Altura e posição vertical intactas, então valores
+     e grade não se movem. */
+  margin-right: 39.9mm;
 }
 .omr-m-idrow {
   display: flex;
@@ -363,7 +398,16 @@
 }
 .omr-m-idrow:last-child { border-bottom: none; }
 .omr-m-idlabel { white-space: nowrap; }
-.omr-m-idright { margin-left: auto; }
+.omr-m-idright { margin-left: auto; flex: none; }
+/* Nomes longos de professores quebram em até 2 linhas dentro da
+   própria linha da caixa (a data foi para a linha da disciplina). */
+.omr-m-professor,
+.omr-m-discipline {
+  white-space: normal;
+  line-height: 1.05;
+  overflow-wrap: break-word;
+  font-size: 10.5px;
+}
 .omr-m-idline {
   flex: 1;
   border-bottom: 1px solid #000;

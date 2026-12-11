@@ -5,6 +5,7 @@ import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { downloadExamPdf } from '@/lib/exam-pdf-download';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
+import { loadSheetVariantPreference, saveSheetVariantPreference } from '@/lib/sheet-variant';
 import {
   FileText,
   BookOpen,
@@ -52,22 +53,13 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
   const [printMode, setPrintMode] = useState<'print' | 'download'>('print');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
   // Variante da folha de respostas do preview de impressão — mesma
-  // escolha da Central de PDFs (localStorage 'omr_sheet_variant').
-  const [sheetVariant, setSheetVariant] = useState<OmrSheetVariant>(() => {
-    try {
-      return localStorage.getItem('omr_sheet_variant') === 'celular' ? 'celular' : 'oficial';
-    } catch {
-      return 'oficial';
-    }
-  });
+  // escolha da Central de PDFs, com padrão otimizado para celular
+  // (regra do professor: imprimir sempre nesse modo).
+  const [sheetVariant, setSheetVariant] = useState<OmrSheetVariant>(loadSheetVariantPreference);
   const pdfRootRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem('omr_sheet_variant', sheetVariant);
-    } catch {
-      // Armazenamento indisponível — a escolha vale só nesta sessão.
-    }
+    saveSheetVariantPreference(sheetVariant);
   }, [sheetVariant]);
 
   useEffect(() => {
@@ -445,7 +437,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
                 <ScanLine size={16} className="shrink-0 text-teal-600" />
                 <span className="text-xs font-medium text-navy-700">Folha de respostas:</span>
                 <div className="flex gap-2" role="group" aria-label="Variante da folha de respostas">
-                  {(['oficial', 'celular'] as const).map((v) => (
+                  {(['celular', 'oficial'] as const).map((v) => (
                     <button
                       key={v}
                       type="button"
