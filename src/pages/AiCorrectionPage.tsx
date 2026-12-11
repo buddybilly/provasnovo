@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { loadSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
+import { sortQuestionsByMethodology } from '@/lib/question-order';
 import {
   AlertCircle,
   Bot,
@@ -50,6 +51,8 @@ type DiscursiveItem = {
   response: Response;
   question: Question;
   orderIndex: number;
+  /** Número na prova impressa: discursivas vêm depois das objetivas. */
+  displayNumber: number;
   maxScore: number;
   studentName: string;
   studentRegistration: string | null;
@@ -160,7 +163,15 @@ export function AiCorrectionPage() {
     }
 
     const allQuestions = (questionsRes.data ?? []) as Question[];
-    const discursive = allQuestions.filter((q) => q.question_type === 'discursiva');
+    // METODOLOGIA: objetivas 1..N, discursivas depois. O número exibido é
+    // o da prova impressa, mesmo se o order_index antigo estiver misturado.
+    const orderedAll = sortQuestionsByMethodology(
+      allQuestions,
+      (q) => q.question_type,
+      (q) => orderMap.get(q.id)?.order ?? 999,
+    );
+    const displayNumberMap = new Map(orderedAll.map((q, position) => [q.id, position + 1]));
+    const discursive = orderedAll.filter((q) => q.question_type === 'discursiva');
     const discursiveIds = new Set(discursive.map((q) => q.id));
     const keyMap = new Map<string, AnswerKey>();
     for (const k of (keysRes.data ?? []) as AnswerKey[]) keyMap.set(k.question_id, k);
@@ -177,13 +188,14 @@ export function AiCorrectionPage() {
           response: r,
           question: q,
           orderIndex: meta?.order ?? 999,
+          displayNumber: displayNumberMap.get(q.id) ?? 0,
           maxScore: (meta?.score ?? Number(q.score)) || 0,
           studentName: student?.name ?? 'Aluno sem identificação',
           studentRegistration: student?.registration ?? null,
           answerKey: keyMap.get(q.id) ?? null,
         };
       })
-      .sort((a, b) => a.orderIndex - b.orderIndex || a.studentName.localeCompare(b.studentName));
+      .sort((a, b) => a.displayNumber - b.displayNumber || a.studentName.localeCompare(b.studentName));
 
     setItems(rows);
     setLoadingItems(false);
@@ -594,7 +606,7 @@ export function AiCorrectionPage() {
                           {item.studentRegistration ? ` · ${item.studentRegistration}` : ''}
                         </p>
                         <p className="truncate text-sm text-navy-500">
-                          Questão {item.orderIndex} · vale {fmt(item.maxScore)} pontos
+                          Questão {item.displayNumber} · vale {fmt(item.maxScore)} pontos
                         </p>
                       </div>
                       {approved ? (

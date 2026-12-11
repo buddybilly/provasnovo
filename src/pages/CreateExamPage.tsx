@@ -44,6 +44,12 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
   const [existingExam, setExistingExam] = useState<Exam | null>(null);
 
   const isEditing = !!examId;
+  // Avaliação já entregue/aplicada/corrigida: editar a identificação
+  // (inclusive incluir professor) NÃO desentrega nem toca nas questões.
+  const isDeliveredLike =
+    isEditing &&
+    !!existingExam &&
+    ['entregue', 'aplicada', 'corrigida'].includes(existingExam.status);
 
   const [form, setForm] = useState({
     name: isFinalExam ? 'EXAME FINAL' : '',
@@ -178,15 +184,20 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
           ]
         : []),
     ];
-    await supabase.from('exam_professors').delete().eq('exam_id', examIdToSave);
+    const { error: deleteError } = await supabase
+      .from('exam_professors')
+      .delete()
+      .eq('exam_id', examIdToSave);
+    if (deleteError) throw new Error(deleteError.message);
     if (all.length > 0) {
-      await supabase.from('exam_professors').insert(
+      const { error: insertError } = await supabase.from('exam_professors').insert(
         all.map((p) => ({
           exam_id: examIdToSave,
           professor_id: p.professor_id,
           professor_name: p.professor_name,
         })),
       );
+      if (insertError) throw new Error(insertError.message);
     }
   }
 
@@ -201,7 +212,7 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
     if (!form.professor_name.trim()) errors.professor_name = 'Informe o nome do professor.';
 
     const maxScoreNum = parseFloat(form.max_score);
-    const maxAllowed = isFinalExam ? 10000 : 6000;
+    const maxAllowed = isFinalExam || (existingExam && Number(existingExam.max_score) > 6000) ? 10000 : 6000;
     if (!form.max_score || isNaN(maxScoreNum) || maxScoreNum <= 0) {
       errors.max_score = 'Informe uma nota máxima válida.';
     } else if (maxScoreNum > maxAllowed) {
@@ -246,8 +257,21 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
       if (updateError) {
         setError(updateError.message);
       } else if (data) {
-        await saveProfessors(data.id, payload.professor_name);
-        onExamSaved(data.id);
+        try {
+          await saveProfessors(data.id, payload.professor_name);
+        } catch (err) {
+          setError(
+            `Identificação salva, mas os professores não foram gravados: ${
+              err instanceof Error ? err.message : 'erro desconhecido'
+            }`,
+          );
+          setSubmitting(false);
+          return;
+        }
+        // Entregue/aplicada: volta para a lista sem passar pela
+        // configuração — status e questões ficam exatamente como estão.
+        if (isDeliveredLike) onNavigate('avaliacoes');
+        else onExamSaved(data.id);
       }
     } else {
       const { data, error: insertError } = await supabase
@@ -259,7 +283,17 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
       if (insertError) {
         setError(insertError.message);
       } else if (data) {
-        await saveProfessors(data.id, payload.professor_name);
+        try {
+          await saveProfessors(data.id, payload.professor_name);
+        } catch (err) {
+          setError(
+            `Avaliação criada, mas os professores não foram gravados: ${
+              err instanceof Error ? err.message : 'erro desconhecido'
+            }`,
+          );
+          setSubmitting(false);
+          return;
+        }
         onExamSaved(data.id);
       }
     }
@@ -293,6 +327,17 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
           Voltar para avaliações
         </button>
       </div>
+
+      {isDeliveredLike && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800">
+          <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+          <span>
+            Esta avaliação já está <strong>{existingExam?.status}</strong>. Você pode corrigir a
+            identificação e incluir o professor que falta: ao salvar, o status continua o mesmo
+            e as questões não são alteradas.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
@@ -582,7 +627,7 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
             ) : (
               <Save size={18} />
             )}
-            Salvar e ir para a configuração (passo 2)
+            {isDeliveredLike ? 'Salvar identificação e voltar para avaliações' : 'Salvar e ir para a configuração (passo 2)'}
           </button>
         </div>
       </form>

@@ -20,6 +20,7 @@ import type { NavKey } from '@/components/Sidebar';
 import { QuestionGenerationPanel } from '@/components/QuestionGenerationPanel';
 import { QuestionBankAssembly } from '@/components/QuestionBankAssembly';
 import { CreationSteps } from '@/components/CreationSteps';
+import { sortQuestionsByMethodology } from '@/lib/question-order';
 
 type Props = {
   examId: string;
@@ -32,6 +33,55 @@ const difficultyLabels: Record<string, string> = {
   intermediaria: 'Média',
   avancada: 'Difícil',
 };
+
+/** METODOLOGIA: objetivas primeiro, discursivas depois, renumerando 1..N. */
+function normalizeQuestionItems(items: QuestionItem[]): QuestionItem[] {
+  return sortQuestionsByMethodology(items, (i) => i.type, (i) => i.index).map(
+    (item, position) => ({ ...item, index: position + 1 }),
+  );
+}
+
+/**
+ * Os campos "quantidade de objetivas/discursivas" são a fonte da verdade.
+ *
+ * Antes, a tabela question_items podia ficar divergente deles quando o total
+ * continuava igual (ex.: campos 20 + 6, tabela antiga 23 + 3). A validação
+ * só conferia o total e o painel complementava pela tabela: com 13 objetivas
+ * e 3 discursivas na prova, ele pedia 10 objetivas e nenhuma discursiva.
+ * Ao carregar uma configuração antiga divergente, reconstruímos a tabela na
+ * composição dos campos, preservando valor/dificuldade dos itens existentes
+ * de cada tipo. Nenhuma questão salva é tocada.
+ */
+function reconcileQuestionItems(
+  items: QuestionItem[],
+  numObjective: number,
+  numDiscursive: number,
+  scoreObjective: number,
+  scoreDiscursive: number,
+): QuestionItem[] {
+  const sorted = sortQuestionsByMethodology(items, (i) => i.type, (i) => i.index);
+  const byType: Record<QuestionItem['type'], QuestionItem[]> = {
+    objetiva: sorted.filter((i) => i.type === 'objetiva'),
+    discursiva: sorted.filter((i) => i.type === 'discursiva'),
+  };
+  const build = (type: QuestionItem['type'], count: number): QuestionItem[] => {
+    const existing = byType[type];
+    const fallbackScore = type === 'objetiva' ? scoreObjective : scoreDiscursive;
+    return Array.from({ length: Math.max(0, count) }, (_, position) => {
+      const previous = existing[position] ?? existing[existing.length - 1];
+      return {
+        index: position + 1,
+        type,
+        score: previous?.score ?? String(fallbackScore || 1),
+        difficulty: previous?.difficulty ?? 'intermediaria',
+      };
+    });
+  };
+  return normalizeQuestionItems([
+    ...build('objetiva', numObjective),
+    ...build('discursiva', numDiscursive),
+  ]);
+}
 
 export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: Props) {
   const [exam, setExam] = useState<Exam | null>(null);
@@ -119,10 +169,16 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
         });
         if (cfg.question_items && Array.isArray(cfg.question_items) && cfg.question_items.length > 0) {
           setQuestionItems(
-            (cfg.question_items as QuestionItem[]).map((q) => ({
-              ...q,
-              score: String(q.score),
-            })),
+            reconcileQuestionItems(
+              (cfg.question_items as QuestionItem[]).map((q) => ({
+                ...q,
+                score: String(q.score),
+              })),
+              Number(cfg.num_objective ?? 0),
+              Number(cfg.num_discursive ?? 0),
+              Number(cfg.score_objective ?? cfg.question_score ?? 1),
+              Number(cfg.score_discursive ?? cfg.question_score ?? 1),
+            ),
           );
         }
       }
@@ -334,7 +390,16 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
         }
       }
       if (questionItems.length !== totalQuestions) {
-        errors.question_items = `A tabela tem ${questionItems.length} questões mas o total definido é ${totalQuestions}. Clique em "Gerar questões" novamente.`;
+        errors.question_items = `A tabela tem ${questionItems.length} questões mas o total definido é ${totalQuestions}. Clique em "Regenerar tabela de questões".`;
+      } else {
+        const tableObjective = questionItems.filter((q) => q.type === 'objetiva').length;
+        const tableDiscursive = questionItems.filter((q) => q.type === 'discursiva').length;
+        if (tableObjective !== numObj || tableDiscursive !== numDis) {
+          errors.question_items =
+            `A tabela está com ${tableObjective} objetiva(s) + ${tableDiscursive} discursiva(s), ` +
+            `mas você definiu ${numObj} objetiva(s) + ${numDis} discursiva(s). ` +
+            'Clique em "Regenerar tabela de questões" antes de salvar — senão o complementar gera os tipos errados.';
+        }
       }
     }
 
@@ -356,7 +421,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
     const itemsToSave: QuestionItem[] =
       questionItems.length > 0
-        ? questionItems.map((q) => ({ ...q, score: q.score }))
+        ? normalizeQuestionItems(questionItems.map((q) => ({ ...q, score: q.score })))
         : (() => {
             const items: QuestionItem[] = [];
             const scores = distributeScores(numObj + numDis, maxScore);
@@ -382,6 +447,8 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
             return items;
           })();
 
+    setQuestionItems(itemsToSave);
+
     const payload = {
       exam_id: examId,
       num_objective: numObj,
@@ -405,7 +472,10 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
       if (updateError) setError(updateError.message);
       else {
-        await supabase.from('exams').update({ status: 'configurada' }).eq('id', examId);
+        // Salvar a configuração não "desentrega" avaliação entregue/aplicada.
+        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada') {
+          await supabase.from('exams').update({ status: 'configurada' }).eq('id', examId);
+        }
         setSuccess('Configuração salva com sucesso!');
         setShowGeneration(true);
       }
@@ -416,7 +486,10 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
       if (insertError) setError(insertError.message);
       else {
-        await supabase.from('exams').update({ status: 'configurada' }).eq('id', examId);
+        // Salvar a configuração não "desentrega" avaliação entregue/aplicada.
+        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada') {
+          await supabase.from('exams').update({ status: 'configurada' }).eq('id', examId);
+        }
         setSuccess('Configuração salva com sucesso!');
         setShowGeneration(true);
       }

@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import type { PdfExamData } from '@/lib/pdf-data';
+import { sortQuestionsByMethodology } from '@/lib/question-order';
 
 const difficultyLabels: Record<string, string> = {
   facil: 'Fácil',
@@ -14,6 +15,15 @@ const CONTENT_WIDTH = PAGE_WIDTH - PAGE_MARGIN * 2;
 const FONT_SIZE_BODY = 10;
 
 export function generateGabaritoPdf(data: PdfExamData): void {
+  // METODOLOGIA: objetivas primeiro (1..N, como as bolhas), discursivas
+  // depois. O resumo abaixo é o gabarito de alternativas: só objetivas.
+  const questions = sortQuestionsByMethodology(
+    data.questions,
+    (q) => q.question_type,
+    (q) => q.order_index,
+  );
+  const objectiveQuestions = questions.filter((q) => q.question_type === 'objetiva');
+  const discursiveQuestions = questions.filter((q) => q.question_type === 'discursiva');
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
   let y = PAGE_MARGIN;
 
@@ -93,7 +103,16 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   y += 16;
 
   // ── Summary table ──
-  writeText('Resumo das questões', { fontSize: 11, bold: true });
+  writeText('Gabarito das objetivas', { fontSize: 11, bold: true });
+  writeText(
+    (objectiveQuestions.length > 0
+      ? `Questões 1 a ${objectiveQuestions.length}, na mesma ordem das bolhas da folha de respostas.`
+      : 'Esta avaliação não tem questões objetivas.') +
+      (discursiveQuestions.length > 0
+        ? ` As discursivas vêm depois (questões ${objectiveQuestions.length + 1} a ${questions.length}), com a resposta esperada no fim deste documento.`
+        : ''),
+    { fontSize: 9, color: [85, 85, 85] },
+  );
   y += 1;
 
   const colWidths = [18, 28, 30, 25, 25];
@@ -114,7 +133,7 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   y += rowH;
 
   let qNum = 0;
-  for (const q of data.questions) {
+  for (const q of objectiveQuestions) {
     qNum++;
     ensureSpace(rowH);
     if (qNum % 2 === 0) {
@@ -125,13 +144,11 @@ export function generateGabaritoPdf(data: PdfExamData): void {
     doc.setFontSize(8);
     doc.setTextColor(26, 26, 26);
 
-    const answer = q.question_type === 'objetiva'
-      ? q.answer_key?.correct_label ?? '—'
-      : 'Discursiva';
+    const answer = q.answer_key?.correct_label ?? '—';
     const diff = difficultyLabels[q.difficulty] ?? q.difficulty;
 
     doc.text(String(qNum), colX[0] + 2, y + 4);
-    doc.text(q.question_type === 'objetiva' ? 'Objetiva' : 'Discursiva', colX[1] + 2, y + 4);
+    doc.text('Objetiva', colX[1] + 2, y + 4);
     doc.text(diff, colX[2] + 2, y + 4);
     doc.setFont('helvetica', 'bold');
     doc.text(answer, colX[3] + 8, y + 4, { align: 'center' });
@@ -146,13 +163,13 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
-  doc.text('Nota máxima da avaliação', colX[0] + 2, y + 4);
+  doc.text('Nota máxima da avaliação (objetivas + discursivas)', colX[0] + 2, y + 4);
   doc.text(data.maxScore.toFixed(2).replace('.', ','), colX[4] + 2, y + 4);
   y += 10;
 
   // ── Questions detail ──
-  for (let i = 0; i < data.questions.length; i++) {
-    const q = data.questions[i];
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
     const number = i + 1;
 
     // Question header line

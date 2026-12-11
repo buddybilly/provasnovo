@@ -27,6 +27,15 @@ import {
 import type { QuestionItem, GeneratedQuestion, Question, Alternative, ReceivedQuestion } from '@/types/database';
 import { loadSettings, saveSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
 import {
+  renumberExamQuestionsByMethodology,
+  sortQuestionsByMethodology,
+} from '@/lib/question-order';
+import {
+  countQuestionTypes,
+  formatTypeCounts,
+  matchGeneratedQuestions,
+} from '@/lib/question-composition';
+import {
   extractTextFromFile,
   combineSourceMaterial,
   splitSourceMaterialForBatches,
@@ -103,23 +112,12 @@ type Props = {
   onBack: () => void;
 };
 
-type SavedQuestion = Question & { alternatives?: Alternative[] };
+type SavedQuestion = Question & { alternatives?: Alternative[]; order_index?: number };
 
 const difficultyLabels: Record<string, string> = {
   facil: 'Fácil',
   intermediaria: 'Média',
   avancada: 'Difícil',
-};
-
-const difficultyOrder: Record<string, number> = {
-  facil: 0,
-  intermediaria: 1,
-  avancada: 2,
-};
-
-const typeOrder: Record<string, number> = {
-  objetiva: 0,
-  discursiva: 1,
 };
 
 const BATCH_SIZE = 3;
@@ -442,13 +440,12 @@ export function QuestionGenerationPanel({
     }
   }, [loadingSaved, draftKey, savedQuestions]);
 
-  const sortedQuestionItems = useMemo(() => {
-    return [...questionItems].sort((a, b) => {
-      const typeDiff = (typeOrder[a.type] ?? 0) - (typeOrder[b.type] ?? 0);
-      if (typeDiff !== 0) return typeDiff;
-      return (difficultyOrder[a.difficulty] ?? 1) - (difficultyOrder[b.difficulty] ?? 1);
-    });
-  }, [questionItems]);
+  // METODOLOGIA: objetivas primeiro, discursivas depois; dentro do tipo,
+  // vale o índice configurado (não embaralhar por dificuldade).
+  const sortedQuestionItems = useMemo(
+    () => sortQuestionsByMethodology(questionItems, (i) => i.type, (i) => i.index),
+    [questionItems],
+  );
 
   const objectiveItems = useMemo(
     () => sortedQuestionItems.filter((i) => i.type === 'objetiva'),
@@ -507,6 +504,20 @@ export function QuestionGenerationPanel({
   const manualTypedCount = manualQuestions.filter((m) => m.content.trim()).length;
   const objInExam = coveredCount('objetiva');
   const discInExam = coveredCount('discursiva');
+  const configuredCounts = useMemo(
+    () => countQuestionTypes(sortedQuestionItems, (i) => i.type),
+    [sortedQuestionItems],
+  );
+  const actualCounts = useMemo(
+    () => ({ objetiva: objInExam, discursiva: discInExam }),
+    [objInExam, discInExam],
+  );
+  const compositionMismatch =
+    actualCounts.objetiva !== configuredCounts.objetiva ||
+    actualCounts.discursiva !== configuredCounts.discursiva;
+  const excessObjective = Math.max(0, actualCounts.objetiva - configuredCounts.objetiva);
+  const excessDiscursive = Math.max(0, actualCounts.discursiva - configuredCounts.discursiva);
+  const hasExcessByType = excessObjective > 0 || excessDiscursive > 0;
 
   /**
    * Dá a cada questão nova o índice do primeiro item configurado do tipo
@@ -670,7 +681,10 @@ export function QuestionGenerationPanel({
         return;
       }
 
-      const legacyQuestions = (legacyData ?? []) as Question[];
+      const legacyQuestions = ((legacyData ?? []) as Question[]).map((q, position) => ({
+        ...q,
+        order_index: position,
+      }));
       const withAlts = await loadAlternativesForQuestions(legacyQuestions);
       setSavedQuestions(withAlts);
       setLoadingSaved(false);
@@ -700,8 +714,9 @@ export function QuestionGenerationPanel({
     const adjusted = questions.map((q) => ({
       ...q,
       score: scoreMap.has(q.id) ? scoreMap.get(q.id)! : q.score,
+      order_index: orderMap.get(q.id) ?? 0,
     }));
-    adjusted.sort((a, b) => (orderMap.get(a.id) ?? 0) - (orderMap.get(b.id) ?? 0));
+    adjusted.sort((a, b) => a.order_index - b.order_index);
 
     const withAlts = await loadAlternativesForQuestions(adjusted);
     setSavedQuestions(withAlts);
@@ -726,21 +741,65 @@ export function QuestionGenerationPanel({
     loadAnswerKeys();
   }, [loadSavedQuestions, loadAnswerKeys]);
 
-  const sortedGenerated = useMemo(() => {
-    return [...generated].sort((a, b) => {
-      const typeDiff = (typeOrder[a.type] ?? 0) - (typeOrder[b.type] ?? 0);
-      if (typeDiff !== 0) return typeDiff;
-      return (difficultyOrder[a.difficulty] ?? 1) - (difficultyOrder[b.difficulty] ?? 1);
-    });
-  }, [generated]);
+  // Avaliação já entregue continua corrigível nesta tela (excluir questão
+  // salva, adicionar outra e salvar). Salvar não muda o status: ela segue
+  // entregue, sem precisar "entregar de novo".
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data } = await supabase
+        .from('exams')
+        .select('status')
+        .eq('id', examId)
+        .maybeSingle();
+      const status = (data as { status?: string } | null)?.status;
+      if (!cancelled && (status === 'entregue' || status === 'corrigida')) {
+        setDelivered(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [examId]);
 
-  const sortedSaved = useMemo(() => {
-    return [...savedQuestions].sort((a, b) => {
-      const typeDiff = (typeOrder[a.question_type] ?? 0) - (typeOrder[b.question_type] ?? 0);
-      if (typeDiff !== 0) return typeDiff;
-      return (difficultyOrder[a.difficulty] ?? 1) - (difficultyOrder[b.difficulty] ?? 1);
+  // METODOLOGIA na exibição: objetivas primeiro, discursivas depois,
+  // preservando a ordem dentro de cada tipo (pendente: índice configurado;
+  // salva: order_index gravado). Questão nova entra na posição do seu tipo,
+  // sem embaralhar as que já estavam.
+  const sortedGenerated = useMemo(
+    () => sortQuestionsByMethodology(generated, (g) => g.type, (g) => g.index),
+    [generated],
+  );
+
+  const sortedSaved = useMemo(
+    () =>
+      sortQuestionsByMethodology(
+        savedQuestions,
+        (q) => q.question_type,
+        (q) => q.order_index ?? 0,
+      ),
+    [savedQuestions],
+  );
+
+  /**
+   * Número final de cada questão na prova (salvas + pendentes juntas):
+   * objetivas 1..N e discursivas depois. Dentro do tipo, as já salvas vêm
+   * antes das pendentes — é a mesma ordem que o salvamento grava.
+   */
+  const { savedDisplayNumbers, pendingDisplayNumbers } = useMemo(() => {
+    const combined = sortQuestionsByMethodology(
+      [
+        ...sortedSaved.map((q) => ({ kind: 'saved' as const, key: q.id, type: q.question_type })),
+        ...sortedGenerated.map((g) => ({ kind: 'pending' as const, key: String(g.index), type: g.type })),
+      ],
+      (entry) => entry.type,
+    );
+    const savedNumbers = new Map<string, number>();
+    const pendingNumbers = new Map<number, number>();
+    combined.forEach((entry, position) => {
+      if (entry.kind === 'saved') savedNumbers.set(entry.key, position + 1);
+      else pendingNumbers.set(Number(entry.key), position + 1);
     });
-  }, [savedQuestions]);
+    return { savedDisplayNumbers: savedNumbers, pendingDisplayNumbers: pendingNumbers };
+  }, [sortedSaved, sortedGenerated]);
 
   function createBatches(items: QuestionItem[]): QuestionItem[][] {
     const batches: QuestionItem[][] = [];
@@ -751,13 +810,17 @@ export function QuestionGenerationPanel({
   }
 
   async function saveQuestionsToDB(questions: GeneratedQuestion[]): Promise<void> {
+    // Grava já na ordem da metodologia e, ao final, renumera TODOS os
+    // vínculos (só UPDATE de order_index): objetiva nova entra antes das
+    // discursivas já salvas, sem apagar nem embaralhar nada dentro do tipo.
+    const orderedToSave = sortQuestionsByMethodology(questions, (g) => g.type, (g) => g.index);
     const existingOrder = savedQuestions.length;
     const { data: { user } } = await supabase.auth.getUser();
     const userId = user?.id ?? '';
 
-    for (let qi = 0; qi < questions.length; qi++) {
-      const gq = questions[qi];
-      setSaveProgress({ current: qi, total: questions.length });
+    for (let qi = 0; qi < orderedToSave.length; qi++) {
+      const gq = orderedToSave[qi];
+      setSaveProgress({ current: qi, total: orderedToSave.length });
       const scoreNum = parseFloat(gq.score) || 0;
 
       const { data: existing } = await supabase
@@ -850,7 +913,8 @@ export function QuestionGenerationPanel({
         if (keyError) throw new Error(`Questão ${gq.index}, gabarito: ${keyError.message}`);
       }
     }
-    setSaveProgress({ current: questions.length, total: questions.length });
+    await renumberExamQuestionsByMethodology(examId);
+    setSaveProgress({ current: orderedToSave.length, total: orderedToSave.length });
   }
 
   const sourceMaterial = useMemo(
@@ -1669,6 +1733,8 @@ export function QuestionGenerationPanel({
     const batches = createBatches(items);
     const totalBatches = batches.length;
     const allGenerated: GeneratedQuestion[] = [];
+    const missingGeneratedItems: QuestionItem[] = [];
+    let rejectedGeneratedCount = 0;
     const activeMaterials =
       opts?.mode === 'material'
         ? materialsRef.current
@@ -1725,41 +1791,55 @@ export function QuestionGenerationPanel({
               detail = errBody?.error ?? detail;
             } catch { /* not json */ }
           }
+          missingGeneratedItems.push(...batch);
           setPartialError(`Lote ${batchIdx + 1} falhou: ${detail}. Questões anteriores foram mantidas.`);
           continue;
         }
 
         if (!data?.questions || !Array.isArray(data.questions)) {
+          missingGeneratedItems.push(...batch);
           setPartialError(`Lote ${batchIdx + 1}: resposta inválida da IA.`);
           continue;
         }
 
-        const batchQuestions = (data.questions as Record<string, unknown>[])
-          // A IA às vezes devolve MAIS questões que o lote: o excedente era
-          // mapeado para o último item e duplicava o índice. Descarta.
-          .slice(0, batch.length)
-          .map((raw, i) => normalizeQuestion(raw, batch[i]))
-          .filter((q, i) => {
-            // A IA às vezes troca o tipo (discursiva no lugar de objetiva):
-            // descartar evita corromper a contagem por tipo e duplicar
-            // índices. A questão continua faltando e pode ser gerada de novo.
-            if (q.type !== batch[i].type) return false;
-            return true;
-          });
+        // Casa por tipo (e índice quando a IA o devolve certo), nunca só
+        // pela posição: questão excedente ou de tipo não pedido é rejeitada
+        // e NÃO completa o lugar de uma discursiva/objetiva faltante.
+        const matched = matchGeneratedQuestions(
+          data.questions as Record<string, unknown>[],
+          batch,
+        );
+        rejectedGeneratedCount += matched.rejectedCount;
+        missingGeneratedItems.push(...matched.missingItems);
+        const batchQuestions = matched.matches.map(({ raw, item }) =>
+          normalizeQuestion(raw, item),
+        );
         allGenerated.push(...batchQuestions);
         setGenerated([...preserved, ...allGenerated]);
       }
 
       setBatchProgress({ current: 0, total: 0, phase: 'idle' });
 
-      if (allGenerated.length === items.length) {
-        setSuccess(`${allGenerated.length} questões geradas em ${totalBatches} lote(s). Revise antes de salvar.`);
+      if (allGenerated.length === items.length && missingGeneratedItems.length === 0) {
+        const generatedCounts = countQuestionTypes(allGenerated, (q) => q.type);
+        setSuccess(
+          `${allGenerated.length} questões geradas (${formatTypeCounts(generatedCounts)}) em ${totalBatches} lote(s). Revise antes de salvar.`,
+        );
       } else if (allGenerated.length > 0) {
+        const missingCounts = countQuestionTypes(missingGeneratedItems, (i) => i.type);
         setPartialError(
-          `Geração parcial: ${allGenerated.length} de ${items.length} questões geradas. Você pode salvar as geradas ou tentar novamente.`,
+          `Geração parcial: ${allGenerated.length} de ${items.length} questões aceitas. ` +
+            `Ainda faltam ${formatTypeCounts(missingCounts)}. ` +
+            (rejectedGeneratedCount > 0
+              ? `${rejectedGeneratedCount} questão(ões) excedente(s) ou de tipo errado foi(ram) rejeitada(s), sem completar com o tipo errado. `
+              : '') +
+            'Toque em "Complementar a avaliação" de novo para gerar só as que faltam.',
         );
       } else {
-        setError('A IA não conseguiu gerar nenhuma questão. Tente novamente.');
+        const missingCounts = countQuestionTypes(missingGeneratedItems, (i) => i.type);
+        setError(
+          `A IA não conseguiu gerar as questões pedidas. Ainda faltam ${formatTypeCounts(missingCounts)}. Tente novamente.`,
+        );
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao gerar questões';
@@ -1939,6 +2019,12 @@ export function QuestionGenerationPanel({
     // (o rascunho é limpo), então isso também é dito com todas as letras.
     const missing = questionItems.length - totalInExam;
     const problems: string[] = [];
+    if (compositionMismatch) {
+      problems.push(
+        `a composição está diferente da configuração. Configurado: ${formatTypeCounts(configuredCounts)}. ` +
+          `Na prova: ${formatTypeCounts(actualCounts)}`,
+      );
+    }
     if (missing > 0) {
       problems.push(
         `a prova está incompleta: ${totalInExam} de ${questionItems.length} questões — faltam ${missing}`,
@@ -1963,7 +2049,7 @@ export function QuestionGenerationPanel({
     }
     if (problems.length > 0) {
       const ok = window.confirm(
-        `Atenção: ${problems.join('; ')}.\n\nEntregar a avaliação mesmo assim?`,
+        `Atenção: ${problems.join('; ')}.\n\nEntregar assim mesmo?`,
       );
       if (!ok) return;
     }
@@ -2021,7 +2107,16 @@ export function QuestionGenerationPanel({
 
       await saveQuestionsToDB(toSave);
 
-      await supabase.from('exams').update({ status: 'aplicada' }).eq('id', examId);
+      // Salvar de novo não "desentrega" a avaliação.
+      const { data: examRow } = await supabase
+        .from('exams')
+        .select('status')
+        .eq('id', examId)
+        .maybeSingle();
+      const currentStatus = (examRow as { status?: string } | null)?.status;
+      if (currentStatus !== 'entregue' && currentStatus !== 'corrigida') {
+        await supabase.from('exams').update({ status: 'aplicada' }).eq('id', examId);
+      }
       const skipped = allPending.length - toSave.length;
       setSuccess(
         `${toSave.length} questão(ões) salva(s) com sucesso!` +
@@ -2061,6 +2156,10 @@ export function QuestionGenerationPanel({
       return;
     }
     await supabase.from('answer_keys').delete().eq('exam_id', examId).eq('question_id', questionId);
+    // Fecha o buraco na numeração mantendo objetivas → discursivas.
+    try {
+      await renumberExamQuestionsByMethodology(examId);
+    } catch { /* a leitura já ordena pela metodologia mesmo sem regravar */ }
     await loadSavedQuestions();
   };
 
@@ -2107,7 +2206,17 @@ export function QuestionGenerationPanel({
         throw new Error('IA não retornou questão');
       }
 
-      const newQ = normalizeQuestion(data.questions[0] as Record<string, unknown>, item);
+      const matched = matchGeneratedQuestions(
+        data.questions as Record<string, unknown>[],
+        [item],
+      );
+      if (matched.matches.length === 0) {
+        throw new Error(
+          `A IA devolveu uma questão de tipo diferente do pedido (${item.type}). ` +
+            'Ela foi rejeitada e a questão atual foi mantida. Tente regenerar de novo.',
+        );
+      }
+      const newQ = normalizeQuestion(matched.matches[0].raw, matched.matches[0].item);
       setGenerated((prev) => prev.map((g) => (g.index === index ? newQ : g)));
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao regenerar questão';
@@ -2181,7 +2290,7 @@ export function QuestionGenerationPanel({
    * com mode 'material' (somente do material anexado) e 'pura'.
    */
   const renderComplementBlock = () => {
-    if (generating || totalInExam >= questionItems.length) return null;
+    if (generating || remainingItems.length === 0) return null;
     const missing = remainingItems.length;
     return (
       <div ref={complementBlockRef} className="card scroll-mt-24 border-2 border-teal-500 bg-teal-50/50 p-5">
@@ -2191,6 +2300,16 @@ export function QuestionGenerationPanel({
           {missingDiscCount} discursiva(s)). Escolha uma das duas opções abaixo — as questões que já
           estão na prova não são refeitas nem substituídas; a IA cria só as que faltam.
         </p>
+        {hasExcessByType && (
+          <p className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-base font-semibold text-amber-800">
+            Atenção à composição: configurado {formatTypeCounts(configuredCounts)}; na prova{' '}
+            {formatTypeCounts(actualCounts)}. Exclua primeiro{' '}
+            {excessObjective > 0 ? `${excessObjective} objetiva(s) excedente(s)` : ''}
+            {excessObjective > 0 && excessDiscursive > 0 ? ' e ' : ''}
+            {excessDiscursive > 0 ? `${excessDiscursive} discursiva(s) excedente(s)` : ''} na lista
+            de questões. Depois complemente só o tipo que falta.
+          </p>
+        )}
 
         <div className="mt-3 flex flex-wrap items-center gap-2">
           <Cpu size={16} className="text-navy-500" />
@@ -2257,7 +2376,7 @@ export function QuestionGenerationPanel({
             <button
               type="button"
               onClick={() => requestGenerate(remainingItems, undefined, { mode: 'material' })}
-              disabled={saving || extracting || materials.length === 0}
+              disabled={saving || extracting || materials.length === 0 || hasExcessByType}
               className="btn-primary mt-3 w-full justify-center px-5 py-3.5 text-base"
             >
               <BookOpen size={20} />
@@ -2279,7 +2398,7 @@ export function QuestionGenerationPanel({
             <button
               type="button"
               onClick={() => requestGenerate(remainingItems, undefined, { mode: 'pura' })}
-              disabled={saving}
+              disabled={saving || hasExcessByType}
               className="btn-primary mt-3 w-full justify-center px-5 py-3.5 text-base"
             >
               <Sparkles size={20} />
@@ -2311,13 +2430,13 @@ export function QuestionGenerationPanel({
    * o botão": a próxima ação está sempre na frente do professor.
    */
   const renderNextStepBar = () => {
-    const missing = questionItems.length - totalInExam;
     let message: string;
     let action: { label: string; onClick: () => void; disabled?: boolean } | null = null;
 
-    if (delivered) {
-      message = 'Avaliação entregue. Já pode ser aplicada à turma.';
-    } else if (generating) {
+    const compositionText =
+      `Objetivas: ${objInExam} de ${configuredCounts.objetiva} · ` +
+      `Discursivas: ${discInExam} de ${configuredCounts.discursiva}.`;
+    if (generating) {
       message = 'A IA está criando as questões. Aguarde terminar — não feche esta tela.';
     } else if (saving) {
       message = 'Salvando as questões no banco de dados...';
@@ -2339,20 +2458,35 @@ export function QuestionGenerationPanel({
         'Comece pelo número 1: insira as questões que você já tem (de colegas ou escritas por você). ' +
         'Ou toque em "Complementar a avaliação" para a IA criar as questões.';
       action = { label: 'Complementar a avaliação', onClick: scrollToComplement };
-    } else if (missing > 0) {
+    } else if (hasExcessByType) {
       message =
-        `Faltam ${missing} questão(ões) (${totalInExam} de ${questionItems.length}). ` +
+        `${compositionText} Há excesso de ` +
+        `${excessObjective > 0 ? `${excessObjective} objetiva(s)` : ''}` +
+        `${excessObjective > 0 && excessDiscursive > 0 ? ' e ' : ''}` +
+        `${excessDiscursive > 0 ? `${excessDiscursive} discursiva(s)` : ''}. ` +
+        'Exclua o excesso na lista de questões; depois complemente somente o tipo que falta.';
+      if (remainingItems.length > 0) {
+        action = { label: 'Ver complementar', onClick: scrollToComplement };
+      }
+    } else if (remainingItems.length > 0) {
+      message =
+        `${compositionText} Faltam ${missingObjCount} objetiva(s) e ${missingDiscCount} discursiva(s). ` +
         'Insira mais questões no número 1 ou toque em "Complementar a avaliação": ' +
         'com material enviado ou com IA pura.';
       action = { label: 'Complementar a avaliação', onClick: scrollToComplement };
     } else if (generated.length > 0) {
-      message = `Prova completa (${totalInExam} de ${questionItems.length})! Toque em "Salvar todas as questões".`;
+      message =
+        `Prova completa na composição certa (${compositionText}) ` +
+        'Toque em "Salvar todas as questões".' +
+        (delivered ? ' Ela continua entregue depois de salvar.' : '');
       action = {
         label: `Salvar todas as questões (${generated.length} pendente${generated.length === 1 ? '' : 's'})`,
         onClick: () => void handleSaveAll(),
       };
+    } else if (delivered) {
+      message = `Avaliação entregue e composição certa (${compositionText}) Já pode ser aplicada à turma.`;
     } else {
-      message = 'Tudo salvo. Toque em "Entregar avaliação" quando estiver pronta.';
+      message = `Tudo salvo e composição certa (${compositionText}) Toque em "Entregar avaliação" quando estiver pronta.`;
       action = {
         label: 'Entregar avaliação',
         onClick: () => void handleDeliver(),
@@ -2458,11 +2592,26 @@ export function QuestionGenerationPanel({
               Questões na prova: {totalInExam} de {questionItems.length}
               {totalInExam < questionItems.length
                 ? ` — faltam ${questionItems.length - totalInExam}`
-                : ' — prova completa!'}
+                : compositionMismatch
+                  ? ' — total completo, mas a composição está diferente!'
+                  : ' — prova completa!'}
             </h3>
-            <p className="mt-1 text-base text-navy-600">
-              {objInExam} objetiva(s) · {discInExam} discursiva(s) — {savedQuestions.length} salva(s) + {generated.length} pendente(s) para salvar.
+            <p className="mt-1 text-base font-semibold text-navy-800">
+              Objetivas: {objInExam} de {configuredCounts.objetiva} · Discursivas: {discInExam} de{' '}
+              {configuredCounts.discursiva}
             </p>
+            <p className="mt-1 text-base text-navy-600">
+              {savedQuestions.length} salva(s) + {generated.length} pendente(s) para salvar.
+            </p>
+            {compositionMismatch && (
+              <p className="mt-1 text-base font-semibold text-amber-700">
+                Composição diferente da configuração: configurado {formatTypeCounts(configuredCounts)};
+                na prova {formatTypeCounts(actualCounts)}.
+                {hasExcessByType
+                  ? ' Exclua o excesso na lista de questões e complemente só o tipo que falta.'
+                  : ''}
+              </p>
+            )}
             {manualTypedCount > 0 && (
               <p className="mt-1 text-base font-semibold text-amber-700">
                 + {manualTypedCount} questão(ões) manual(is) digitada(s) ainda NÃO adicionada(s) — toque em
@@ -2480,10 +2629,14 @@ export function QuestionGenerationPanel({
             style={{ width: `${questionItems.length > 0 ? Math.min(100, Math.round((totalInExam / questionItems.length) * 100)) : 0}%` }}
           />
         </div>
-        {totalInExam < questionItems.length && (
+        {remainingItems.length > 0 && (
           <div className="mt-4 border-t border-navy-100 pt-4">
             <p className="text-sm text-navy-600">
-              Faltam {questionItems.length - totalInExam} questão(ões) para completar a prova. Complete o restante:
+              Faltam {missingObjCount} objetiva(s) e {missingDiscCount} discursiva(s) para a
+              composição configurada. Complete somente o que falta:
+              {hasExcessByType
+                ? ' antes, exclua o excesso do outro tipo na lista de questões.'
+                : ''}
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               <button
@@ -2584,7 +2737,7 @@ export function QuestionGenerationPanel({
                       setShowComplementChooser(false);
                       requestGenerate(remainingItems, undefined, { mode: complementMode });
                     }}
-                    disabled={generating || (complementMode === 'material' && materials.length === 0)}
+                    disabled={generating || hasExcessByType || (complementMode === 'material' && materials.length === 0)}
                     className="btn-primary"
                   >
                     <Sparkles size={18} />
@@ -2788,7 +2941,7 @@ export function QuestionGenerationPanel({
               <button
                 type="button"
                 onClick={() => requestGenerate(remainingItems)}
-                disabled={generating || saving || extracting}
+                disabled={generating || saving || extracting || hasExcessByType}
                 className="btn-primary mt-3"
               >
                 <BookOpen size={18} />
@@ -3281,6 +3434,8 @@ export function QuestionGenerationPanel({
                   {manualTypedCount} de {manualQuestions.length} preenchida(s).
                   Digitar não basta: depois de escrever, toque no botão grande
                   "Adicionar à prova" no fim desta seção para a questão entrar na prova e contar no contador.
+                  Na prova, as objetivas vêm primeiro e as discursivas no final — a numeração
+                  é ajustada automaticamente ao adicionar.
                 </p>
               </div>
             </div>
@@ -3302,11 +3457,11 @@ export function QuestionGenerationPanel({
             </p>
           ) : (
             <div className="mt-4 space-y-4">
-              {manualQuestions.map((m) => (
+              {sortQuestionsByMethodology(manualQuestions, (m) => m.type, (m) => m.index).map((m) => (
                 <div key={m.key} className="space-y-3 rounded-xl border border-navy-100 bg-navy-50/40 p-4">
                   <div className="flex items-center justify-between gap-2">
                     <span className="badge bg-navy-900 text-white">
-                      Questão {m.index} — {m.type === 'objetiva' ? 'Objetiva' : 'Discursiva'}
+                      Questão manual — {m.type === 'objetiva' ? 'Objetiva (vai para o início da prova)' : 'Discursiva (vai para o final da prova)'}
                     </span>
                     <button
                       type="button"
@@ -3580,7 +3735,7 @@ export function QuestionGenerationPanel({
               {sortedGenerated.slice(-3).map((gq) => (
                 <div key={gq.index} className="flex items-center gap-2 rounded-lg bg-teal-50/50 px-3 py-2 text-xs text-navy-600">
                   <CheckCircle2 size={14} className="shrink-0 text-teal-600" />
-                  <span className="truncate">Q{gq.index}: {gq.content.slice(0, 60)}...</span>
+                  <span className="truncate">Q{pendingDisplayNumbers.get(gq.index) ?? gq.index}: {gq.content.slice(0, 60)}...</span>
                 </div>
               ))}
             </div>
@@ -3602,7 +3757,8 @@ export function QuestionGenerationPanel({
               )}
             </div>
             <p className="text-base font-medium text-navy-700">
-              Questões inseridas, ainda pendentes para salvar. Revise abaixo — logo depois delas
+              Questões inseridas, ainda pendentes para salvar, já na ordem da prova:
+              objetivas primeiro, discursivas no final. Revise abaixo — logo depois delas
               fica o bloco "2. Complementar a avaliação".
             </p>
             <div className="flex flex-wrap items-center gap-2">
@@ -3783,7 +3939,7 @@ export function QuestionGenerationPanel({
                   <>
                     <div className="mb-3 flex items-start justify-between gap-3">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="badge bg-navy-900 text-white">Questão {gq.index}</span>
+                        <span className="badge bg-navy-900 text-white">Questão {pendingDisplayNumbers.get(gq.index) ?? gq.index}</span>
                         <span className={`badge ${gq.type === 'objetiva' ? 'bg-blue-50 text-blue-700' : 'bg-teal-50 text-teal-700'}`}>
                           {gq.type === 'objetiva' ? 'Objetiva' : 'Discursiva'}
                         </span>
@@ -4036,11 +4192,11 @@ export function QuestionGenerationPanel({
             </div>
           ) : (
             <div className="space-y-3">
-              {sortedSaved.map((q, i) => (
+              {sortedSaved.map((q) => (
                 <div key={q.id} className="card p-4">
                   <div className="mb-2 flex items-start justify-between gap-3">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="badge bg-navy-900 text-white">Questão {i + 1}</span>
+                      <span className="badge bg-navy-900 text-white">Questão {savedDisplayNumbers.get(q.id) ?? '—'}</span>
                       <span className={`badge ${q.question_type === 'objetiva' ? 'bg-blue-50 text-blue-700' : 'bg-teal-50 text-teal-700'}`}>
                         {q.question_type === 'objetiva' ? 'Objetiva' : 'Discursiva'}
                       </span>
@@ -4095,51 +4251,51 @@ export function QuestionGenerationPanel({
         <div className="card border-2 border-teal-500 bg-teal-50/50 p-5">
           <h3 className="font-display text-xl font-bold text-navy-900">3. Salvar e entregar</h3>
           <p className="mt-1 text-base text-navy-700">
-            {delivered
-              ? 'Avaliação entregue. Já pode ser aplicada à turma.'
-              : totalInExam === 0
-                ? 'Ainda não há questões na prova. Insira questões no número 1 ou complemente no número 2.'
-                : totalInExam < questionItems.length
-                  ? `A prova tem ${totalInExam} de ${questionItems.length} questões — faltam ${questionItems.length - totalInExam}. ` +
-                    'Você pode salvar o que já tem e continuar depois: nada se perde.'
-                  : generated.length > 0
-                    ? `Prova completa: ${totalInExam} de ${questionItems.length} questões. ` +
-                      `Salve as ${generated.length} questão(ões) pendente(s) e depois entregue.`
-                    : `Tudo salvo: ${savedQuestions.length} questão(ões) na prova. Confira acima e entregue quando estiver pronta.`}
+            Objetivas: {objInExam} de {configuredCounts.objetiva} · Discursivas: {discInExam} de{' '}
+            {configuredCounts.discursiva}.{' '}
+            {compositionMismatch
+              ? `Composição diferente da configuração (${formatTypeCounts(configuredCounts)}). ` +
+                'Exclua o excesso e complemente somente o tipo que falta.'
+              : delivered
+                ? 'Avaliação entregue e composição certa. Se corrigir alguma questão e salvar, ela continua entregue.'
+                : totalInExam === 0
+                  ? 'Ainda não há questões na prova. Insira questões no número 1 ou complemente no número 2.'
+                  : generated.length > 0 || manualTypedCount > 0
+                    ? 'Salve as questões pendentes e depois entregue.'
+                    : 'Tudo salvo. Confira acima e entregue quando estiver pronta.'}
           </p>
-          {!delivered && (
-            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
-              <button
-                type="button"
-                onClick={handleSaveAll}
-                disabled={saving || generated.length === 0}
-                className="btn-primary flex-1 justify-center px-6 py-4 text-lg"
-              >
-                {saving ? <Loader2 size={22} className="animate-spin" /> : <Save size={22} />}
-                {saving && saveProgress
-                  ? `Salvando ${saveProgress.current}/${saveProgress.total}...`
-                  : generated.length > 0
-                    ? `Salvar todas as questões (${generated.length} pendente${generated.length === 1 ? '' : 's'})`
-                    : 'Todas as questões já estão salvas'}
-              </button>
-              <button
-                type="button"
-                onClick={handleDeliver}
-                disabled={delivering || totalInExam === 0}
-                className="btn-secondary flex-1 justify-center border-2 border-teal-600 px-6 py-4 text-lg text-teal-800"
-              >
-                {delivering ? (
-                  <Loader2 size={22} className="animate-spin" />
-                ) : (
-                  <CheckCircle2 size={22} />
-                )}
-                Entregar avaliação
-              </button>
-            </div>
-          )}
-          {!delivered && totalInExam > 0 && totalInExam < questionItems.length && (
+          <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+            <button
+              type="button"
+              onClick={handleSaveAll}
+              disabled={saving || (generated.length === 0 && manualTypedCount === 0)}
+              className="btn-primary flex-1 justify-center px-6 py-4 text-lg"
+            >
+              {saving ? <Loader2 size={22} className="animate-spin" /> : <Save size={22} />}
+              {saving && saveProgress
+                ? `Salvando ${saveProgress.current}/${saveProgress.total}...`
+                : generated.length > 0 || manualTypedCount > 0
+                  ? `Salvar todas as questões (${generated.length + manualTypedCount} pendente${generated.length + manualTypedCount === 1 ? '' : 's'})`
+                  : 'Todas as questões já estão salvas'}
+            </button>
+            <button
+              type="button"
+              onClick={handleDeliver}
+              disabled={delivered || delivering || totalInExam === 0}
+              className="btn-secondary flex-1 justify-center border-2 border-teal-600 px-6 py-4 text-lg text-teal-800"
+            >
+              {delivering ? (
+                <Loader2 size={22} className="animate-spin" />
+              ) : (
+                <CheckCircle2 size={22} />
+              )}
+              {delivered ? 'Já entregue' : 'Entregar avaliação'}
+            </button>
+          </div>
+          {!delivered && totalInExam > 0 && (totalInExam < questionItems.length || compositionMismatch) && (
             <p className="mt-3 text-sm text-amber-700">
-              Entregar com a prova incompleta pede uma confirmação antes — nada é entregue sem você confirmar.
+              Entregar incompleta ou com composição diferente pede uma confirmação com os números antes —
+              nada é entregue sem você confirmar.
             </p>
           )}
         </div>

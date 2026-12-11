@@ -1,4 +1,5 @@
 import { supabase } from '@/lib/supabase';
+import { sortQuestionsByMethodology } from '@/lib/question-order';
 import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question, InstitutionalHeader, Institution, ClassRoom, ExamProfessor } from '@/types/database';
 
 export type PdfQuestion = Question & {
@@ -102,10 +103,18 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     order_index: orderMap.get(q.id) ?? 0,
   }));
 
-  pdfQuestions.sort((a, b) => a.order_index - b.order_index);
+  // METODOLOGIA: objetivas primeiro (1..N, bolhas/gabarito), discursivas
+  // depois. Vale também para avaliações antigas/entregues: a ordem dentro
+  // de cada tipo é a do order_index salvo, então a bolha i continua sendo
+  // a i-ésima objetiva — só as discursivas saem do meio para o final.
+  const orderedQuestions = sortQuestionsByMethodology(
+    pdfQuestions,
+    (q) => q.question_type,
+    (q) => q.order_index,
+  ).map((q, position) => ({ ...q, order_index: position }));
 
-  const objectiveCount = pdfQuestions.filter((q) => q.question_type === 'objetiva').length;
-  const discursiveCount = pdfQuestions.filter((q) => q.question_type === 'discursiva').length;
+  const objectiveCount = orderedQuestions.filter((q) => q.question_type === 'objetiva').length;
+  const discursiveCount = orderedQuestions.filter((q) => q.question_type === 'discursiva').length;
 
   // Cabeçalho institucional padrão do professor (quando existe) e a
   // instituição da avaliação. Sem cabeçalho padrão, ambos são null e o
@@ -157,7 +166,7 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
   return {
     exam: exam as Exam,
     discipline,
-    questions: pdfQuestions,
+    questions: orderedQuestions,
     objectiveCount,
     discursiveCount,
     maxScore: Number(exam.max_score),

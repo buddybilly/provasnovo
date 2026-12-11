@@ -2,6 +2,7 @@ import { forwardRef, useMemo } from 'react';
 import QRCode from 'qrcode-generator';
 import type { PdfExamData, PdfQuestion } from '@/lib/pdf-data';
 import type { OmrSheetVariant } from '@/lib/omr-layout';
+import { sortQuestionsByMethodology } from '@/lib/question-order';
 
 type DocType = 'prova' | 'gabarito' | 'cartao';
 
@@ -17,6 +18,15 @@ const difficultyLabels: Record<string, string> = {
   intermediaria: 'Média',
   avancada: 'Difícil',
 };
+
+/**
+ * METODOLOGIA: objetivas primeiro (1..N), discursivas depois. Os dados já
+ * vêm ordenados de loadExamForPdf; ordenar aqui de novo é uma trava para
+ * nenhum documento imprimir discursiva no meio das objetivas.
+ */
+function orderedQuestions(data: PdfExamData): PdfQuestion[] {
+  return sortQuestionsByMethodology(data.questions, (q) => q.question_type, (q) => q.order_index);
+}
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '___/___/______';
@@ -236,8 +246,9 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
   const institution = data.institution ?? null;
   const logoUrl = header?.logo_url || institution?.logo_url || null;
 
-  const objectiveQuestions = data.questions.filter((q) => q.question_type === 'objetiva');
-  const discursiveQuestions = data.questions.filter((q) => q.question_type === 'discursiva');
+  const ordered = orderedQuestions(data);
+  const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
+  const discursiveQuestions = ordered.filter((q) => q.question_type === 'discursiva');
   const cols = 2;
   const perCol = Math.ceil(objectiveQuestions.length / cols);
   const colData: PdfQuestion[][] = [];
@@ -422,8 +433,9 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
   const institution = data.institution ?? null;
   const logoUrl = header?.logo_url || institution?.logo_url || null;
 
-  const objectiveQuestions = data.questions.filter((q) => q.question_type === 'objetiva');
-  const discursiveQuestions = data.questions.filter((q) => q.question_type === 'discursiva');
+  const ordered = orderedQuestions(data);
+  const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
+  const discursiveQuestions = ordered.filter((q) => q.question_type === 'discursiva');
   const cols = 2;
   const perCol = Math.ceil(objectiveQuestions.length / cols);
   const colData: PdfQuestion[][] = [];
@@ -593,6 +605,7 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
 }
 
 function ExamPaper({ data, sheetVariant = 'oficial' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
+  const questions = orderedQuestions(data);
   let qNum = 0;
   return (
     <>
@@ -608,12 +621,12 @@ function ExamPaper({ data, sheetVariant = 'oficial' }: { data: PdfExamData; shee
         <p>
           <strong>Instruções:</strong> Leia atentamente cada questão. Para questões objetivas, marque
           apenas uma alternativa. Para questões discursivas, escreva sua resposta nos campos indicados.
-          Não é permitido o uso de calculadora. Total de questões: {data.questions.length}
+          As questões de múltipla escolha vêm primeiro e as discursivas no final. Não é permitido o uso de calculadora. Total de questões: {data.questions.length}
           ({data.objectiveCount} objetivas, {data.discursiveCount} discursivas). Nota máxima: {data.maxScore.toFixed(2).replace('.', ',')}.
         </p>
       </div>
       <div className="pdf-questions-list">
-        {data.questions.map((q) => {
+        {questions.map((q) => {
           qNum++;
           return q.question_type === 'objetiva' ? (
             <ObjectiveQuestion key={q.id} q={q} number={qNum} showAnswer={false} />
@@ -628,7 +641,11 @@ function ExamPaper({ data, sheetVariant = 'oficial' }: { data: PdfExamData; shee
 }
 
 function AnswerKeyPaper({ data }: { data: PdfExamData }) {
-  let qNum = 0;
+  const questions = orderedQuestions(data);
+  // Gabarito de alternativas: SOMENTE objetivas, numeradas 1..N como as
+  // bolhas da folha. As discursivas vêm depois, com a resposta esperada.
+  const objectiveQuestions = questions.filter((q) => q.question_type === 'objetiva');
+  const discursiveQuestions = questions.filter((q) => q.question_type === 'discursiva');
 
   return (
     <div className="pdf-document pdf-gabarito">
@@ -637,6 +654,15 @@ function AnswerKeyPaper({ data }: { data: PdfExamData }) {
         <h2>GABARITO DO PROFESSOR — DOCUMENTO CONFIDENCIAL</h2>
         <p>Não distribuir aos alunos. Contém respostas corretas, justificativas e critérios de correção.</p>
       </div>
+
+      <p>
+        <strong>Gabarito das objetivas</strong>
+        {objectiveQuestions.length > 0
+          ? ` — questões 1 a ${objectiveQuestions.length}, na mesma ordem das bolhas da folha de respostas.`
+          : ' — esta avaliação não tem questões objetivas.'}
+        {discursiveQuestions.length > 0 &&
+          ` As ${discursiveQuestions.length} discursiva(s) vêm depois (questões ${objectiveQuestions.length + 1} a ${questions.length}), com a resposta esperada no fim deste documento.`}
+      </p>
 
       <div className="pdf-gabarito-summary">
         <table className="pdf-summary-table">
@@ -650,23 +676,17 @@ function AnswerKeyPaper({ data }: { data: PdfExamData }) {
             </tr>
           </thead>
           <tbody>
-            {data.questions.map((q) => {
-              qNum++;
-              const answer = q.question_type === 'objetiva'
-                ? q.answer_key?.correct_label ?? '—'
-                : 'Discursiva';
-              return (
-                <tr key={q.id}>
-                  <td>{qNum}</td>
-                  <td>{q.question_type === 'objetiva' ? 'Objetiva' : 'Discursiva'}</td>
-                  <td>{difficultyLabels[q.difficulty] ?? q.difficulty}</td>
-                  <td className="pdf-summary-answer">{answer}</td>
-                  <td>{q.exam_score.toFixed(2).replace('.', ',')}</td>
-                </tr>
-              );
-            })}
+            {objectiveQuestions.map((q, i) => (
+              <tr key={q.id}>
+                <td>{i + 1}</td>
+                <td>Objetiva</td>
+                <td>{difficultyLabels[q.difficulty] ?? q.difficulty}</td>
+                <td className="pdf-summary-answer">{q.answer_key?.correct_label ?? '—'}</td>
+                <td>{q.exam_score.toFixed(2).replace('.', ',')}</td>
+              </tr>
+            ))}
             <tr className="pdf-summary-total">
-              <td colSpan={4}>Nota máxima da avaliação</td>
+              <td colSpan={4}>Nota máxima da avaliação (objetivas + discursivas)</td>
               <td>{data.maxScore.toFixed(2).replace('.', ',')}</td>
             </tr>
           </tbody>
@@ -674,7 +694,7 @@ function AnswerKeyPaper({ data }: { data: PdfExamData }) {
       </div>
 
       <div className="pdf-questions-list">
-        {data.questions.map((q, i) => (
+        {questions.map((q, i) => (
           q.question_type === 'objetiva' ? (
             <ObjectiveQuestion key={q.id} q={q} number={i + 1} showAnswer={true} showDifficulty={true} />
           ) : (

@@ -307,6 +307,18 @@ export function PdfCenterPage() {
                       {docConfigs.find((c) => c.type === selectedDoc)?.label} — {pdfData.questions.length} questões
                       ({pdfData.objectiveCount} objetivas, {pdfData.discursiveCount} discursivas)
                     </p>
+                    <p className="mt-1 text-xs text-navy-500">
+                      Ordem da prova: objetivas primeiro
+                      {pdfData.objectiveCount > 0
+                        ? ` (questões 1 a ${pdfData.objectiveCount}, como as bolhas da folha)`
+                        : ''}{' '}
+                      e discursivas no final
+                      {pdfData.discursiveCount > 0
+                        ? ` (questões ${pdfData.objectiveCount + 1} a ${pdfData.questions.length})`
+                        : ''}
+                      . Vale também para avaliações já entregues: basta imprimir de novo,
+                      nada se perde.
+                    </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
                     <button type="button" onClick={handlePrintDocument} className="btn-secondary">

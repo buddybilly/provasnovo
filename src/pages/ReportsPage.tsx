@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import { sortQuestionsByMethodology } from '@/lib/question-order';
 import {
   AlertCircle,
   BarChart3,
@@ -41,6 +42,8 @@ type ExamStat = {
 type QuestionHit = {
   question: Question;
   orderIndex: number;
+  /** Número da objetiva na prova/bolhas (1..N). */
+  displayNumber: number;
   total: number;
   correct: number;
   rate: number | null;
@@ -320,8 +323,13 @@ export function ReportsPage() {
       }
 
       const examResponses = responses.filter((r) => r.exam_id === examId);
-      const rows: QuestionHit[] = ((questionsRes.data ?? []) as Question[])
-        .filter((q) => q.question_type === 'objetiva')
+      // Só objetivas, na ordem das bolhas (1..N): discursiva não entra.
+      const orderedObjectives = sortQuestionsByMethodology(
+        ((questionsRes.data ?? []) as Question[]).filter((q) => q.question_type === 'objetiva'),
+        (q) => q.question_type,
+        (q) => orderMap.get(q.id) ?? 999,
+      );
+      const rows: QuestionHit[] = orderedObjectives
         .map((q) => {
           const correctLabel =
             keyMap.get(q.id)?.correct_label ??
@@ -334,13 +342,14 @@ export function ReportsPage() {
           return {
             question: q,
             orderIndex: orderMap.get(q.id) ?? 999,
+            displayNumber: 0,
             total: qResponses.length,
             correct,
             rate: correctLabel && qResponses.length > 0 ? correct / qResponses.length : null,
             hasKey: correctLabel !== null,
           };
         })
-        .sort((a, b) => a.orderIndex - b.orderIndex);
+        .map((row, position) => ({ ...row, displayNumber: position + 1 }));
 
       setHitRows(rows);
       setLoadingHits(false);
@@ -629,7 +638,7 @@ export function ReportsPage() {
                           <div className="mb-1 flex items-baseline justify-between gap-3">
                             <p className="line-clamp-2 flex-1 text-sm text-navy-800">
                               <span className="font-semibold">
-                                Q{row.orderIndex === 999 ? '•' : row.orderIndex}.{' '}
+                                Q{row.displayNumber}.{' '}
                               </span>
                               {row.question.content}
                             </p>

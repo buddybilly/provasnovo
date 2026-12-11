@@ -22,6 +22,15 @@ import {
 } from 'lucide-react';
 import type { Question, Alternative, AnswerKey, QuestionItem, GeneratedQuestion } from '@/types/database';
 import type { AiProvider } from '@/lib/settings';
+import {
+  renumberExamQuestionsByMethodology,
+  sortQuestionsByMethodology,
+} from '@/lib/question-order';
+import {
+  countQuestionTypes,
+  formatTypeCounts,
+  matchGeneratedQuestions,
+} from '@/lib/question-composition';
 
 type Props = {
   examId: string;
@@ -159,6 +168,15 @@ export function QuestionBankAssembly({
   const [delivering, setDelivering] = useState(false);
 
   async function handleDeliver() {
+    const configured = countQuestionTypes(questionItems, (i) => i.type);
+    const actual = countQuestionTypes(selected, (q) => q.question_type);
+    if (configured.objetiva !== actual.objetiva || configured.discursiva !== actual.discursiva) {
+      const ok = window.confirm(
+        `A composição está diferente da configuração. Configurado: ${formatTypeCounts(configured)}. ` +
+          `Na prova: ${formatTypeCounts(actual)}.\n\nEntregar assim mesmo?`,
+      );
+      if (!ok) return;
+    }
     setDelivering(true);
     const { error: deliverError } = await supabase
       .from('exams')
@@ -234,15 +252,12 @@ export function QuestionBankAssembly({
     loadBankQuestions();
   }, [loadBankQuestions]);
 
-  const sortedQuestionItems = useMemo(() => {
-    const typeOrder: Record<string, number> = { objetiva: 0, discursiva: 1 };
-    const diffOrder: Record<string, number> = { facil: 0, intermediaria: 1, avancada: 2 };
-    return [...questionItems].sort((a, b) => {
-      const t = (typeOrder[a.type] ?? 0) - (typeOrder[b.type] ?? 0);
-      if (t !== 0) return t;
-      return (diffOrder[a.difficulty] ?? 1) - (diffOrder[b.difficulty] ?? 1);
-    });
-  }, [questionItems]);
+  // METODOLOGIA: objetivas primeiro, discursivas depois; dentro do tipo,
+  // vale o índice configurado.
+  const sortedQuestionItems = useMemo(
+    () => sortQuestionsByMethodology(questionItems, (i) => i.type, (i) => i.index),
+    [questionItems],
+  );
 
   const availabilityReport = useMemo(() => {
     const needed: Record<string, number> = {};
@@ -410,6 +425,8 @@ export function QuestionBankAssembly({
       const existingContents = bankQuestions.map((q) => q.content);
       const BATCH_SIZE = 3;
       const allGenerated: GeneratedQuestion[] = [];
+      const missingGeneratedItems: QuestionItem[] = [];
+      let rejectedGeneratedCount = 0;
 
       for (let i = 0; i < itemsToGenerate.length; i += BATCH_SIZE) {
         const batch = itemsToGenerate.slice(i, i + BATCH_SIZE);
@@ -443,13 +460,18 @@ export function QuestionBankAssembly({
           throw new Error('Resposta inválida da IA');
         }
 
-        // Excedente da IA é descartado (nunca mapeado para o último item,
-        // o que duplicava índice) e questão com tipo trocado também —
-        // ela continua faltando e pode ser gerada de novo.
-        const batchQuestions = (data.questions as Record<string, unknown>[])
-          .slice(0, batch.length)
-          .map((raw, j) => normalizeQuestion(raw, batch[j]))
-          .filter((q, j) => q.type === batch[j].type);
+        // Casa por tipo (e índice quando certo), nunca só pela posição:
+        // excedente ou tipo não pedido é rejeitado e não completa o lugar
+        // de uma questão faltante de outro tipo.
+        const matched = matchGeneratedQuestions(
+          data.questions as Record<string, unknown>[],
+          batch,
+        );
+        rejectedGeneratedCount += matched.rejectedCount;
+        missingGeneratedItems.push(...matched.missingItems);
+        const batchQuestions = matched.matches.map(({ raw, item }) =>
+          normalizeQuestion(raw, item),
+        );
         allGenerated.push(...batchQuestions);
       }
 
@@ -520,7 +542,19 @@ export function QuestionBankAssembly({
         }
       }
 
-      setSuccess(`${allGenerated.length} questão(ões) gerada(s) e adicionada(s) ao banco. Remontando...`);
+      if (missingGeneratedItems.length > 0) {
+        const missingCounts = countQuestionTypes(missingGeneratedItems, (i) => i.type);
+        setError(
+          `Geração parcial: ${allGenerated.length} de ${itemsToGenerate.length} questão(ões) aceita(s). ` +
+            `Ainda faltam ${formatTypeCounts(missingCounts)}.` +
+            (rejectedGeneratedCount > 0
+              ? ` ${rejectedGeneratedCount} excedente(s) ou de tipo errado foi(ram) rejeitada(s).`
+              : '') +
+            ' Gere de novo para completar só o que falta.',
+        );
+      } else {
+        setSuccess(`${allGenerated.length} questão(ões) gerada(s) e adicionada(s) ao banco. Remontando...`);
+      }
       setGeneratingMissing(false);
       setGenProgress(null);
       setAutoReassemble(true);
@@ -554,6 +588,37 @@ export function QuestionBankAssembly({
 
       const existingIds = new Set((existingLinks ?? []).map((l: { question_id: string }) => l.question_id));
       const existingOrder = (existingLinks ?? []).length;
+
+      // Não somar uma montagem nova sobre questões já vinculadas: isso
+      // estouraria a composição configurada sem o professor perceber.
+      const newSelected = selected.filter((q) => !existingIds.has(q.id));
+      if (existingIds.size > 0 && newSelected.length > 0) {
+        const { data: existingQuestions } = await supabase
+          .from('questions')
+          .select('question_type')
+          .in('id', [...existingIds]);
+        const existingCounts = countQuestionTypes(
+          (existingQuestions ?? []) as { question_type: string }[],
+          (q) => q.question_type,
+        );
+        const newCounts = countQuestionTypes(newSelected, (q) => q.question_type);
+        const finalCounts = {
+          objetiva: existingCounts.objetiva + newCounts.objetiva,
+          discursiva: existingCounts.discursiva + newCounts.discursiva,
+        };
+        const configured = countQuestionTypes(sortedQuestionItems, (i) => i.type);
+        if (
+          finalCounts.objetiva !== configured.objetiva ||
+          finalCounts.discursiva !== configured.discursiva
+        ) {
+          throw new Error(
+            `Esta avaliação já tem ${formatTypeCounts(existingCounts)} salva(s). ` +
+              `Vincular esta seleção deixaria ${formatTypeCounts(finalCounts)}, ` +
+              `mas o configurado é ${formatTypeCounts(configured)}. ` +
+              'Nada foi vinculado. Corrija pela tela de questões, excluindo o excesso e complementando o tipo que falta.',
+          );
+        }
+      }
 
       let saved = 0;
       let orderIdx = existingOrder;
@@ -621,7 +686,21 @@ export function QuestionBankAssembly({
         saved++;
       }
 
-      await supabase.from('exams').update({ status: 'aplicada' }).eq('id', examId);
+      // METODOLOGIA gravada: renumera todos os vínculos (só UPDATE de
+      // order_index) para objetivas → discursivas, mesmo que já houvesse
+      // discursivas salvas antes desta montagem.
+      await renumberExamQuestionsByMethodology(examId);
+
+      // Vincular de novo não "desentrega" a avaliação.
+      const { data: examRow } = await supabase
+        .from('exams')
+        .select('status')
+        .eq('id', examId)
+        .maybeSingle();
+      const currentStatus = (examRow as { status?: string } | null)?.status;
+      if (currentStatus !== 'entregue' && currentStatus !== 'corrigida') {
+        await supabase.from('exams').update({ status: 'aplicada' }).eq('id', examId);
+      }
       setSavedCount(saved);
       setSaveProgress({ current: selected.length, total: selected.length });
       setSuccess(`${saved} questão(oes) vinculada(s) à avaliação com sucesso!`);
@@ -673,7 +752,12 @@ export function QuestionBankAssembly({
   }, [questionItems]);
 
   const scoreMatches = Math.abs(totalScore - configMaxScore) < 0.001;
-  const allMatched = selected.length === sortedQuestionItems.length;
+  const configuredCounts = countQuestionTypes(sortedQuestionItems, (i) => i.type);
+  const selectedCounts = countQuestionTypes(selected, (q) => q.question_type);
+  const compositionMatches =
+    selectedCounts.objetiva === configuredCounts.objetiva &&
+    selectedCounts.discursiva === configuredCounts.discursiva;
+  const allMatched = selected.length === sortedQuestionItems.length && compositionMatches;
   const hasUnauthorizedMismatches = unmatched.length > 0 && !relaxationAuthorized;
   const canSave = allMatched && scoreMatches && !hasUnauthorizedMismatches;
   const hasAssembled = selected.length > 0 || unmatched.length > 0;
@@ -756,7 +840,8 @@ export function QuestionBankAssembly({
               Montar avaliação do Banco de questões
             </h2>
             <p className="text-sm text-navy-500">
-              {examName} — {disciplineName} — {questionItems.length} questão(ões) configurada(s)
+              {examName} — {disciplineName} — {questionItems.length} questão(ões) configurada(s).
+              Na prova, as objetivas vêm primeiro e as discursivas no final.
             </p>
           </div>
         </div>
@@ -1039,6 +1124,10 @@ export function QuestionBankAssembly({
               <div className="rounded-lg bg-navy-50 px-3 py-2">
                 <span className="text-navy-400">Selecionadas:</span>{' '}
                 <span className="font-semibold text-teal-700">{selected.length}</span>
+                <span className="block text-xs text-navy-600">
+                  Objetivas: {selectedCounts.objetiva} de {configuredCounts.objetiva} · Discursivas:{' '}
+                  {selectedCounts.discursiva} de {configuredCounts.discursiva}
+                </span>
               </div>
               <div className="rounded-lg bg-navy-50 px-3 py-2">
                 <span className="text-navy-400">Sem match:</span>{' '}
@@ -1087,7 +1176,8 @@ export function QuestionBankAssembly({
             <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
               <Lock size={18} className="mt-0.5 shrink-0" />
               <span>
-                {!allMatched && 'Faltam questões para completar a montagem. '}
+                {!allMatched &&
+                  `Composição selecionada: ${formatTypeCounts(selectedCounts)}; configurado: ${formatTypeCounts(configuredCounts)}. `}
                 {!scoreMatches && `A pontuação total (${totalScore.toFixed(2)}) não corresponde à nota máxima (${configMaxScore.toFixed(2)}). `}
                 {hasUnauthorizedMismatches && 'Há incompatibilidades de dificuldade não autorizadas. '}
                 Resolva as pendências acima antes de salvar.

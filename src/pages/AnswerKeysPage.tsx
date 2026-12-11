@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import { sortQuestionsByMethodology } from '@/lib/question-order';
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,6 +26,8 @@ import type {
 
 type QuestionWithKey = Question & {
   orderIndex: number;
+  /** Número na prova impressa (objetivas 1..N, discursivas depois). */
+  displayNumber: number;
   examScore: number;
   alternatives: Alternative[];
   answerKey: AnswerKey | null;
@@ -168,6 +171,7 @@ export function AnswerKeysPage() {
       return {
         ...q,
         orderIndex: link?.order ?? 999,
+        displayNumber: 0,
         examScore: link?.score ?? (Number(q.score) || 0),
         alternatives: altMap.get(q.id) ?? [],
         answerKey: keyMap.get(q.id) ?? null,
@@ -175,8 +179,14 @@ export function AnswerKeysPage() {
       };
     });
 
-    withKeys.sort((a, b) => a.orderIndex - b.orderIndex);
-    setQuestions(withKeys);
+    // METODOLOGIA: objetivas primeiro (1..N, como as bolhas), discursivas
+    // depois — mesmo em avaliações antigas com order_index misturado.
+    const ordered = sortQuestionsByMethodology(
+      withKeys,
+      (q) => q.question_type,
+      (q) => q.orderIndex,
+    ).map((q, position) => ({ ...q, displayNumber: position + 1 }));
+    setQuestions(ordered);
     setLoadingKeys(false);
   }, []);
 
@@ -293,7 +303,7 @@ export function AnswerKeysPage() {
           : item,
       ),
     );
-    setSuccess(`Gabarito da questão ${q.orderIndex === 999 ? '' : q.orderIndex} atualizado para a alternativa ${alt.label}.`);
+    setSuccess(`Gabarito da questão ${q.displayNumber} atualizado para a alternativa ${alt.label}.`);
     setSavingId(null);
   }
 
@@ -369,6 +379,8 @@ export function AnswerKeysPage() {
           <h1 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">Gabaritos</h1>
           <p className="text-sm text-navy-500">
             Alternativas corretas, justificativas e respostas esperadas por avaliação.
+            As objetivas vêm primeiro (questões 1 em diante, como as bolhas da folha)
+            e as discursivas no final.
           </p>
         </div>
       </div>
@@ -501,7 +513,7 @@ export function AnswerKeysPage() {
                         >
                           <div className="flex flex-1 items-start gap-3">
                             <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-navy-900 text-xs font-bold text-white">
-                              {q.orderIndex === 999 ? '•' : q.orderIndex}
+                              {q.displayNumber}
                             </span>
                             <div className="flex-1">
                               <div className="mb-2 flex flex-wrap items-center gap-2">
