@@ -170,8 +170,13 @@ function ObjectiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQu
 }
 
 function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQuestion; number: number; showAnswer: boolean; showDifficulty?: boolean }) {
+  // Na prova do aluno (showAnswer=false), cada discursiva ocupa exatamente
+  // METADE de uma página A4 impressa, com pautas preenchendo o restante da
+  // metade (regra do professor, 2026-12-11). No gabarito (showAnswer=true)
+  // o bloco flui normalmente, com a resposta esperada — sem meia página.
+  const halfPage = !showAnswer;
   return (
-    <div className="pdf-question">
+    <div className={`pdf-question${halfPage ? ' pdf-discursive-half' : ''}`}>
       <div className="pdf-question-header">
         <span className="pdf-q-number">Questão {number}</span>
         <div className="pdf-q-meta">
@@ -181,8 +186,11 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
       </div>
       <p className="pdf-q-content">{q.content}</p>
       {!showAnswer && (
-        <div className="pdf-answer-lines">
-          {Array.from({ length: 12 }).map((_, i) => (
+        <div className="pdf-answer-lines" aria-hidden="true">
+          {/* Pautas de sobra: o contêiner flexível corta o excesso, então
+              enunciado longo só reduz o número de linhas visíveis — nunca
+              vaza para a metade seguinte. */}
+          {Array.from({ length: 16 }).map((_, i) => (
             <div key={i} className="pdf-answer-line" />
           ))}
         </div>
@@ -559,7 +567,8 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
 
 function ExamPaper({ data, sheetVariant = 'celular' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
   const questions = orderedQuestions(data);
-  let qNum = 0;
+  const objectiveQuestions = questions.filter((q) => q.question_type === 'objetiva');
+  const discursiveQuestions = questions.filter((q) => q.question_type === 'discursiva');
   return (
     <>
       {sheetVariant === 'celular' ? (
@@ -579,15 +588,25 @@ function ExamPaper({ data, sheetVariant = 'celular' }: { data: PdfExamData; shee
         </p>
       </div>
       <div className="pdf-questions-list">
-        {questions.map((q) => {
-          qNum++;
-          return q.question_type === 'objetiva' ? (
-            <ObjectiveQuestion key={q.id} q={q} number={qNum} showAnswer={false} />
-          ) : (
-            <DiscursiveQuestion key={q.id} q={q} number={qNum} showAnswer={false} />
-          );
-        })}
+        {objectiveQuestions.map((q, i) => (
+          <ObjectiveQuestion key={q.id} q={q} number={i + 1} showAnswer={false} />
+        ))}
       </div>
+      {discursiveQuestions.length > 0 && (
+        // Seção discursiva sempre começa em página nova: cada questão ocupa
+        // metade da página (2 por página, com pautas), então a primeira
+        // metade precisa coincidir com o topo de uma página A4.
+        <div className="pdf-questions-list pdf-discursive-section">
+          {discursiveQuestions.map((q, i) => (
+            <DiscursiveQuestion
+              key={q.id}
+              q={q}
+              number={objectiveQuestions.length + i + 1}
+              showAnswer={false}
+            />
+          ))}
+        </div>
+      )}
       </div>
     </>
   );

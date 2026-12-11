@@ -752,6 +752,67 @@
   height: 1px;
 }
 
+/* Discursivas na prova do aluno: CADA questão ocupa exatamente METADE de
+   uma página A4 impressa, com pautas (regra do professor, 2026-12-11).
+   A área útil da prova é 297mm − 16mm (topo) − 18mm (base) = 263mm
+   (@page em @media print); metade = 131,5mm. A seção começa em página
+   nova e os blocos de 131,5mm se empilham 2 por página, sem margem
+   entre eles. Número ímpar de discursivas: a última fica na metade de
+   cima da página final, metade de baixo em branco, sem página extra.
+   Enunciado longo só reduz as pautas visíveis (contêiner com overflow
+   cortado) — nunca vaza para a metade seguinte. */
+.pdf-discursive-section {
+  break-before: page;
+  page-break-before: always;
+}
+
+.pdf-discursive-half {
+  height: 131.5mm;
+  box-sizing: border-box;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+/* Metade de cima: respiro + linha tracejada marcando o meio da página.
+   Metade de baixo: respiro no topo, para o enunciado não colar no meio. */
+.pdf-discursive-half:nth-child(odd) {
+  padding-bottom: 4mm;
+  border-bottom: 1px dashed #aaa;
+}
+.pdf-discursive-half:nth-child(even) {
+  padding-top: 4mm;
+}
+
+.pdf-discursive-half .pdf-question-header,
+.pdf-discursive-half .pdf-q-content {
+  flex: none;
+}
+
+.pdf-discursive-half .pdf-q-content {
+  margin-bottom: 0;
+}
+
+/* Pautas: linhas a cada 8,5mm (confortável para escrita à mão),
+   preenchendo todo o restante da metade, na largura total do texto. */
+.pdf-discursive-half .pdf-answer-lines {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  margin-top: 2mm;
+  gap: 0;
+}
+
+.pdf-discursive-half .pdf-answer-line {
+  flex: 0 0 8.5mm;
+  height: 8.5mm;
+  box-sizing: border-box;
+  border-bottom: 1px solid #bbb;
+}
+
 .pdf-expected-answer {
   margin-top: 8px;
   padding: 8px 10px;
