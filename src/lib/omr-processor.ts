@@ -23,6 +23,13 @@
  */
 
 import jsQR from 'jsqr';
+import {
+  OMR_LAYOUTS,
+  OMR_ACCEPTED_VERSIONS,
+  omrVariantFromVersion,
+  type OmrSheetVariant,
+  type OmrVariantMode,
+} from '@/lib/omr-layout';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -68,6 +75,8 @@ export type OmrResult = {
   qrPayload: string | null;
   examId: string | null;
   cardVersion: string | null;
+  /** Variante da folha usada na leitura ('oficial' v2.0 ou 'celular' v3.0). */
+  sheetVariant: OmrSheetVariant | null;
   cornerMarkers: CornerMarkers;
   answers: OmrAnswer[];
   annotatedCanvas: HTMLCanvasElement | null;
@@ -413,7 +422,7 @@ function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: 
 
 type CvModule = Record<string, unknown>;
 
-function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMarkers {
+function findCornerMarkers(cv: CvModule, src: Record<string, unknown>, expectedMarkerMm = 10): CornerMarkers {
   const gray = new (cv as unknown as { Mat: new () => unknown }).Mat();
   const binary = new (cv as unknown as { Mat: new () => unknown }).Mat();
   const contours = new (cv as unknown as { MatVector: new () => unknown }).MatVector();
@@ -479,13 +488,15 @@ function findCornerMarkers(cv: CvModule, src: Record<string, unknown>): CornerMa
   };
 
   const corners: Record<string, { x: number; y: number }> = {};
-  // The real corner marker is a 10mm L-square. The QR code sits next to the
-  // top-right marker and its finder pattern (5mm) is almost as close to the
-  // corner — in a blurry photo the thin L-marker can fragment and the QR
-  // finder wins the "nearest candidate" race, distorting the warp in the
-  // top-right (top rows of the right table read blank/doubtful). Prefer
-  // candidates whose size matches the 10mm marker; fall back to nearest.
-  const expectedMarker = (10 / 210) * imgW;
+  // The real corner marker is a 10mm L-square on the official sheet and a
+  // 14mm L-square on the mobile-optimized sheet. The QR code sits next to
+  // the top-right marker and its finder pattern (5mm) is almost as close
+  // to the corner — in a blurry photo the thin L-marker can fragment and
+  // the QR finder wins the "nearest candidate" race, distorting the warp
+  // in the top-right (top rows of the right table read blank/doubtful).
+  // Prefer candidates whose size matches the expected marker; fall back
+  // to nearest.
+  const expectedMarker = (expectedMarkerMm / 210) * imgW;
   for (const pos of ['tl', 'tr', 'bl', 'br'] as const) {
     const region = cornerRegions[pos];
     const target = cornerTargets[pos];
@@ -567,36 +578,42 @@ function correctPerspective(
 // ─── Bubble detection (batched getImageData) ─────────────────────────────────
 
 const BUBBLE_LABELS = ['A', 'B', 'C', 'D', 'E'];
-const CARTAO_VERSION = '2.0';
-const COLS = 2;
 
-function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number): OmrAnswer[] {
+/** Pontuação para escolher entre duas geometrias no modo automático. */
+function scoreBubbleAnswers(answers: OmrAnswer[]): number {
+  let score = 0;
+  for (const a of answers) {
+    if (a.status === 'filled' || a.status === 'double') score += 2;
+    else if (a.status === 'doubtful') score += 1;
+  }
+  return score;
+}
+
+function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, variant: OmrSheetVariant = 'oficial'): OmrAnswer[] {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return [];
 
   const A4_W = canvas.width;
   const A4_H = canvas.height;
 
-  // Layout constants — measured from the official institutional model
-  // (Avaliacao_Estagio_Odontologia_Hospitalar_Gabarito_em_Primeiro.pdf, p.1)
-  // and matching ExamPdfDocument.tsx exactly: .omr-page padding 16mm/17,9mm,
-  // .omr-sheet-head 104mm → table top at 119,9mm; header row 7,9mm;
-  // data rows 10mm; tables 76mm wide with a 10mm gap; Nº column 12mm;
-  // bubbles 7mm, centered in their 12,8mm column; first bubble center
-  // at 132,8mm from the page top. The bubble center is the column center
-  // (spacing/2) and the row center (rowHeight/2) — not the bubble radius.
+  // Geometria da variante — ver src/lib/omr-layout.ts. A oficial reproduz
+  // o modelo institucional medido (margens 17,9mm, grade a 119,9mm,
+  // linhas 10mm, bolhas 7mm); a otimizada para celular usa bolhas 9mm,
+  // linhas 13mm e grade a 88mm. O centro da bolha é o centro da coluna
+  // (spacing/2) e o centro da linha (rowHeight/2) — não o raio da bolha.
+  const layout = OMR_LAYOUTS[variant];
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
 
-  const padLeft = mmToPx(17.9);
-  const tableTopY = mmToPx(119.9);
-  const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(7);
-  const bubbleSpacing = mmToPx(12.8);
-  const rowHeight = mmToPx(10);
-  const colGap = mmToPx(10);
-  const colWidth = mmToPx(76);
-  const qNumWidth = mmToPx(12);
-  const perCol = Math.ceil(objectiveCount / COLS);
+  const padLeft = mmToPx(layout.padLeftMm);
+  const tableTopY = mmToPx(layout.tableTopMm);
+  const headerHeight = mmToPx(layout.headerHeightMm);
+  const bubbleDiameter = mmToPx(layout.bubbleDiameterMm);
+  const bubbleSpacing = mmToPx(layout.bubbleSpacingMm);
+  const rowHeight = mmToPx(layout.rowHeightMm);
+  const colGap = mmToPx(layout.colGapMm);
+  const colWidth = mmToPx(layout.colWidthMm);
+  const qNumWidth = mmToPx(layout.qNumWidthMm);
+  const perCol = Math.ceil(objectiveCount / layout.cols);
 
   const effectiveRadius = Math.max(3, (bubbleDiameter / 2) * 0.7);
 
@@ -814,6 +831,7 @@ function drawAnnotations(
   sourceCanvas: HTMLCanvasElement,
   answers: OmrAnswer[],
   objectiveCount: number,
+  variant: OmrSheetVariant = 'oficial',
 ): HTMLCanvasElement {
   const annotated = document.createElement('canvas');
   annotated.width = sourceCanvas.width;
@@ -826,17 +844,18 @@ function drawAnnotations(
   const A4_W = annotated.width;
   const mmToPx = (mm: number) => (mm / 210) * A4_W;
 
-  // Mesma geometria do modelo oficial usada em detectBubbles (ver lá).
-  const padLeft = mmToPx(17.9);
-  const tableTopY = mmToPx(119.9);
-  const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(7);
-  const bubbleSpacing = mmToPx(12.8);
-  const rowHeight = mmToPx(10);
-  const colGap = mmToPx(10);
-  const colWidth = mmToPx(76);
-  const qNumWidth = mmToPx(12);
-  const perCol = Math.ceil(objectiveCount / COLS);
+  // Mesma geometria da variante usada em detectBubbles (ver lá).
+  const layout = OMR_LAYOUTS[variant];
+  const padLeft = mmToPx(layout.padLeftMm);
+  const tableTopY = mmToPx(layout.tableTopMm);
+  const headerHeight = mmToPx(layout.headerHeightMm);
+  const bubbleDiameter = mmToPx(layout.bubbleDiameterMm);
+  const bubbleSpacing = mmToPx(layout.bubbleSpacingMm);
+  const rowHeight = mmToPx(layout.rowHeightMm);
+  const colGap = mmToPx(layout.colGapMm);
+  const colWidth = mmToPx(layout.colWidthMm);
+  const qNumWidth = mmToPx(layout.qNumWidthMm);
+  const perCol = Math.ceil(objectiveCount / layout.cols);
 
   for (const ans of answers) {
     const col = Math.floor((ans.questionNumber - 1) / perCol);
@@ -884,6 +903,7 @@ export async function processAnswerCard(
   objectiveCount: number,
   onProgress?: ProgressCallback,
   shouldCancel?: ShouldCancel,
+  options?: { variant?: OmrVariantMode },
 ): Promise<OmrResult> {
   const warnings: string[] = [];
   const timings: Record<string, number> = {};
@@ -928,7 +948,7 @@ export async function processAnswerCard(
       return canvas;
     });
   } catch (err) {
-    return { success: false, qrPayload: null, examId: null, cardVersion: null, cornerMarkers: null, answers: [], annotatedCanvas: null, error: err instanceof Error ? err.message : 'Erro ao carregar imagem.', warnings };
+    return { success: false, qrPayload: null, examId: null, cardVersion: null, sheetVariant: null, cornerMarkers: null, answers: [], annotatedCanvas: null, error: err instanceof Error ? err.message : 'Erro ao carregar imagem.', warnings };
   }
 
   // 2. Detect QR code
@@ -936,9 +956,36 @@ export async function processAnswerCard(
   if (!qrResult.payload) {
     warnings.push('QR Code não detectado. O processamento continuará, mas a identificação automática do cartão não foi possível.');
   }
-  if (qrResult.version && qrResult.version !== CARTAO_VERSION) {
-    warnings.push(`Versão do cartão detectada: ${qrResult.version}. Este leitor espera versão ${CARTAO_VERSION}. Pode haver incompatibilidade de layout.`);
+  if (qrResult.version && !(OMR_ACCEPTED_VERSIONS as readonly string[]).includes(qrResult.version)) {
+    warnings.push(`Versão do cartão detectada: ${qrResult.version}. Este leitor espera versão ${OMR_ACCEPTED_VERSIONS.join(' ou ')}. Pode haver incompatibilidade de layout.`);
   }
+
+  // Variante da folha: explícita (página de correção) > versão do QR
+  // (2.0 oficial, 3.0 otimizada p/ celular) > tentativa dupla abaixo.
+  const explicitVariant = options?.variant && options.variant !== 'auto' ? options.variant : null;
+  const qrVariant = omrVariantFromVersion(qrResult.version);
+  const knownVariant = explicitVariant ?? qrVariant;
+  // Tamanho do marcador esperado na detecção de cantos (10mm oficial,
+  // 14mm otimizada); sem variante conhecida, 10mm — o filtro aceita
+  // 6–16mm, então o marcador de 14mm passa mesmo assim.
+  const expectedMarkerMm = knownVariant ? OMR_LAYOUTS[knownVariant].markerInnerMm : 10;
+
+  // Lê as bolhas com a geometria da variante certa. Sem QR (ou versão
+  // desconhecida), tenta as duas geometrias e fica com a que encontrou
+  // mais marcas — a geometria errada lê bolha preenchida como branco ou
+  // duvidosa. Empate fica com a oficial.
+  const resolveAndDetect = (canvas: HTMLCanvasElement): { variant: OmrSheetVariant; answers: OmrAnswer[] } => {
+    if (knownVariant) {
+      return { variant: knownVariant, answers: detectBubbles(canvas, objectiveCount, knownVariant) };
+    }
+    const officialAnswers = detectBubbles(canvas, objectiveCount, 'oficial');
+    const mobileAnswers = detectBubbles(canvas, objectiveCount, 'celular');
+    if (scoreBubbleAnswers(mobileAnswers) > scoreBubbleAnswers(officialAnswers)) {
+      warnings.push('QR não detectado: folha identificada como otimizada p/ celular pela posição das marcas.');
+      return { variant: 'celular', answers: mobileAnswers };
+    }
+    return { variant: 'oficial', answers: officialAnswers };
+  };
 
   // 3. Load OpenCV.js — with sub-stage progress and 15s timeout
   let cv: CvModule;
@@ -955,8 +1002,8 @@ export async function processAnswerCard(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'OpenCV.js não pôde ser carregado.';
     warnings.push(`OpenCV.js: ${errMsg} Prosseguindo com detecção simplificada (sem correção de perspectiva).`);
-    const answers = detectBubbles(procCanvas, objectiveCount);
-    const annotated = drawAnnotations(procCanvas, answers, objectiveCount);
+    const { variant, answers } = resolveAndDetect(procCanvas);
+    const annotated = drawAnnotations(procCanvas, answers, objectiveCount, variant);
     timings.total = performance.now() - totalStart;
     onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: timings.total });
     return {
@@ -964,6 +1011,7 @@ export async function processAnswerCard(
       qrPayload: qrResult.payload,
       examId: qrResult.examId,
       cardVersion: qrResult.version,
+      sheetVariant: variant,
       cornerMarkers: null,
       answers,
       annotatedCanvas: annotated,
@@ -975,13 +1023,13 @@ export async function processAnswerCard(
 
   // 4. OpenCV: find corner markers
   const src = (cv as unknown as { imread: (canvas: HTMLCanvasElement) => Record<string, unknown> }).imread(procCanvas);
-  const corners = await timed('corners', 'Detectando cartão', () => findCornerMarkers(cv, src));
+  const corners = await timed('corners', 'Detectando cartão', () => findCornerMarkers(cv, src, expectedMarkerMm));
 
   if (!corners) {
     warnings.push('Marcadores de canto não encontrados. Processando sem correção de perspectiva — a precisão pode ser reduzida.');
     (src as unknown as { delete: () => void }).delete();
-    const answers = detectBubbles(procCanvas, objectiveCount);
-    const annotated = drawAnnotations(procCanvas, answers, objectiveCount);
+    const { variant, answers } = resolveAndDetect(procCanvas);
+    const annotated = drawAnnotations(procCanvas, answers, objectiveCount, variant);
     timings.total = performance.now() - totalStart;
     onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: timings.total });
     return {
@@ -989,6 +1037,7 @@ export async function processAnswerCard(
       qrPayload: qrResult.payload,
       examId: qrResult.examId,
       cardVersion: qrResult.version,
+      sheetVariant: variant,
       cornerMarkers: null,
       answers,
       annotatedCanvas: annotated,
@@ -1014,10 +1063,10 @@ export async function processAnswerCard(
   }
 
   // 6. Detect bubbles (batched getImageData)
-  const answers = await timed('bubbles', 'Lendo respostas', () => detectBubbles(workingCanvas, objectiveCount));
+  const { variant, answers } = await timed('bubbles', 'Lendo respostas', () => resolveAndDetect(workingCanvas));
 
   // 7. Draw annotations
-  const annotated = await timed('annotation', 'Gerando visualização', () => drawAnnotations(workingCanvas, answers, objectiveCount));
+  const annotated = await timed('annotation', 'Gerando visualização', () => drawAnnotations(workingCanvas, answers, objectiveCount, variant));
 
   timings.total = performance.now() - totalStart;
   onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: timings.total });
@@ -1027,6 +1076,7 @@ export async function processAnswerCard(
     qrPayload: qrResult.payload,
     examId: qrResult.examId,
     cardVersion: qrResult.version,
+    sheetVariant: variant,
     cornerMarkers: corners,
     answers,
     annotatedCanvas: annotated,

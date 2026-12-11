@@ -17,9 +17,11 @@ import {
   generateTestCard,
   buildTestScenarios,
   compareResults,
+  expectedLabelForPattern,
   type TestScenario,
   type TestResult,
 } from '@/lib/omr-test-generator';
+import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
 import {
   Loader2,
   CheckCircle2,
@@ -45,11 +47,12 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
   const [currentIdx, setCurrentIdx] = useState(-1);
   const [results, setResults] = useState<TestResult[]>([]);
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null);
+  const [variant, setVariant] = useState<OmrSheetVariant>('celular');
   const containerRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   const scenarios = useCallback(
-    () => buildTestScenarios(objectiveCount),
-    [objectiveCount],
+    () => buildTestScenarios(objectiveCount, variant),
+    [objectiveCount, variant],
   )();
 
   const runAll = useCallback(async () => {
@@ -69,6 +72,7 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
         scenario.objectiveCount,
         scenario.fillPattern,
         scenario.distortion,
+        scenario.variant,
       );
 
       // Convert canvas to image element for the processor
@@ -79,7 +83,7 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
       // Run through the real OMR pipeline
       let omrResult: OmrResult;
       try {
-        omrResult = await processAnswerCard(img, scenario.objectiveCount, (prog) => setProgressLabel(prog.label));
+        omrResult = await processAnswerCard(img, scenario.objectiveCount, (prog) => setProgressLabel(prog.label), undefined, { variant: scenario.variant });
       } catch (err) {
         allResults.push({
           scenario,
@@ -164,10 +168,26 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
               Validação do Leitor OMR
             </h2>
             <p className="text-sm text-navy-500">
-              {totalTests} cenários de teste com cartões-resposta sintéticos v1.0
+              {totalTests} cenários de teste com cartões-resposta sintéticos — {OMR_VARIANT_LABELS[variant]}
+              {variant === 'celular' ? ' (v3.0, bolhas 9mm)' : ' (v2.0, bolhas 7mm)'}
             </p>
           </div>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-lg border border-navy-200 p-1" role="group" aria-label="Variante da folha">
+              {(['oficial', 'celular'] as const).map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => { setVariant(v); setResults([]); }}
+                  disabled={running}
+                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
+                    variant === v ? 'bg-teal-600 text-white' : 'text-navy-600 hover:bg-navy-50'
+                  }`}
+                >
+                  {OMR_VARIANT_LABELS[v]}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={onClose}
@@ -344,13 +364,13 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
                             <tbody className="divide-y divide-navy-50">
                               {result.answers.map((ans) => {
                                 const expectedRaw = result.expectedAnswers[ans.questionNumber] ?? null;
-                                const expectedLabel = expectedRaw && expectedRaw.includes('+')
+                                const { label: expectedLabel, double } = expectedLabelForPattern(expectedRaw);
+                                const expectedDisplay = double
                                   ? `${expectedRaw} (dupla)`
-                                  : expectedRaw ?? '—';
-                                const isMatch = (() => {
-                                  const exp = expectedRaw && expectedRaw.includes('+') ? null : expectedRaw;
-                                  return ans.selectedLabel === exp;
-                                })();
+                                  : expectedLabel ?? '—';
+                                const isMatch = double
+                                  ? ans.status === 'double'
+                                  : ans.selectedLabel === expectedLabel;
 
                                 return (
                                   <tr key={ans.questionNumber} className={isMatch ? '' : 'bg-amber-50/50'}>
@@ -358,7 +378,7 @@ export function OmrValidationPanel({ objectiveCount, onClose }: Props) {
                                       {ans.questionNumber.toString().padStart(2, '0')}
                                     </td>
                                     <td className="px-2 py-1.5 text-center font-mono text-navy-700">
-                                      {expectedLabel}
+                                      {expectedDisplay}
                                     </td>
                                     <td className="px-2 py-1.5 text-center font-mono font-bold">
                                       <span className={

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<title>OMR Variant Harness — OdontoProvas IA</title>
+<!--
+  Página de teste headless do leitor OMR por variante de folha.
+  Servida pelo `vite dev` (não pelo build): importa os módulos reais
+  de /src (gerador de cartões, processador e cliente do worker).
+
+  Uso: /omr-variant-test.html?variant=celular&paths=both
+    variant: oficial | celular (padrão: celular)
+    paths:   processor | worker | both (padrão: both)
+
+  Pré-carrega o OpenCV local (/opencv.js) com o atributo data-opencv
+  para o processador usá-lo em vez de baixar do CDN.
+  Ao terminar, expõe window.__omrResults e window.__testComplete = true.
+-->
+<script src="/opencv.js" data-opencv="true"></script>
+<style>
+  body { font-family: monospace; background: #fff; color: #111; padding: 16px; }
+  #log { white-space: pre-wrap; font-size: 12px; }
+</style>
+</head>
+<body>
+<pre id="log">OMR variant harness — iniciando…</pre>
+<script type="module">
+import { generateTestCard, buildTestScenarios, compareResults } from '/src/lib/omr-test-generator.ts';
+import { processAnswerCard } from '/src/lib/omr-processor.ts';
+import { processViaWorker, workerResultToOmrResult } from '/src/lib/omr-worker-client.ts';
+
+const logEl = document.getElementById('log');
+function log(msg) {
+  logEl.textContent += '\n' + msg;
+}
+
+const params = new URLSearchParams(location.search);
+const variant = params.get('variant') === 'oficial' ? 'oficial' : 'celular';
+const paths = (params.get('paths') || 'both').split(',').filter((p) => ['processor', 'worker'].includes(p));
+const runPaths = paths.length > 0 ? paths : ['processor', 'worker'];
+
+const scenarios = buildTestScenarios(20, variant);
+const results = [];
+
+async function canvasToImage(canvas) {
+  const img = new Image();
+  img.src = canvas.toDataURL('image/png');
+  await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('falha ao carregar imagem do cartão')); });
+  return img;
+}
+
+for (const sc of scenarios) {
+  const entry = { id: sc.id, name: sc.name, variant, paths: {} };
+  for (const path of runPaths) {
+    const started = performance.now();
+    try {
+      const canvas = generateTestCard(sc.examId, sc.objectiveCount, sc.fillPattern, sc.distortion, sc.variant);
+      let omr;
+      if (path === 'processor') {
+        const img = await canvasToImage(canvas);
+        omr = await processAnswerCard(img, sc.objectiveCount, undefined, undefined, { variant: sc.variant });
+      } else {
+        const ctx = canvas.getContext('2d');
+        const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const wr = await processViaWorker(imageData, sc.objectiveCount, undefined, sc.variant);
+        omr = workerResultToOmrResult(wr);
+      }
+      const mismatches = compareResults(omr.answers, sc.fillPattern);
+      entry.paths[path] = {
+        success: omr.success,
+        mismatches,
+        qr: omr.qrPayload,
+        sheetVariant: omr.sheetVariant ?? null,
+        warnings: omr.warnings ?? [],
+        error: omr.error ?? null,
+        durationMs: Math.round(performance.now() - started),
+        pass: omr.success && mismatches.length === 0,
+      };
+    } catch (e) {
+      entry.paths[path] = {
+        success: false,
+        pass: false,
+        error: String(e && e.message ? e.message : e),
+        durationMs: Math.round(performance.now() - started),
+      };
+    }
+  }
+  results.push(entry);
+  log(`${entry.id}: ${JSON.stringify(entry.paths)}`);
+}
+
+window.__omrResults = { variant, results };
+window.__testComplete = true;
+log('DONE');
+</script>
+</body>
+</html>

@@ -30,8 +30,35 @@
 
 const JSQR_URLS = ['/jsQR.js', 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'];
 const BUBBLE_LABELS = ['A', 'B', 'C', 'D', 'E'];
-const CARTAO_VERSION = '2.0';
-const COLS = 2;
+const CARTAO_VERSIONS = ['2.0', '3.0'];
+
+// Geometria das folhas — cópia em JS de src/lib/omr-layout.ts (a mesma
+// tabela do processador principal). Manter os dois sincronizados; o
+// harness valida o acordo entre eles.
+// 'oficial' (v2.0): folha institucional — NÃO alterar.
+// 'celular' (v3.0): folha otimizada para leitura pelo celular — bolhas
+// 9mm, linhas 13mm, grade a 88mm, marcadores em L de 14mm (centro do
+// quadrado a 13/14mm da borda, igual à oficial).
+const LAYOUTS = {
+  oficial: { version: '2.0', padLeftMm: 17.9, tableTopMm: 119.9, headerHeightMm: 7.9, bubbleDiameterMm: 7, bubbleSpacingMm: 12.8, rowHeightMm: 10, colGapMm: 10, colWidthMm: 76, qNumWidthMm: 12, markerInnerMm: 10, cols: 2 },
+  celular: { version: '3.0', padLeftMm: 12, tableTopMm: 88, headerHeightMm: 9, bubbleDiameterMm: 9, bubbleSpacingMm: 14, rowHeightMm: 13, colGapMm: 12, colWidthMm: 85, qNumWidthMm: 15, markerInnerMm: 14, cols: 2 },
+};
+
+function variantFromVersion(version) {
+  if (version === '3.0') return 'celular';
+  if (version === '2.0') return 'oficial';
+  return null;
+}
+
+// Pontuação para escolher entre duas geometrias no modo automático.
+function scoreBubbleAnswers(answers) {
+  let score = 0;
+  for (const a of answers) {
+    if (a.status === 'filled' || a.status === 'double') score += 2;
+    else if (a.status === 'doubtful') score += 1;
+  }
+  return score;
+}
 
 let jsqrReady = null;
 let opencvWorker = null;
@@ -75,7 +102,7 @@ function initOpenCVWorker() {
   return opencvWorkerReady;
 }
 
-function processWithOpenCV(imageData, returnDiagnostics) {
+function processWithOpenCV(imageData, returnDiagnostics, markerMm) {
   return new Promise((resolve, reject) => {
     if (!opencvWorker) { reject(new Error('OpenCV worker not initialized')); return; }
     const timeout = setTimeout(() => reject(new Error('OpenCV processing timeout (30s)')), 30000);
@@ -85,7 +112,7 @@ function processWithOpenCV(imageData, returnDiagnostics) {
     };
     opencvWorker.addEventListener('message', handler);
     const copy = new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
-    opencvWorker.postMessage({ type: 'process', imageData: copy, returnDiagnostics: !!returnDiagnostics }, [copy.data.buffer]);
+    opencvWorker.postMessage({ type: 'process', imageData: copy, returnDiagnostics: !!returnDiagnostics, markerMm: markerMm || 10 }, [copy.data.buffer]);
   });
 }
 
@@ -96,10 +123,11 @@ function detectQRInWorker(imageData, jsqrFn) {
   const mmToPx = (mm) => (mm / 210) * w;
 
   // QR is in the top-right of the sheet header: 30mm square, right edge at
-  // the content right edge (210 - 17.9mm), top at 6mm. Add margin to catch
-  // it even with slight perspective/rotation.
+  // the content right edge (210 - 17.9mm), top at 22mm. The margin (12mm)
+  // covers the QR even with slight perspective/rotation — and the same
+  // absolute QR position is used by both sheet variants.
   const qrSize = mmToPx(30);
-  const margin = Math.round(mmToPx(10));
+  const margin = Math.round(mmToPx(12));
   const qrX = Math.max(0, Math.round(w - mmToPx(17.9) - qrSize - margin));
   const qrY = 0;
   const qrW = Math.min(w - qrX, Math.round(qrSize + margin * 2));
@@ -329,26 +357,26 @@ function upscaleImage(imageData, factor) {
 // Measures darkness relative to the local background, recognizing pencil 2B
 // and pen marks that may have brightness 100-160.
 
-function detectBubblesInWorker(imageData, objectiveCount) {
+function detectBubblesInWorker(imageData, objectiveCount, variant) {
+  variant = variant || 'oficial';
+  const layout = LAYOUTS[variant] || LAYOUTS.oficial;
   const A4_W = imageData.width;
   const A4_H = imageData.height;
   const mmToPx = (mm) => (mm / 210) * A4_W;
-  // Layout constants — measured from the official institutional model
-  // (same as omr-processor.ts): side margins 17.9mm, table top 119.9mm,
-  // header row 7.9mm, data rows 10mm, tables 76mm wide with a 10mm gap,
-  // Nº column 12mm, bubbles 7mm centered in their 12.8mm column.
-  // The bubble center is the column center (spacing/2) and the row center
-  // (rowHeight/2) — not the bubble radius.
-  const padLeft = mmToPx(17.9);
-  const tableTopY = mmToPx(119.9);
-  const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(7);
-  const bubbleSpacing = mmToPx(12.8);
-  const rowHeight = mmToPx(10);
-  const colGap = mmToPx(10);
-  const colWidth = mmToPx(76);
-  const qNumWidth = mmToPx(12);
-  const perCol = Math.ceil(objectiveCount / COLS);
+  // Geometria da variante — ver LAYOUTS no topo (cópia de
+  // src/lib/omr-layout.ts). A oficial reproduz o modelo institucional; a
+  // otimizada usa bolhas 9mm e grade a 88mm. O centro da bolha é o centro
+  // da coluna (spacing/2) e o centro da linha (rowHeight/2).
+  const padLeft = mmToPx(layout.padLeftMm);
+  const tableTopY = mmToPx(layout.tableTopMm);
+  const headerHeight = mmToPx(layout.headerHeightMm);
+  const bubbleDiameter = mmToPx(layout.bubbleDiameterMm);
+  const bubbleSpacing = mmToPx(layout.bubbleSpacingMm);
+  const rowHeight = mmToPx(layout.rowHeightMm);
+  const colGap = mmToPx(layout.colGapMm);
+  const colWidth = mmToPx(layout.colWidthMm);
+  const qNumWidth = mmToPx(layout.qNumWidthMm);
+  const perCol = Math.ceil(objectiveCount / layout.cols);
   const answers = [];
 
   for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
@@ -464,19 +492,21 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
 }
 
 // ─── Annotation drawing ────────────────────────────────────────────────────────
-function drawAnnotationsInWorker(imageData, answers, objectiveCount) {
+function drawAnnotationsInWorker(imageData, answers, objectiveCount, variant) {
+  variant = variant || 'oficial';
+  const layout = LAYOUTS[variant] || LAYOUTS.oficial;
   const A4_W = imageData.width, A4_H = imageData.height;
   const annotated = new ImageData(new Uint8ClampedArray(imageData.data), A4_W, A4_H);
   const data = annotated.data;
   const mmToPx = (mm) => (mm / 210) * A4_W;
-  // Same measured model geometry as detectBubblesInWorker above.
-  const padLeft = mmToPx(17.9);
-  const tableTopY = mmToPx(119.9);
-  const headerHeight = mmToPx(7.9);
-  const bubbleDiameter = mmToPx(7), bubbleSpacing = mmToPx(12.8), rowHeight = mmToPx(10), colGap = mmToPx(10);
-  const colWidth = mmToPx(76);
-  const qNumWidth = mmToPx(12);
-  const perCol = Math.ceil(objectiveCount / COLS);
+  // Same variant geometry as detectBubblesInWorker above.
+  const padLeft = mmToPx(layout.padLeftMm);
+  const tableTopY = mmToPx(layout.tableTopMm);
+  const headerHeight = mmToPx(layout.headerHeightMm);
+  const bubbleDiameter = mmToPx(layout.bubbleDiameterMm), bubbleSpacing = mmToPx(layout.bubbleSpacingMm), rowHeight = mmToPx(layout.rowHeightMm), colGap = mmToPx(layout.colGapMm);
+  const colWidth = mmToPx(layout.colWidthMm);
+  const qNumWidth = mmToPx(layout.qNumWidthMm);
+  const perCol = Math.ceil(objectiveCount / layout.cols);
   function drawCircle(cx, cy, radius, r, g, b, alpha) {
     const rSq = radius * radius;
     const x0 = Math.max(0, Math.floor(cx - radius)), y0 = Math.max(0, Math.floor(cy - radius));
@@ -540,8 +570,27 @@ self.onmessage = function (e) {
   if (msg.type !== 'process') return;
   cancelRequested = false;
   const { imageData, objectiveCount, returnDiagnostics } = msg;
+  // Variante da folha: 'oficial' | 'celular' | 'auto' (padrão). Em 'auto',
+  // a versão do QR decide (2.0 oficial, 3.0 otimizada); sem QR, tentam-se
+  // as duas geometrias e fica a que encontrou mais marcas.
+  const requestedVariant = msg.variant || 'auto';
   const warnings = [];
   const sendProgress = (step, label) => self.postMessage({ type: 'progress', step, label });
+
+  // Lê as bolhas com a geometria da variante resolvida (ou tentativa
+  // dupla quando a variante é desconhecida). Devolve variante + respostas.
+  function readBubbles(img, knownVariant) {
+    if (knownVariant) {
+      return { variant: knownVariant, answers: detectBubblesInWorker(img, objectiveCount, knownVariant) };
+    }
+    const officialAnswers = detectBubblesInWorker(img, objectiveCount, 'oficial');
+    const mobileAnswers = detectBubblesInWorker(img, objectiveCount, 'celular');
+    if (scoreBubbleAnswers(mobileAnswers) > scoreBubbleAnswers(officialAnswers)) {
+      warnings.push('QR não detectado: folha identificada como otimizada p/ celular pela posição das marcas.');
+      return { variant: 'celular', answers: mobileAnswers };
+    }
+    return { variant: 'oficial', answers: officialAnswers };
+  }
 
   (async () => {
     try {
@@ -560,11 +609,19 @@ self.onmessage = function (e) {
         }
       } catch (err) { warnings.push('jsQR: ' + (err.message || err)); }
 
-      if (qrResult.version && qrResult.version !== CARTAO_VERSION) {
-        warnings.push('Versão do cartão: ' + qrResult.version + ' (esperada: ' + CARTAO_VERSION + ').');
+      if (qrResult.version && CARTAO_VERSIONS.indexOf(qrResult.version) === -1) {
+        warnings.push('Versão do cartão: ' + qrResult.version + ' (esperada: ' + CARTAO_VERSIONS.join(' ou ') + ').');
       }
 
       if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
+
+      // Variante conhecida até aqui: explícita > versão do QR. O tamanho
+      // do marcador vai para o loader do OpenCV (10mm oficial, 14mm
+      // otimizada); sem variante conhecida, 10mm — o filtro aceita 6–16mm.
+      const explicitVariant = (requestedVariant === 'oficial' || requestedVariant === 'celular') ? requestedVariant : null;
+      const qrVariant = variantFromVersion(qrResult.version);
+      const knownVariant = explicitVariant || qrVariant;
+      const markerMm = knownVariant ? LAYOUTS[knownVariant].markerInnerMm : 10;
 
       // OpenCV perspective correction
       let workingImageData = imageData;
@@ -576,7 +633,7 @@ self.onmessage = function (e) {
         sendProgress('opencv_init', 'Inicializando WASM');
         if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
         sendProgress('corners', 'Identificando marcadores');
-        const openCVResult = await processWithOpenCV(imageData, returnDiagnostics);
+        const openCVResult = await processWithOpenCV(imageData, returnDiagnostics, markerMm);
         cornerMarkers = openCVResult.cornerMarkers;
         cornerDiagnostics = openCVResult.diagnostics || null;
         if (cornerMarkers) {
@@ -611,14 +668,16 @@ self.onmessage = function (e) {
       if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
 
       sendProgress('bubbles', 'Lendo bolhas');
-      let answers, usedImage;
+      let readResult, usedImage;
       if (workingImageData !== imageData) {
-        answers = detectBubblesInWorker(workingImageData, objectiveCount);
+        readResult = readBubbles(workingImageData, knownVariant);
         usedImage = 'corrected';
       } else {
-        answers = detectBubblesInWorker(imageData, objectiveCount);
+        readResult = readBubbles(imageData, knownVariant);
         usedImage = 'original';
       }
+      let answers = readResult.answers;
+      let sheetVariant = readResult.variant;
 
       // Fallback: if most answers came out blank, the photo is probably
       // noisy (screen moiré, glare, sensor noise) — retry the fill sampling
@@ -629,7 +688,7 @@ self.onmessage = function (e) {
         sendProgress('bubbles_retry', 'Foto com ruído — tentando leitura com suavização');
         const blurredWorking = blurImage(workingImageData);
         if (blurredWorking) {
-          const retryAnswers = detectBubblesInWorker(blurredWorking, objectiveCount);
+          const retryAnswers = detectBubblesInWorker(blurredWorking, objectiveCount, sheetVariant);
           const retryBlanks = retryAnswers.filter((a) => a.status === 'blank').length;
           if (retryBlanks < blankCount) {
             answers = retryAnswers;
@@ -642,14 +701,14 @@ self.onmessage = function (e) {
 
       sendProgress('annotation', 'Gerando visualização');
       const annotateImage = (usedImage === 'corrected') ? workingImageData : imageData;
-      const annotatedImageData = drawAnnotationsInWorker(annotateImage, answers, objectiveCount);
+      const annotatedImageData = drawAnnotationsInWorker(annotateImage, answers, objectiveCount, sheetVariant);
 
       sendProgress('done', 'Concluído');
       warnings.push('Bubble detection used: ' + usedImage + ' image');
       self.postMessage({
         type: 'result', success: true, answers, warnings,
         qrPayload: qrResult.payload, examId: qrResult.examId, cardVersion: qrResult.version,
-        cornerMarkers, annotatedImageData, cornerDiagnostics,
+        sheetVariant, cornerMarkers, annotatedImageData, cornerDiagnostics,
       }, [annotatedImageData.data.buffer]);
     } catch (err) {
       self.postMessage({ type: 'error', message: err.message || String(err) });

@@ -23,6 +23,7 @@ import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
 import { OmrPhysicalTestPanel } from '@/components/OmrPhysicalTestPanel';
 import { OmrLiveReader, type DiscursiveGrade } from '@/components/OmrLiveReader';
+import { OMR_VARIANT_LABELS, type OmrVariantMode } from '@/lib/omr-layout';
 import type { Exam, Student, AnswerCard } from '@/types/database';
 import {
   Camera,
@@ -54,6 +55,17 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [validationMode, setValidationMode] = useState(false);
   const [physicalTestMode, setPhysicalTestMode] = useState(false);
   const [liveReaderMode, setLiveReaderMode] = useState(false);
+  // Variante da folha a ler: 'auto' detecta pela versão do QR (2.0 oficial
+  // / 3.0 otimizada); forçar 'oficial'/'celular' só se a detecção falhar.
+  // Salva no navegador para as próximas correções.
+  const [sheetVariant, setSheetVariant] = useState<OmrVariantMode>(() => {
+    try {
+      const saved = localStorage.getItem('omr_correction_variant');
+      return saved === 'oficial' || saved === 'celular' ? saved : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
   const [phase, setPhase] = useState<Phase>('select');
   const [exams, setExams] = useState<Exam[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
@@ -97,6 +109,15 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  // Guarda a variante escolhida para a correção no navegador.
+  useEffect(() => {
+    try {
+      localStorage.setItem('omr_correction_variant', sheetVariant);
+    } catch {
+      // Armazenamento indisponível — a escolha vale só nesta sessão.
+    }
+  }, [sheetVariant]);
 
   // Auto-open card generator when navigated with initialCardExamId
   useEffect(() => {
@@ -459,6 +480,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           }
         },
         () => cancelRef.current,
+        sheetVariant,
       );
       setOmrResult(result);
 
@@ -779,6 +801,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           examName={exams.find((e) => e.id === selectedExamId)?.name ?? 'Avaliação'}
           onConfirm={handleLiveConfirm}
           onClose={() => setLiveReaderMode(false)}
+          sheetVariant={sheetVariant}
           discursiveQuestions={discursiveQuestions.map((q, i) => ({
             id: q.id,
             number: objectiveCount + i + 1,
@@ -886,6 +909,36 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           Leituras sem dúvidas são registradas automaticamente; só as questões duvidosas ou com
           marcação dupla pedem sua revisão antes do registro — e todo cartão registrado pode
           ser revisado depois.
+        </span>
+      </div>
+
+      {/* Variante da folha — o leitor detecta sozinho pela versão do QR;
+          só force uma variante se a detecção falhar. */}
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-navy-100 bg-navy-50/50 px-4 py-3">
+        <ScanLine size={16} className="shrink-0 text-teal-600" />
+        <span className="text-xs font-medium text-navy-700">Folha a ler:</span>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Variante da folha a ler">
+          {(['auto', 'oficial', 'celular'] as const).map((v) => (
+            <button
+              key={v}
+              type="button"
+              onClick={() => setSheetVariant(v)}
+              className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                sheetVariant === v
+                  ? 'border-teal-500 bg-teal-50 text-teal-800'
+                  : 'border-navy-200 bg-white text-navy-600 hover:border-teal-300'
+              }`}
+            >
+              {v === 'auto' ? 'Automática (pelo QR)' : OMR_VARIANT_LABELS[v]}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs text-navy-500">
+          {sheetVariant === 'auto'
+            ? 'O leitor identifica a folha pela versão do QR (2.0 oficial, 3.0 otimizada).'
+            : sheetVariant === 'celular'
+              ? 'Lendo a folha otimizada (v3.0) — bolhas de 9mm. Na leitura ao vivo, alinhe a moldura preta com o quadro.'
+              : 'Lendo a folha oficial (v2.0).'}
         </span>
       </div>
 

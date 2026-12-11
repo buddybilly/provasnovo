@@ -11,12 +11,16 @@
 
 import QRCode from 'qrcode-generator';
 import type { OmrAnswer } from '@/lib/omr-processor';
+import { OMR_LAYOUTS, type OmrSheetVariant } from '@/lib/omr-layout';
 
 // ─── Layout constants (must match omr-processor.ts exactly) ──────────────────
-// Measured from the official institutional model (p. 1): side margins 17,9mm,
-// table top at 119,9mm (first data row top 127,8mm), header 7,9mm, rows 10mm,
-// tables 76mm wide with a 10mm gap, Nº column 12mm, bubbles 7mm centered in
-// their 12,8mm column (first bubble center 132,8mm from the page top).
+// A geometria vive em src/lib/omr-layout.ts (OMR_LAYOUTS) — a oficial
+// reproduz o modelo institucional (margens 17,9mm, grade a 119,9mm,
+// linhas 10mm, bolhas 7mm) e a otimizada p/ celular usa bolhas 9mm,
+// linhas 13mm e grade a 88mm. Os valores abaixo são calculados por
+// variante dentro de generateTestCard; o gerador desenha o QR na mesma
+// posição absoluta das folhas impressas (topo 22mm, borda direita a
+// 17,9mm da folha) nas duas variantes.
 
 const A4_W_MM = 210;
 const A4_H_MM = 297;
@@ -26,25 +30,11 @@ const MM_TO_PX = (mm: number) => Math.round((mm / 25.4) * DPI);
 const PAGE_W = MM_TO_PX(A4_W_MM); // 1240
 const PAGE_H = MM_TO_PX(A4_H_MM); // 1754
 
-const PAD_LEFT = MM_TO_PX(17.9);
-const PAD_TOP = MM_TO_PX(16);
-const GRID_TOP_OFFSET = MM_TO_PX(111.8);
-const BUBBLE_D = MM_TO_PX(7);
-const BUBBLE_SPACING = MM_TO_PX(12.8);
-const ROW_HEIGHT = MM_TO_PX(10);
-const COL_GAP = MM_TO_PX(10);
-const COL_WIDTH = MM_TO_PX(76);
-const QNUM_WIDTH = MM_TO_PX(12);
-const BUBBLE_GAP_PX = 0;
-
-const CORNER_SIZE = MM_TO_PX(16);
-const CORNER_OFFSET_X = MM_TO_PX(5);
-const CORNER_OFFSET_Y = MM_TO_PX(6);
-const CORNER_INNER_OFFSET = MM_TO_PX(3);
-const CORNER_INNER_SIZE = MM_TO_PX(10);
-
 const QR_SIZE_MM = 30;
 const QR_PX = MM_TO_PX(QR_SIZE_MM);
+// Posição absoluta do QR nas folhas impressas (igual nas 2 variantes).
+const QR_X = MM_TO_PX(210 - 17.9 - QR_SIZE_MM);
+const QR_Y = MM_TO_PX(22);
 
 const LABELS = ['A', 'B', 'C', 'D', 'E'];
 
@@ -72,6 +62,7 @@ export type TestScenario = {
   fillPattern: FillPattern;
   distortion: Distortion;
   expectedQr: boolean;
+  variant: OmrSheetVariant;
 };
 
 export type TestResult = {
@@ -113,28 +104,83 @@ function drawQrCode(ctx: CanvasRenderingContext2D, x: number, y: number, size: n
   }
 }
 
+/** Geometria de desenho do cartão (por variante), em px a 150 DPI. */
+type CardGeometry = {
+  padLeft: number;
+  padTop: number;
+  gridTopOffset: number;
+  bubbleD: number;
+  bubbleSpacing: number;
+  rowHeight: number;
+  colGap: number;
+  colWidth: number;
+  qNumWidth: number;
+  cornerSize: number;
+  cornerOffsetX: number;
+  cornerOffsetY: number;
+  cornerInnerOffset: number;
+  cornerInnerSize: number;
+  cornerBarW: number;
+  /** Distância do topo até a barra de identificação (mm→px). */
+  idBarOffset: number;
+  /** Altura da linha do rodapé a partir do fim da página (mm→px). */
+  footerFromBottom: number;
+};
+
+function geometryForVariant(variant: OmrSheetVariant): CardGeometry {
+  const layout = OMR_LAYOUTS[variant];
+  // Cabeçalho oficial: 104mm; otimizada: 74mm — os blocos de
+  // identificação/instruções do gerador são compactados na variante
+  // celular para terminarem antes da grade (97mm).
+  const padTopMm = variant === 'celular' ? 14 : 16;
+  return {
+    padLeft: MM_TO_PX(layout.padLeftMm),
+    padTop: MM_TO_PX(padTopMm),
+    gridTopOffset: MM_TO_PX(layout.tableTopMm + layout.headerHeightMm - padTopMm),
+    bubbleD: MM_TO_PX(layout.bubbleDiameterMm),
+    bubbleSpacing: MM_TO_PX(layout.bubbleSpacingMm),
+    rowHeight: MM_TO_PX(layout.rowHeightMm),
+    colGap: MM_TO_PX(layout.colGapMm),
+    colWidth: MM_TO_PX(layout.colWidthMm),
+    qNumWidth: MM_TO_PX(layout.qNumWidthMm),
+    // Marcadores: caixa 16mm a (5,6)mm na oficial; 20mm a (3,4)mm na
+    // otimizada — o centro do quadrado interno fica a 13/14mm da borda
+    // nas duas (ver omr-layout.ts). Inferiores ancorados a 273mm do
+    // topo na otimizada (caixa de 20mm termina a 293mm).
+    cornerSize: MM_TO_PX(variant === 'celular' ? 20 : 16),
+    cornerOffsetX: MM_TO_PX(variant === 'celular' ? 3 : 5),
+    cornerOffsetY: MM_TO_PX(variant === 'celular' ? 4 : 6),
+    cornerInnerOffset: MM_TO_PX(3),
+    cornerInnerSize: MM_TO_PX(layout.markerInnerMm),
+    cornerBarW: variant === 'celular' ? 4 : 3,
+    idBarOffset: MM_TO_PX(variant === 'celular' ? 20 : 35),
+    footerFromBottom: MM_TO_PX(variant === 'celular' ? 24 : 20),
+  };
+}
+
 // ─── Corner marker rendering ─────────────────────────────────────────────────
 
 function drawCornerMarker(
   ctx: CanvasRenderingContext2D,
   position: 'tl' | 'tr' | 'bl' | 'br',
+  g: CardGeometry,
 ) {
   const w = PAGE_W;
   const h = PAGE_H;
-  const cs = CORNER_SIZE;
-  const inner = CORNER_INNER_SIZE;
-  const off = CORNER_INNER_OFFSET;
+  const cs = g.cornerSize;
+  const inner = g.cornerInnerSize;
+  const off = g.cornerInnerOffset;
 
-  let x = CORNER_OFFSET_X;
-  let y = CORNER_OFFSET_Y;
-  if (position === 'tr') { x = w - CORNER_OFFSET_X - cs; }
-  if (position === 'bl') { y = h - CORNER_OFFSET_Y - cs; }
-  if (position === 'br') { x = w - CORNER_OFFSET_X - cs; y = h - CORNER_OFFSET_Y - cs; }
+  let x = g.cornerOffsetX;
+  let y = g.cornerOffsetY;
+  if (position === 'tr') { x = w - g.cornerOffsetX - cs; }
+  if (position === 'bl') { y = h - g.cornerOffsetY - cs; }
+  if (position === 'br') { x = w - g.cornerOffsetX - cs; y = h - g.cornerOffsetY - cs; }
 
-  // Draw L-shaped border (matching CSS omr-corner-inner, 3px thick so the
-  // marker survives blurry photos instead of fragmenting)
+  // Draw L-shaped border (matching CSS omr-corner-inner / omr-m-corner-inner,
+  // 3px oficial e 4px otimizada, para o marcador sobreviver a foto desfocada)
   ctx.strokeStyle = '#000';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = g.cornerBarW;
   ctx.beginPath();
 
   // Each corner has two sides of the square drawn
@@ -171,7 +217,7 @@ function drawCornerMarker(
   // Also draw as filled black rectangles for better OpenCV detection
   // Draw a solid L-shape
   ctx.fillStyle = '#000';
-  const barW = 2;
+  const barW = g.cornerBarW;
   if (position === 'tl') {
     ctx.fillRect(ix, iy, is, barW); // top bar
     ctx.fillRect(ix, iy, barW, is); // left bar
@@ -210,10 +256,13 @@ function drawBubble(
     ctx.arc(cx, cy, radius - 1, 0, Math.PI * 2);
     ctx.fill();
   } else if (fillType === 'partial') {
-    // Fill ~50% of the bubble
+    // Marca leve (lápis/borrão): disco sólido de raio 0,45R — mede ~0,41
+    // no disco de amostra 0,7R do leitor, dentro da banda de marca leve
+    // (0,30–0,45) e abaixo do limiar de segunda marca (0,50), para que um
+    // borrão ao lado de uma marca forte não vire "dupla".
     ctx.fillStyle = '#000';
     ctx.beginPath();
-    ctx.arc(cx, cy, (radius - 1) * 0.6, 0, Math.PI * 2);
+    ctx.arc(cx, cy, (radius - 1) * 0.45, 0, Math.PI * 2);
     ctx.fill();
   } else if (fillType === 'crossed') {
     ctx.strokeStyle = '#000';
@@ -249,7 +298,10 @@ export function generateTestCard(
   objectiveCount: number,
   fillPattern: FillPattern,
   distortion: Distortion = {},
+  variant: OmrSheetVariant = 'oficial',
 ): HTMLCanvasElement {
+  const g = geometryForVariant(variant);
+  const layout = OMR_LAYOUTS[variant];
   const canvas = document.createElement('canvas');
   canvas.width = PAGE_W;
   canvas.height = PAGE_H;
@@ -257,16 +309,25 @@ export function generateTestCard(
   ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, PAGE_W, PAGE_H);
 
-  // Corner markers
-  drawCornerMarker(ctx, 'tl');
-  drawCornerMarker(ctx, 'tr');
-  drawCornerMarker(ctx, 'bl');
-  drawCornerMarker(ctx, 'br');
+  // Moldura de enquadramento da folha otimizada (borda preta a 11mm da
+  // borda da folha — não toca os marcadores nem as bolhas).
+  if (variant === 'celular') {
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(MM_TO_PX(11), MM_TO_PX(11), PAGE_W - 2 * MM_TO_PX(11), PAGE_H - 2 * MM_TO_PX(11));
+  }
 
-  // QR Code
-  const qrPayload = `ODONTOPROVAS|exam=${examId}|v=2.0`;
-  const qrX = PAGE_W - PAD_LEFT - QR_PX - MM_TO_PX(2);
-  const qrY = PAD_TOP;
+  // Corner markers
+  drawCornerMarker(ctx, 'tl', g);
+  drawCornerMarker(ctx, 'tr', g);
+  drawCornerMarker(ctx, 'bl', g);
+  drawCornerMarker(ctx, 'br', g);
+
+  // QR Code — mesma posição absoluta nas duas variantes (topo 22mm,
+  // borda direita a 17,9mm da folha); só a versão muda (2.0 / 3.0).
+  const qrPayload = `ODONTOPROVAS|exam=${examId}|v=${layout.version}`;
+  const qrX = QR_X;
+  const qrY = QR_Y;
   // White background for QR
   ctx.fillStyle = '#fff';
   ctx.fillRect(qrX - 2, qrY - 2, QR_PX + 4, QR_PX + 4);
@@ -276,50 +337,50 @@ export function generateTestCard(
   drawQrCode(ctx, qrX, qrY, QR_PX, qrPayload);
 
   // Title
-  drawText(ctx, 'CARTÃO-RESPOSTA', PAD_LEFT, PAD_TOP + MM_TO_PX(8), `bold ${MM_TO_PX(5)}px Arial`);
-  drawText(ctx, 'Leitura automática — ODONTOPROVAS IA', PAD_LEFT, PAD_TOP + MM_TO_PX(12), `${MM_TO_PX(3)}px Arial`, '#555');
+  drawText(ctx, 'CARTÃO-RESPOSTA', g.padLeft, g.padTop + MM_TO_PX(8), `bold ${MM_TO_PX(5)}px Arial`);
+  drawText(ctx, 'Leitura automática — ODONTOPROVAS IA', g.padLeft, g.padTop + MM_TO_PX(12), `${MM_TO_PX(3)}px Arial`, '#555');
 
   // Exam ID bar
-  const idBarY = PAD_TOP + MM_TO_PX(35);
+  const idBarY = g.padTop + g.idBarOffset;
   ctx.strokeStyle = '#000';
   ctx.lineWidth = 1.5;
-  ctx.strokeRect(PAD_LEFT, idBarY, PAGE_W - 2 * PAD_LEFT, MM_TO_PX(8));
+  ctx.strokeRect(g.padLeft, idBarY, PAGE_W - 2 * g.padLeft, MM_TO_PX(8));
   const shortId = examId.slice(0, 8).toUpperCase();
-  drawText(ctx, `Avaliação: ${shortId}  |  Modelo: v2.0  |  Objetivas: ${objectiveCount}`,
-    PAD_LEFT + MM_TO_PX(2), idBarY + MM_TO_PX(5), `${MM_TO_PX(3)}px Courier New`, '#000');
+  drawText(ctx, `Avaliação: ${shortId}  |  Modelo: v${layout.version}  |  Objetivas: ${objectiveCount}`,
+    g.padLeft + MM_TO_PX(2), idBarY + MM_TO_PX(5), `${MM_TO_PX(3)}px Courier New`, '#000');
 
   // Student info
   const siY = idBarY + MM_TO_PX(14);
-  drawText(ctx, 'Nome completo:', PAD_LEFT, siY + MM_TO_PX(3), `${MM_TO_PX(4)}px Arial`, '#333');
+  drawText(ctx, 'Nome completo:', g.padLeft, siY + MM_TO_PX(3), `${MM_TO_PX(4)}px Arial`, '#333');
   ctx.strokeStyle = '#000';
   ctx.beginPath();
-  ctx.moveTo(PAD_LEFT + MM_TO_PX(30), siY + MM_TO_PX(3));
-  ctx.lineTo(PAGE_W - PAD_LEFT, siY + MM_TO_PX(3));
+  ctx.moveTo(g.padLeft + MM_TO_PX(30), siY + MM_TO_PX(3));
+  ctx.lineTo(PAGE_W - g.padLeft, siY + MM_TO_PX(3));
   ctx.stroke();
 
-  drawText(ctx, 'Matrícula:', PAD_LEFT, siY + MM_TO_PX(8), `${MM_TO_PX(4)}px Arial`, '#333');
+  drawText(ctx, 'Matrícula:', g.padLeft, siY + MM_TO_PX(8), `${MM_TO_PX(4)}px Arial`, '#333');
   ctx.beginPath();
-  ctx.moveTo(PAD_LEFT + MM_TO_PX(22), siY + MM_TO_PX(8));
-  ctx.lineTo(PAD_LEFT + MM_TO_PX(60), siY + MM_TO_PX(8));
+  ctx.moveTo(g.padLeft + MM_TO_PX(22), siY + MM_TO_PX(8));
+  ctx.lineTo(g.padLeft + MM_TO_PX(60), siY + MM_TO_PX(8));
   ctx.stroke();
 
   // Instructions box
   const instY = siY + MM_TO_PX(14);
   ctx.strokeStyle = '#000';
   ctx.lineWidth = 1.5;
-  ctx.strokeRect(PAD_LEFT, instY, PAGE_W - 2 * PAD_LEFT, MM_TO_PX(22));
-  drawText(ctx, 'INSTRUÇÕES DE PREENCHIMENTO', PAD_LEFT + MM_TO_PX(2), instY + MM_TO_PX(4), `bold ${MM_TO_PX(3)}px Arial`);
-  drawText(ctx, '• Use caneta preta ou lápis 2B', PAD_LEFT + MM_TO_PX(2), instY + MM_TO_PX(8), `${MM_TO_PX(3)}px Arial`);
-  drawText(ctx, '• Preencha completamente o círculo', PAD_LEFT + MM_TO_PX(2), instY + MM_TO_PX(12), `${MM_TO_PX(3)}px Arial`);
-  drawText(ctx, '• Marque apenas uma alternativa', PAD_LEFT + MM_TO_PX(2), instY + MM_TO_PX(16), `${MM_TO_PX(3)}px Arial`);
+  ctx.strokeRect(g.padLeft, instY, PAGE_W - 2 * g.padLeft, MM_TO_PX(22));
+  drawText(ctx, 'INSTRUÇÕES DE PREENCHIMENTO', g.padLeft + MM_TO_PX(2), instY + MM_TO_PX(4), `bold ${MM_TO_PX(3)}px Arial`);
+  drawText(ctx, '• Use caneta preta ou lápis 2B', g.padLeft + MM_TO_PX(2), instY + MM_TO_PX(8), `${MM_TO_PX(3)}px Arial`);
+  drawText(ctx, '• Preencha completamente o círculo', g.padLeft + MM_TO_PX(2), instY + MM_TO_PX(12), `${MM_TO_PX(3)}px Arial`);
+  drawText(ctx, '• Marque apenas uma alternativa', g.padLeft + MM_TO_PX(2), instY + MM_TO_PX(16), `${MM_TO_PX(3)}px Arial`);
 
   // Example bubbles in instructions
   const exY = instY + MM_TO_PX(19);
   const exR = MM_TO_PX(3.5);
-  drawBubble(ctx, PAD_LEFT + MM_TO_PX(5), exY, exR, 'filled');
-  drawText(ctx, 'Correto', PAD_LEFT + MM_TO_PX(7), exY + MM_TO_PX(1.5), `${MM_TO_PX(2.5)}px Arial`, '#555');
-  drawBubble(ctx, PAD_LEFT + MM_TO_PX(25), exY, exR, 'partial');
-  drawText(ctx, 'Incompleto', PAD_LEFT + MM_TO_PX(27), exY + MM_TO_PX(1.5), `${MM_TO_PX(2.5)}px Arial`, '#555');
+  drawBubble(ctx, g.padLeft + MM_TO_PX(5), exY, exR, 'filled');
+  drawText(ctx, 'Correto', g.padLeft + MM_TO_PX(7), exY + MM_TO_PX(1.5), `${MM_TO_PX(2.5)}px Arial`, '#555');
+  drawBubble(ctx, g.padLeft + MM_TO_PX(25), exY, exR, 'partial');
+  drawText(ctx, 'Incompleto', g.padLeft + MM_TO_PX(27), exY + MM_TO_PX(1.5), `${MM_TO_PX(2.5)}px Arial`, '#555');
 
   // Answer grid
   const perCol = Math.ceil(objectiveCount / 2);
@@ -328,56 +389,54 @@ export function generateTestCard(
     const col = Math.floor(qIdx / perCol);
     const rowInCol = qIdx % perCol;
 
-    const colX = PAD_LEFT + col * (COL_WIDTH + COL_GAP);
+    const colX = g.padLeft + col * (g.colWidth + g.colGap);
     const qNum = (qIdx + 1).toString().padStart(2, '0');
-    const bubblesStartX = colX + QNUM_WIDTH + BUBBLE_GAP_PX;
-    const rowY = PAD_TOP + GRID_TOP_OFFSET + rowInCol * ROW_HEIGHT;
+    const bubblesStartX = colX + g.qNumWidth;
+    const rowY = g.padTop + g.gridTopOffset + rowInCol * g.rowHeight;
 
     // Question number — bold and slightly larger (4,5mm) to match the
-    // printed sheet (td.omr-sheet-numcol, 13px bold).
-    drawText(ctx, qNum, colX, rowY + ROW_HEIGHT * 0.5, `bold ${MM_TO_PX(4.5)}px Courier New`);
+    // printed sheet (td.omr-sheet-numcol, 13px bold; 16px na otimizada).
+    drawText(ctx, qNum, colX, rowY + g.rowHeight * 0.5, `bold ${MM_TO_PX(4.5)}px Courier New`);
 
     // Bubbles
     const fillForQ = fillPattern[qIdx + 1];
 
     for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * BUBBLE_SPACING + BUBBLE_SPACING / 2;
-      const by = rowY + ROW_HEIGHT / 2;
+      const bx = bubblesStartX + bIdx * g.bubbleSpacing + g.bubbleSpacing / 2;
+      const by = rowY + g.rowHeight / 2;
       const label = LABELS[bIdx];
 
+      // O padrão pode combinar marcações com '+': 'A+B' (dupla),
+      // 'B+partial-A' (borrão ao lado da marca) e 'partial-X' (lápis).
+      const parts = typeof fillForQ === 'string' ? fillForQ.split('+') : [];
       let fillType: 'empty' | 'filled' | 'partial' | 'crossed' = 'empty';
-      if (fillForQ === label) {
-        fillType = 'filled';
-      } else if (typeof fillForQ === 'string' && fillForQ.includes('+') && fillForQ.includes(label)) {
-        // Double marking: "A+B" means both A and B filled
-        fillType = 'filled';
-      } else if (fillForQ === `partial-${label}`) {
-        fillType = 'partial';
-      } else if (fillForQ === `crossed-${label}`) {
-        fillType = 'crossed';
+      for (const part of parts) {
+        if (part === label) fillType = 'filled';
+        else if (part === `partial-${label}`) fillType = fillType === 'filled' ? 'filled' : 'partial';
+        else if (part === `crossed-${label}`) fillType = fillType === 'filled' ? 'filled' : 'crossed';
       }
 
-      drawBubble(ctx, bx, by, BUBBLE_D / 2, fillType);
+      drawBubble(ctx, bx, by, g.bubbleD / 2, fillType);
 
       // Label below bubble
-      drawText(ctx, label, bx - MM_TO_PX(1.5), by + BUBBLE_D / 2 + MM_TO_PX(3), `bold ${MM_TO_PX(2.5)}px Courier New`);
+      drawText(ctx, label, bx - MM_TO_PX(1.5), by + g.bubbleD / 2 + MM_TO_PX(3), `bold ${MM_TO_PX(2.5)}px Courier New`);
     }
   }
 
-  // Footer
-  const footerY = PAGE_H - MM_TO_PX(20);
+  // Footer — na otimizada, a 24mm do fim (acima dos marcadores de 14mm).
+  const footerY = PAGE_H - g.footerFromBottom;
   ctx.strokeStyle = '#000';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.moveTo(PAD_LEFT, footerY);
-  ctx.lineTo(PAGE_W - PAD_LEFT, footerY);
+  ctx.moveTo(g.padLeft, footerY);
+  ctx.lineTo(PAGE_W - g.padLeft, footerY);
   ctx.stroke();
-  drawText(ctx, 'Assinatura do aluno:', PAD_LEFT, footerY + MM_TO_PX(5), `${MM_TO_PX(3)}px Arial`);
+  drawText(ctx, 'Assinatura do aluno:', g.padLeft, footerY + MM_TO_PX(5), `${MM_TO_PX(3)}px Arial`);
   ctx.beginPath();
-  ctx.moveTo(PAD_LEFT + MM_TO_PX(28), footerY + MM_TO_PX(5));
-  ctx.lineTo(PAD_LEFT + MM_TO_PX(80), footerY + MM_TO_PX(5));
+  ctx.moveTo(g.padLeft + MM_TO_PX(28), footerY + MM_TO_PX(5));
+  ctx.lineTo(g.padLeft + MM_TO_PX(80), footerY + MM_TO_PX(5));
   ctx.stroke();
-  drawText(ctx, `Modelo v2.0 · ID: ${shortId}`, PAGE_W - PAD_LEFT - MM_TO_PX(40), footerY + MM_TO_PX(5), `${MM_TO_PX(3)}px Arial`, '#333');
+  drawText(ctx, `Modelo v${layout.version} · ID: ${shortId}`, PAGE_W - g.padLeft - MM_TO_PX(40), footerY + MM_TO_PX(5), `${MM_TO_PX(3)}px Arial`, '#333');
 
   // Apply distortions
   return applyDistortions(canvas, distortion);
@@ -512,7 +571,7 @@ function applyNoise(canvas: HTMLCanvasElement, level: number): HTMLCanvasElement
 
 export const TEST_EXAM_ID = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
 
-export function buildTestScenarios(objectiveCount: number): TestScenario[] {
+export function buildTestScenarios(objectiveCount: number, variant: OmrSheetVariant = 'oficial'): TestScenario[] {
   const halfQ = Math.ceil(objectiveCount / 2);
 
   // Build a "perfect" fill pattern: alternating answers
@@ -534,8 +593,26 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
   const partialPattern: FillPattern = { ...perfectPattern };
   if (objectiveCount >= 5) partialPattern[5] = `partial-${LABELS[(4) % 5]}`;
 
+  // All questions with light pencil marks (partial fills everywhere).
+  const pencilPattern: FillPattern = {};
+  for (let i = 1; i <= objectiveCount; i++) {
+    pencilPattern[i] = `partial-${LABELS[(i - 1) % 5]}`;
+  }
+
+  // All questions blank.
+  const allBlankPattern: FillPattern = {};
+  for (let i = 1; i <= objectiveCount; i++) {
+    allBlankPattern[i] = null;
+  }
+
+  // Smudge next to a solid mark: Q7 has a solid B and a light smudge on A.
+  const smudgePattern: FillPattern = { ...perfectPattern };
+  if (objectiveCount >= 7) smudgePattern[7] = `B+partial-A`;
+
+  const base = (s: Omit<TestScenario, 'variant'>): TestScenario => ({ ...s, variant });
+
   return [
-    {
+    base({
       id: 'perfect',
       name: 'Cartão perfeitamente preenchido',
       description: 'Todas as questões marcadas corretamente, sem distorção.',
@@ -544,8 +621,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: perfectPattern,
       distortion: {},
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'blank',
       name: 'Questões em branco',
       description: 'Últimas 2 questões deixadas em branco.',
@@ -554,8 +631,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: blankPattern,
       distortion: {},
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'double',
       name: 'Marcação dupla',
       description: 'Questão 3 com duas alternativas marcadas (A e B).',
@@ -564,8 +641,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: doublePattern,
       distortion: {},
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'partial',
       name: 'Marcação incompleta',
       description: 'Questão 5 com preenchimento parcial (duvidosa).',
@@ -574,8 +651,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: partialPattern,
       distortion: {},
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'rotated',
       name: 'Fotografia inclinada (5 graus)',
       description: 'Cartão perfeito rotacionado 5 graus, simulating foto não nivelada.',
@@ -584,8 +661,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: perfectPattern,
       distortion: { rotationDeg: 5 },
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'rotated-15',
       name: 'Fotografia inclinada (15 graus)',
       description: 'Cartão perfeito rotacionado 15 graus.',
@@ -594,8 +671,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: perfectPattern,
       distortion: { rotationDeg: 15 },
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'noise',
       name: 'Iluminação irregular + ruído',
       description: 'Cartão perfeito com gradiente de iluminação e ruído de sensor.',
@@ -604,8 +681,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: perfectPattern,
       distortion: { lightingGradient: 0.5, noiseLevel: 25 },
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'low-quality',
       name: 'Imagem com baixa qualidade',
       description: 'Cartão perfeito reduzido a 50% (simulando foto de baixa resolução) + desfoque.',
@@ -614,8 +691,8 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: perfectPattern,
       distortion: { scaleFactor: 0.5, blurRadius: 1 },
       expectedQr: true,
-    },
-    {
+    }),
+    base({
       id: 'shadow',
       name: 'Sombra parcial sobre o cartão',
       description: 'Cartão perfeito com sombra projetada sobre um terço da imagem.',
@@ -624,11 +701,75 @@ export function buildTestScenarios(objectiveCount: number): TestScenario[] {
       fillPattern: perfectPattern,
       distortion: { lightingGradient: 0.7, noiseLevel: 10, shiftX: 30 },
       expectedQr: true,
-    },
+    }),
+    base({
+      id: 'pencil-all',
+      name: 'Lápis em todas as questões',
+      description: 'Todas as marcas com preenchimento leve de lápis (parcial).',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: pencilPattern,
+      distortion: {},
+      expectedQr: true,
+    }),
+    base({
+      id: 'blank-all',
+      name: 'Folha em branco',
+      description: 'Nenhuma questão marcada — todas devem ler em branco.',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: allBlankPattern,
+      distortion: {},
+      expectedQr: true,
+    }),
+    base({
+      id: 'dark',
+      name: 'Foto escura',
+      description: 'Cartão perfeito com iluminação fraca e ruído (foto escura).',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { lightingGradient: 0.8, noiseLevel: 15 },
+      expectedQr: true,
+    }),
+    base({
+      id: 'blur',
+      name: 'Foto desfocada',
+      description: 'Cartão perfeito com desfoque de 2px (foto tremida).',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: perfectPattern,
+      distortion: { blurRadius: 2 },
+      expectedQr: true,
+    }),
+    base({
+      id: 'smudge',
+      name: 'Borrão ao lado da marca',
+      description: 'Questão 7 com marca forte em B e borrão leve em A — deve ler B.',
+      examId: TEST_EXAM_ID,
+      objectiveCount,
+      fillPattern: smudgePattern,
+      distortion: {},
+      expectedQr: true,
+    }),
   ];
 }
 
 // ─── Result comparison ───────────────────────────────────────────────────────
+
+/** Resolve o rótulo esperado de um padrão: 'A' → 'A'; 'A+B' → dupla
+ * (espera status 'double'); 'B+partial-A' → 'B' (borrão não conta);
+ * 'partial-X' → 'X' (marca leve de lápis deve ler); null → branco. */
+export function expectedLabelForPattern(raw: string | null | undefined): { label: string | null; double: boolean } {
+  if (!raw) return { label: null, double: false };
+  const parts = raw.split('+');
+  const solid = parts.filter((p) => /^[A-E]$/.test(p));
+  if (solid.length >= 2) return { label: null, double: true };
+  if (solid.length === 1) return { label: solid[0], double: false };
+  const partial = parts.find((p) => p.startsWith('partial-'));
+  if (partial) return { label: partial.slice('partial-'.length), double: false };
+  return { label: null, double: false };
+}
 
 export function compareResults(
   answers: OmrAnswer[],
@@ -638,8 +779,20 @@ export function compareResults(
 
   for (const ans of answers) {
     const expectedRaw = expected[ans.questionNumber] ?? null;
-    // Normalize: "A+B" double marking → expect null (can't read double as single)
-    const expectedLabel = expectedRaw && expectedRaw.includes('+') ? null : expectedRaw;
+    const { label: expectedLabel, double } = expectedLabelForPattern(expectedRaw);
+
+    if (double) {
+      // Marcação dupla: só vale se o leitor sinalizou 'double'.
+      if (ans.status !== 'double') {
+        mismatches.push({
+          qNum: ans.questionNumber,
+          expected: 'dupla',
+          got: ans.selectedLabel,
+          status: ans.status,
+        });
+      }
+      continue;
+    }
 
     if (ans.selectedLabel !== expectedLabel) {
       mismatches.push({

@@ -62,6 +62,7 @@ ${list}
 
 Regras:
 - Para cada questão objetiva, indique a alternativa correta (A–E) e uma justificativa curta explicando por que ela está certa.
+- Nunca faça referência a material de origem na justificativa, na resposta esperada ou nos critérios. É proibido usar expressões como "de acordo com o material", "de acordo com o material recebido", "segundo o material" ou "conforme o texto". Responda diretamente sobre o assunto da questão.
 - Para cada questão discursiva, escreva a resposta esperada completa e os critérios de correção (o que vale ponto).
 - Responda TODAS as questões, na mesma ordem, usando o mesmo "ref" de cada uma.
 - Não altere os enunciados nem as alternativas.

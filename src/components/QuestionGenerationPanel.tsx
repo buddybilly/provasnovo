@@ -126,7 +126,12 @@ const BATCH_SIZE = 3;
 
 function normalizeQuestion(raw: Record<string, unknown>, expectedItem?: QuestionItem): GeneratedQuestion {
   const type = (raw.type as string) === 'discursiva' ? 'discursiva' : 'objetiva';
-  const index = typeof raw.index === 'number' ? raw.index : expectedItem?.index ?? 0;
+  // O índice NUNCA vem da IA: o modelo costuma renumerar as questões
+  // (1, 2, 3...), e esses índices colidiam com as questões recebidas e
+  // manuais já na prova — a questão da IA "roubava" o lugar da recebida
+  // (mesma chave na lista, editar/excluir/regenerar atingiam a errada).
+  // O índice é sempre o do item do lote que a questão deve cobrir.
+  const index = expectedItem?.index ?? (typeof raw.index === 'number' ? raw.index : 0);
   const difficulty = ['facil', 'intermediaria', 'avancada'].includes(raw.difficulty as string)
     ? (raw.difficulty as 'facil' | 'intermediaria' | 'avancada')
     : expectedItem?.difficulty ?? 'intermediaria';
@@ -338,21 +343,32 @@ export function QuestionGenerationPanel({
   );
 
   /**
-   * Itens que a IA ainda precisa gerar: os itens configurados ainda não
-   * cobertos por questões salvas ou pendentes (de qualquer origem). Quando a
-   * origem manual está ligada, o professor escreve as discursivas — a IA
-   * gera só as objetivas restantes.
+   * Itens que ainda faltam na prova, por tipo: os itens configurados ainda
+   * não cobertos por questões salvas ou pendentes (de qualquer origem).
+   * Base do "Complementar com IA": completa a prova sem refazer o que já
+   * foi fornecido.
    */
-  const remainingAiItems = useMemo(() => {
+  const remainingItems = useMemo(() => {
     const coveredObj = coveredCount('objetiva');
     const coveredDisc = coveredCount('discursiva');
-    const remaining = sortedQuestionItems.filter((item) => {
+    return sortedQuestionItems.filter((item) => {
       const itemsOfType = item.type === 'objetiva' ? objectiveItems : discursiveItems;
       const pos = itemsOfType.findIndex((i) => i.index === item.index);
       return pos >= (item.type === 'objetiva' ? coveredObj : coveredDisc);
     });
-    return origins.manual ? remaining.filter((i) => i.type === 'objetiva') : remaining;
-  }, [sortedQuestionItems, objectiveItems, discursiveItems, coveredCount, origins.manual]);
+  }, [sortedQuestionItems, objectiveItems, discursiveItems, coveredCount]);
+
+  /**
+   * Itens que a IA ainda precisa gerar: os itens configurados ainda não
+   * cobertos por questões salvas ou pendentes (de qualquer origem). Quando a
+   * origem manual está ligada, o professor escreve as discursivas — a IA
+   * gera só as objetivas restantes. (O "Complementar com IA" usa
+   * remainingItems e gera também as discursivas, mesmo com manual ligado.)
+   */
+  const remainingAiItems = useMemo(
+    () => (origins.manual ? remainingItems.filter((i) => i.type === 'objetiva') : remainingItems),
+    [remainingItems, origins.manual],
+  );
 
   /** Itens das questões pendentes que vieram da IA (para "Gerar novamente"). */
   const aiPendingItems = useMemo(() => {
@@ -815,6 +831,19 @@ export function QuestionGenerationPanel({
     setImported((prev) => prev?.filter((q) => q.index !== index) ?? null);
   };
 
+  /**
+   * Acrescenta questões (de qualquer origem) ao conjunto pendente, dando a
+   * cada uma o índice do primeiro item configurado do tipo dela ainda não
+   * coberto. Centralizado aqui para que adicionar recebidas + importadas no
+   * mesmo clique não calcule os índices duas vezes do mesmo estado (o que
+   * duplicaria os índices).
+   */
+  const addToExam = (qs: GeneratedQuestion[]): GeneratedQuestion[] => {
+    const withIndices = assignIndices(qs);
+    setGenerated((prev) => [...prev, ...withIndices]);
+    return withIndices;
+  };
+
   /** Acrescenta as questões importadas (já revisadas) às pendentes. */
   const handleAddImported = () => {
     if (!imported || imported.length === 0) return;
@@ -827,12 +856,12 @@ export function QuestionGenerationPanel({
       );
       return;
     }
-    setGenerated((prev) => [...prev, ...assignIndices(imported)]);
+    const withIndices = addToExam(imported);
     setImported(null);
     setImportWarnings([]);
     setImportExamFile(null);
     setImportGabaritoFile(null);
-    setSuccess(`${imported.length} questão(ões) importada(s) do PDF. Revise abaixo e clique em "Salvar todas as questões".`);
+    setSuccess(`${withIndices.length} questão(ões) importada(s) do PDF. Revise abaixo e clique em "Salvar todas as questões".`);
   };
 
   // ---------- Material recebido (questões prontas de colegas) ----------
@@ -916,8 +945,7 @@ export function QuestionGenerationPanel({
       has_answer_key: expected.length > 0,
       ...(expected.length > 0 ? { answerKeySource: 'enviado' as const } : {}),
     };
-    const [withIndex] = assignIndices([question]);
-    setGenerated((prev) => [...prev, withIndex]);
+    const [withIndex] = addToExam([question]);
     setRecvDiscContent('');
     setRecvDiscExpected('');
     setSuccess(
@@ -1075,8 +1103,7 @@ export function QuestionGenerationPanel({
   /** Acrescenta as questões recebidas (já revisadas) ao conjunto pendente. */
   const handleAddReceived = () => {
     if (!received || received.length === 0) return;
-    const withIndices = assignIndices(received);
-    setGenerated((prev) => [...prev, ...withIndices]);
+    const withIndices = addToExam(received);
     const count = withIndices.length;
     setReceived(null);
     setReceivedWarnings([]);
@@ -1409,8 +1436,7 @@ export function QuestionGenerationPanel({
           source: 'manual',
         } as GeneratedQuestion;
       });
-      const withIndices = assignIndices(toAdd);
-      setGenerated((prev) => [...prev, ...withIndices]);
+      const withIndices = addToExam(toAdd);
       const withoutKey = withIndices.filter(
         (q) => q.type === 'objetiva' && !q.alternatives.some((a) => a.is_correct),
       ).length;
@@ -1443,13 +1469,24 @@ export function QuestionGenerationPanel({
   /**
    * Gera com IA as questões dos itens informados. Preserva as pendentes de
    * outras origens; só substitui as pendentes da IA que estão sendo
-   * regeneradas (mesmo índice).
+   * regeneradas (mesmo índice). `opts.mode` (do "Complementar com IA")
+   * escolhe a fonte: 'pura' = só os conteúdos da disciplina; 'material' =
+   * SOMENTE o material de base enviado. Sem modo, vale o comportamento da
+   * origem: material só quando "Material a enviar" está ligada.
    */
-  const handleGenerate = async (items: QuestionItem[], e?: ReactMouseEvent) => {
+  const handleGenerate = async (
+    items: QuestionItem[],
+    e?: ReactMouseEvent,
+    opts?: { mode?: 'pura' | 'material' },
+  ) => {
     e?.preventDefault();
     e?.stopPropagation();
     if (items.length === 0) {
       setError('Não há questões restantes para gerar com IA. Confira o contador acima.');
+      return;
+    }
+    if (opts?.mode === 'material' && materialsRef.current.length === 0) {
+      setError('Para gerar baseado no material, envie primeiro um material de base na origem "Material a enviar".');
       return;
     }
     setGenerating(true);
@@ -1467,8 +1504,16 @@ export function QuestionGenerationPanel({
     const batches = createBatches(items);
     const totalBatches = batches.length;
     const allGenerated: GeneratedQuestion[] = [];
-    // O material só vale quando a origem "Material a enviar" está ligada.
-    const activeMaterials = origins.material ? materialsRef.current : [];
+    const activeMaterials =
+      opts?.mode === 'material'
+        ? materialsRef.current
+        : opts?.mode === 'pura'
+          ? []
+          : origins.material
+            ? materialsRef.current
+            : [];
+    const useStrict =
+      opts?.mode === 'material' ? true : opts?.mode === 'pura' ? false : strictMaterial;
     const materialChunks = splitSourceMaterialForBatches(activeMaterials, totalBatches);
 
     try {
@@ -1501,7 +1546,7 @@ export function QuestionGenerationPanel({
             questionItems: batch,
             existingQuestions: existingContents,
             provider,
-            strictMaterial,
+            strictMaterial: useStrict,
             ...(batchMaterial ? { sourceMaterial: batchMaterial } : {}),
           },
         });
@@ -1524,10 +1569,18 @@ export function QuestionGenerationPanel({
           continue;
         }
 
-        const batchQuestions = (data.questions as Record<string, unknown>[]).map((raw, i) => {
-          const item = batch[i] ?? batch[batch.length - 1];
-          return normalizeQuestion(raw, item);
-        });
+        const batchQuestions = (data.questions as Record<string, unknown>[])
+          // A IA às vezes devolve MAIS questões que o lote: o excedente era
+          // mapeado para o último item e duplicava o índice. Descarta.
+          .slice(0, batch.length)
+          .map((raw, i) => normalizeQuestion(raw, batch[i]))
+          .filter((q, i) => {
+            // A IA às vezes troca o tipo (discursiva no lugar de objetiva):
+            // descartar evita corromper a contagem por tipo e duplicar
+            // índices. A questão continua faltando e pode ser gerada de novo.
+            if (q.type !== batch[i].type) return false;
+            return true;
+          });
         allGenerated.push(...batchQuestions);
         setGenerated([...preserved, ...allGenerated]);
       }
@@ -1555,6 +1608,80 @@ export function QuestionGenerationPanel({
     }
   };
 
+  // ---------- Complementar com IA + guarda da revisão pendente ----------
+
+  /** Geração pedida enquanto há questões na revisão ainda não adicionadas. */
+  const [pendingGenerate, setPendingGenerate] = useState<{
+    items: QuestionItem[];
+    mode?: 'pura' | 'material';
+  } | null>(null);
+  /** Escolha do modo no "Complementar com IA": IA pura ou só do material. */
+  const [showComplementChooser, setShowComplementChooser] = useState(false);
+  const [complementMode, setComplementMode] = useState<'pura' | 'material'>('pura');
+  const missingObjCount = remainingItems.filter((i) => i.type === 'objetiva').length;
+  const missingDiscCount = remainingItems.filter((i) => i.type === 'discursiva').length;
+
+  /** Questões na revisão (material recebido / PDF importado) ainda não adicionadas. */
+  const pendingReviewReceived = received?.length ?? 0;
+  const pendingReviewImported = imported?.length ?? 0;
+  const pendingReviewCount = pendingReviewReceived + pendingReviewImported;
+
+  /**
+   * Adiciona de uma só vez tudo o que está na revisão (recebido + PDF),
+   * com um único cálculo de índices — adicionar em duas chamadas separadas
+   * calcularia os índices duas vezes do mesmo estado e os duplicaria.
+   */
+  const addAllPendingReview = () => {
+    const all = [...(received ?? []), ...(imported ?? [])];
+    if (all.length === 0) return;
+    const missingGabarito = (imported ?? []).filter(
+      (q) => q.type === 'objetiva' && !q.alternatives.some((a) => a.is_correct),
+    );
+    if (missingGabarito.length > 0) {
+      setImportError(
+        `Falta marcar a resposta correta em ${missingGabarito.length} questão(ões) objetiva(s) do PDF. Marque a alternativa certa antes de adicionar.`,
+      );
+      return;
+    }
+    const withIndices = addToExam(all);
+    setReceived(null);
+    setReceivedWarnings([]);
+    setReceivedText('');
+    setReceivedFileName(null);
+    setReceivedAnswerKeyText('');
+    setReceivedAnswerKeyFileName(null);
+    setImported(null);
+    setImportWarnings([]);
+    setImportExamFile(null);
+    setImportGabaritoFile(null);
+    // A geração pedida foi descartada: os itens faltantes mudaram com a
+    // adição — o professor gera de novo e a IA calcula só o que ainda falta.
+    setPendingGenerate(null);
+    setSuccess(
+      `${withIndices.length} questão(ões) da revisão adicionada(s) à prova. Gere novamente para completar só o que ainda falta.`,
+    );
+  };
+
+  /**
+   * Porta de entrada de TODA geração por IA do painel. Se há questões na
+   * revisão ainda não adicionadas, elas são invisíveis para o contador —
+   * gerar agora faria a IA criar também esses itens e as recebidas
+   * sobrariam. Em vez de gerar, mostra o aviso e deixa o professor
+   * adicionar primeiro ou gerar mesmo assim, com ciência.
+   */
+  const requestGenerate = (
+    items: QuestionItem[],
+    e?: ReactMouseEvent,
+    opts?: { mode?: 'pura' | 'material' },
+  ) => {
+    if (pendingReviewCount > 0) {
+      setPendingGenerate({ items, mode: opts?.mode });
+      setShowComplementChooser(false);
+      return;
+    }
+    void handleGenerate(items, e, opts);
+  };
+
   const handleSaveAll = async (e?: ReactMouseEvent) => {
     e?.preventDefault();
     setSaving(true);
@@ -1575,7 +1702,13 @@ export function QuestionGenerationPanel({
       await saveQuestionsToDB(toSave);
 
       await supabase.from('exams').update({ status: 'aplicada' }).eq('id', examId);
-      setSuccess(`${toSave.length} questão(ões) salva(s) com sucesso!`);
+      const skipped = generated.length - toSave.length;
+      setSuccess(
+        `${toSave.length} questão(ões) salva(s) com sucesso!` +
+          (skipped > 0
+            ? ` ${skipped} já existia(m) nesta avaliação e não ${skipped === 1 ? 'foi duplicada' : 'foram duplicadas'}.`
+            : ''),
+      );
       setGenerated([]);
       await loadSavedQuestions();
     } catch (err) {
@@ -1777,13 +1910,15 @@ export function QuestionGenerationPanel({
             <div className="mt-3 flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={(e) => void handleGenerate(remainingAiItems, e)}
-                disabled={generating || remainingAiItems.length === 0}
+                onClick={() => {
+                  setComplementMode(materials.length > 0 ? 'material' : 'pura');
+                  setShowComplementChooser((v) => !v);
+                }}
+                disabled={generating}
                 className="btn-primary"
-                title={remainingAiItems.length === 0 ? 'As questões faltantes são discursivas — complete manualmente.' : undefined}
               >
                 <Sparkles size={18} />
-                Completar o restante por IA
+                Complementar com IA
               </button>
               <button
                 type="button"
@@ -1795,14 +1930,141 @@ export function QuestionGenerationPanel({
                 Completar manualmente
               </button>
             </div>
-            {remainingAiItems.length === 0 && (
-              <p className="mt-2 text-xs text-navy-500">
-                As faltantes são discursivas e a origem manual está ligada — a IA gera só as objetivas restantes.
-              </p>
+            {showComplementChooser && (
+              <div className="mt-4 rounded-xl border border-teal-200 bg-teal-50/50 p-4">
+                <p className="text-sm font-medium text-navy-900">
+                  Como a IA deve completar as {remainingItems.length} questão(ões) faltante(s)?
+                </p>
+                <p className="mt-1 text-sm text-navy-500">
+                  {missingObjCount} objetiva(s) · {missingDiscCount} discursiva(s) — só o que falta; o que já
+                  foi fornecido (recebido, manual, salvo) não é refeito nem substituído.
+                  {origins.manual && missingDiscCount > 0
+                    ? ' Inclui as discursivas: a IA vai criá-las mesmo com a origem manual ligada.'
+                    : ''}
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <Cpu size={16} className="text-navy-500" />
+                  <label className="text-sm font-medium text-navy-700">Provedor de IA:</label>
+                  <div className="inline-flex rounded-lg border border-navy-200 bg-white p-0.5">
+                    {(['gemini', 'groq', 'openrouter', 'nvidia'] as AiProvider[]).map((p) => (
+                      <button
+                        key={p}
+                        type="button"
+                        onClick={() => chooseProvider(p)}
+                        className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          provider === p
+                            ? 'bg-teal-600 text-white shadow-sm'
+                            : 'text-navy-600 hover:bg-navy-50'
+                        }`}
+                      >
+                        {PROVIDER_LABELS[p]}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => setComplementMode('pura')}
+                    className={`rounded-xl border-2 p-4 text-left transition-colors ${
+                      complementMode === 'pura'
+                        ? 'border-teal-600 bg-teal-50/50'
+                        : 'border-navy-200 bg-white hover:border-navy-300'
+                    }`}
+                  >
+                    <p className="font-medium text-navy-900">IA pura</p>
+                    <p className="mt-0.5 text-xs text-navy-500">
+                      Gera a partir dos conteúdos e da disciplina, com conhecimento geral.
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setComplementMode('material')}
+                    disabled={materials.length === 0}
+                    className={`rounded-xl border-2 p-4 text-left transition-colors ${
+                      complementMode === 'material'
+                        ? 'border-teal-600 bg-teal-50/50'
+                        : 'border-navy-200 bg-white hover:border-navy-300'
+                    } ${materials.length === 0 ? 'cursor-not-allowed opacity-60' : ''}`}
+                  >
+                    <p className="font-medium text-navy-900">Baseado no material fornecido</p>
+                    <p className="mt-0.5 text-xs text-navy-500">
+                      Gera SOMENTE a partir do material de base enviado — nada de conhecimento geral.
+                    </p>
+                    {materials.length === 0 && (
+                      <p className="mt-1 text-xs text-amber-700">
+                        Envie um material na origem "Material a enviar" para usar esta opção.
+                      </p>
+                    )}
+                  </button>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowComplementChooser(false);
+                      requestGenerate(remainingItems, undefined, { mode: complementMode });
+                    }}
+                    disabled={generating || (complementMode === 'material' && materials.length === 0)}
+                    className="btn-primary"
+                  >
+                    <Sparkles size={18} />
+                    Gerar {remainingItems.length} questão(ões) faltante(s)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowComplementChooser(false)}
+                    className="btn-secondary"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}
       </div>
+
+      {/* Aviso: há questões na revisão ainda não adicionadas — gerar agora faria a IA criar também esses itens */}
+      {pendingGenerate && pendingReviewCount > 0 && (
+        <div className="card border-amber-300 bg-amber-50 p-5">
+          <div className="flex items-start gap-3">
+            <AlertCircle size={20} className="mt-0.5 shrink-0 text-amber-600" />
+            <div className="min-w-0 flex-1">
+              <h3 className="font-display text-base font-semibold text-navy-900">
+                Você tem {pendingReviewCount} questão(ões) na revisão ainda não adicionada(s) à prova
+              </h3>
+              <p className="mt-1 text-sm text-navy-600">
+                {pendingReviewReceived > 0 && `${pendingReviewReceived} do material recebido`}
+                {pendingReviewReceived > 0 && pendingReviewImported > 0 && ' · '}
+                {pendingReviewImported > 0 && `${pendingReviewImported} do PDF importado`}
+                {' '}— elas ainda não contam no contador. Se gerar agora, a IA vai criar questões também
+                para esses itens e as recebidas ficarão sobrando na prova.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <button type="button" onClick={addAllPendingReview} className="btn-primary">
+                  <Plus size={18} />
+                  Adicionar à prova
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const req = pendingGenerate;
+                    setPendingGenerate(null);
+                    void handleGenerate(req.items, undefined, req.mode ? { mode: req.mode } : undefined);
+                  }}
+                  className="btn-secondary"
+                >
+                  Gerar mesmo assim
+                </button>
+                <button type="button" onClick={() => setPendingGenerate(null)} className="btn-secondary">
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Origem das questões: 4 botões independentes, qualquer combinação vale */}
       <div className="card p-5">
@@ -2637,7 +2899,7 @@ export function QuestionGenerationPanel({
                 </button>
               </div>
             </div>
-            <button type="button" onClick={(e) => void handleGenerate(remainingAiItems, e)} className="btn-primary mt-1">
+            <button type="button" onClick={(e) => requestGenerate(remainingAiItems, e)} className="btn-primary mt-1">
               <Sparkles size={18} />
               Gerar {remainingAiItems.length} questão(ões) com {PROVIDER_LABELS[provider]}
             </button>
@@ -2762,7 +3024,7 @@ export function QuestionGenerationPanel({
               </div>
               <button
                 type="button"
-                onClick={(e) => void handleGenerate(aiPendingItems, e)}
+                onClick={(e) => requestGenerate(aiPendingItems, e)}
                 disabled={aiPendingItems.length === 0}
                 className="btn-secondary"
               >

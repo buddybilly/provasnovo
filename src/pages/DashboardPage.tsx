@@ -4,6 +4,7 @@ import { useAuth } from '@/context/AuthContext';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { downloadExamPdf } from '@/lib/exam-pdf-download';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
+import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
 import {
   FileText,
   BookOpen,
@@ -21,6 +22,7 @@ import {
   Loader2,
   PackageCheck,
   Eye,
+  ScanLine,
 } from 'lucide-react';
 import type { NavKey } from '@/components/Sidebar';
 import type { Exam, Discipline, ClassRoom, ExamProfessor } from '@/types/database';
@@ -49,7 +51,24 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
   const [printError, setPrintError] = useState<string | null>(null);
   const [printMode, setPrintMode] = useState<'print' | 'download'>('print');
   const [downloadingPdf, setDownloadingPdf] = useState(false);
+  // Variante da folha de respostas do preview de impressão — mesma
+  // escolha da Central de PDFs (localStorage 'omr_sheet_variant').
+  const [sheetVariant, setSheetVariant] = useState<OmrSheetVariant>(() => {
+    try {
+      return localStorage.getItem('omr_sheet_variant') === 'celular' ? 'celular' : 'oficial';
+    } catch {
+      return 'oficial';
+    }
+  });
   const pdfRootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('omr_sheet_variant', sheetVariant);
+    } catch {
+      // Armazenamento indisponível — a escolha vale só nesta sessão.
+    }
+  }, [sheetVariant]);
 
   useEffect(() => {
     async function loadStats() {
@@ -420,7 +439,32 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
                 </button>
               </div>
               <div className="pdf-preview-container">
-                <ExamPdfDocument ref={pdfRootRef} data={printData} docType="prova" />
+                <ExamPdfDocument key={`${printData.exam.id}-${sheetVariant}`} ref={pdfRootRef} data={printData} docType="prova" sheetVariant={sheetVariant} />
+              </div>
+              <div className="mt-4 flex flex-wrap items-center gap-2 rounded-lg border border-navy-100 bg-navy-50/50 px-4 py-3">
+                <ScanLine size={16} className="shrink-0 text-teal-600" />
+                <span className="text-xs font-medium text-navy-700">Folha de respostas:</span>
+                <div className="flex gap-2" role="group" aria-label="Variante da folha de respostas">
+                  {(['oficial', 'celular'] as const).map((v) => (
+                    <button
+                      key={v}
+                      type="button"
+                      onClick={() => setSheetVariant(v)}
+                      className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                        sheetVariant === v
+                          ? 'border-teal-500 bg-teal-50 text-teal-800'
+                          : 'border-navy-200 bg-white text-navy-600 hover:border-teal-300'
+                      }`}
+                    >
+                      {OMR_VARIANT_LABELS[v]}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-xs text-navy-500">
+                  {sheetVariant === 'celular'
+                    ? 'Bolhas maiores (9mm) e moldura de enquadramento — leitura pelo celular mais exata.'
+                    : 'Modelo institucional.'}
+                </span>
               </div>
             </div>
           )}

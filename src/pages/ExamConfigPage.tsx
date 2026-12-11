@@ -56,6 +56,10 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   const [newContent, setNewContent] = useState('');
   const [showGeneration, setShowGeneration] = useState(false);
   const [genMode, setGenMode] = useState<'ia' | 'banco'>('ia');
+  // Aviso quando as objetivas consomem toda a nota máxima e as discursivas ficam com 0.
+  const [discursiveAutoZero, setDiscursiveAutoZero] = useState(false);
+  // Se o professor preencheu o valor da objetiva em lote, ele vale ao gerar a tabela.
+  const [scoreObjTouched, setScoreObjTouched] = useState(false);
 
   useEffect(() => {
     async function loadData() {
@@ -195,15 +199,54 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     setQuestionItems((prev) => prev.map((q, i) => ({ ...q, score: scores[i] ?? q.score })));
   }
 
+  /**
+   * Divide os pontos restantes (nota máxima − soma das objetivas) igualmente
+   * entre as discursivas, com 2 casas decimais; a última discursiva absorve
+   * o ajuste para a soma fechar exatamente na nota máxima. Se as objetivas
+   * já consumirem tudo, as discursivas ficam com 0,00.
+   */
+  function splitRemainingForDiscursive(items: QuestionItem[]): { scores: string[]; exhausted: boolean } {
+    const discCount = items.filter((q) => q.type === 'discursiva').length;
+    if (discCount === 0) return { scores: [], exhausted: false };
+    const objCents = items
+      .filter((q) => q.type === 'objetiva')
+      .reduce((sum, q) => sum + Math.round((parseFloat(q.score) || 0) * 100), 0);
+    const remainingCents = Math.round(maxScore * 100) - objCents;
+    if (remainingCents <= 0) return { scores: Array(discCount).fill('0.00'), exhausted: true };
+    const base = Math.floor(remainingCents / discCount);
+    const last = remainingCents - base * (discCount - 1);
+    return {
+      scores: Array.from({ length: discCount }, (_, i) => ((i === discCount - 1 ? last : base) / 100).toFixed(2)),
+      exhausted: false,
+    };
+  }
+
+  /**
+   * Preenche o valor das discursivas com os pontos restantes. Chamado
+   * sempre que o valor de uma objetiva muda — as discursivas continuam
+   * editáveis manualmente, mas a próxima mudança numa objetiva recalcula.
+   */
+  function applyAutoDiscursiveScores(items: QuestionItem[]): QuestionItem[] {
+    const { scores, exhausted } = splitRemainingForDiscursive(items);
+    setDiscursiveAutoZero(exhausted);
+    if (scores.length === 0) return items;
+    let di = 0;
+    return items.map((q) => (q.type === 'discursiva' ? { ...q, score: scores[di++] ?? q.score } : q));
+  }
+
   function generateQuestionItems() {
     const items: QuestionItem[] = [];
-    const scores = distributeScores(numObj + numDis, maxScore);
+    // Se o professor preencheu o valor da objetiva em lote, ele vale para as
+    // objetivas e as discursivas recebem o restante; senão, divide a nota
+    // máxima igualmente entre todas (comportamento anterior).
+    const useBatchObjective = scoreObjTouched && scoreObj > 0 && numDis > 0;
+    const scores = useBatchObjective ? null : distributeScores(numObj + numDis, maxScore);
     let globalIdx = 0;
     for (let i = 0; i < numObj; i++) {
       items.push({
         index: i + 1,
         type: 'objetiva',
-        score: scores[globalIdx] ?? String(scoreObj || 0),
+        score: useBatchObjective ? String(scoreObj) : (scores?.[globalIdx] ?? String(scoreObj || 0)),
         difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
       });
       globalIdx++;
@@ -212,12 +255,12 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
       items.push({
         index: numObj + i + 1,
         type: 'discursiva',
-        score: scores[globalIdx] ?? String(scoreDis || 0),
+        score: useBatchObjective ? '' : (scores?.[globalIdx] ?? String(scoreDis || 0)),
         difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
       });
       globalIdx++;
     }
-    setQuestionItems(items);
+    setQuestionItems(useBatchObjective ? applyAutoDiscursiveScores(items) : items);
   }
 
   function assignDifficulty(
@@ -233,18 +276,25 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   }
 
   function updateQuestionItem(idx: number, field: keyof QuestionItem, value: string) {
-    setQuestionItems((prev) =>
-      prev.map((q) => (q.index === idx ? { ...q, [field]: value } : q)),
-    );
+    const changed = questionItems.find((q) => q.index === idx);
+    const next = questionItems.map((q) => (q.index === idx ? { ...q, [field]: value } : q));
+    if (field === 'score' && changed?.type === 'objetiva') {
+      // O valor das discursivas acompanha: pontos restantes divididos entre elas.
+      setQuestionItems(applyAutoDiscursiveScores(next));
+    } else {
+      // Edição manual numa discursiva: ela assume o controle até a próxima
+      // mudança no valor de uma objetiva.
+      if (field === 'score' && changed?.type === 'discursiva') setDiscursiveAutoZero(false);
+      setQuestionItems(next);
+    }
   }
 
   function applyBatchToTable() {
-    setQuestionItems((prev) =>
-      prev.map((q) => ({
-        ...q,
-        score: q.type === 'objetiva' ? String(scoreObj || 0) : String(scoreDis || 0),
-      })),
-    );
+    const next = questionItems.map((q) => ({
+      ...q,
+      score: q.type === 'objetiva' ? String(scoreObj || 0) : q.score,
+    }));
+    setQuestionItems(applyAutoDiscursiveScores(next));
   }
 
   function validate(): boolean {
@@ -546,6 +596,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
               inputMode="decimal"
               value={form.score_objective}
               onChange={(e) => {
+                setScoreObjTouched(true);
                 setForm({ ...form, score_objective: e.target.value });
                 setFieldErrors((p) => ({ ...p, score_objective: '', total_score: '' }));
               }}
@@ -767,6 +818,12 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
                 </tfoot>
               </table>
             </div>
+            {discursiveAutoZero && (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                As objetivas já consomem toda a nota máxima ({maxScore.toFixed(2)}) — as discursivas ficaram
+                com 0,00. Reduza o valor de uma objetiva para liberar pontos para as discursivas.
+              </p>
+            )}
           </div>
         )}
 

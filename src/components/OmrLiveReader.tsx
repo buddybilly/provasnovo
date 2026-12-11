@@ -22,6 +22,7 @@ import {
   warmUpWorker,
   captureVideoFrameImageData,
 } from '@/lib/omr-worker-client';
+import { type OmrVariantMode } from '@/lib/omr-layout';
 import {
   correctAnswers,
   type OmrAnswer,
@@ -97,6 +98,11 @@ type Props = {
     score: number,
     suggestion: DiscursiveGrade['suggestion'],
   ) => Promise<void>;
+  /**
+   * Variante da folha a ler. 'auto' (padrão) detecta pela versão do QR
+   * (2.0 oficial, 3.0 otimizada); 'oficial'/'celular' força a geometria.
+   */
+  sheetVariant?: OmrVariantMode;
 };
 
 type LivePhase = 'idle' | 'camera' | 'processing' | 'review';
@@ -177,6 +183,7 @@ export function OmrLiveReader({
   discursiveQuestions = [],
   gradeDiscursive,
   saveDiscursiveGrade,
+  sheetVariant = 'auto',
 }: Props) {
   const [phase, setPhase] = useState<LivePhase>('idle');
   const [cameraState, setCameraState] = useState<CameraState>('off');
@@ -218,6 +225,7 @@ export function OmrLiveReader({
 
   const objectiveCountRef = useRef(objectiveCount);
   const gabaritoRef = useRef(gabarito);
+  const sheetVariantRef = useRef(sheetVariant);
 
   // Leitura automática: refs do loop de estabilidade do enquadramento.
   const modeRef = useRef(mode);
@@ -236,6 +244,7 @@ export function OmrLiveReader({
 
   useEffect(() => { objectiveCountRef.current = objectiveCount; }, [objectiveCount]);
   useEffect(() => { gabaritoRef.current = gabarito; }, [gabarito]);
+  useEffect(() => { sheetVariantRef.current = sheetVariant; }, [sheetVariant]);
 
   // Quando o usuário abre a aba de discursivas, pré-carrega o OCR em
   // segundo plano para a primeira leitura não pagar o download do motor.
@@ -463,7 +472,7 @@ export function OmrLiveReader({
       // está carregado e essa etapa é instantânea.
       const workerResult = await processViaWorker(imageData, objectiveCountRef.current, (_step, label) => {
         if (mountedRef.current) setProcessingStage(label);
-      });
+      }, sheetVariantRef.current);
 
       if (!mountedRef.current) return;
 
@@ -1014,11 +1023,26 @@ export function OmrLiveReader({
 
         {cameraState === 'on' && (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div className="border-2 border-white/60 rounded-lg w-[80%] h-[75%] relative">
+            {/* Guia de enquadramento. Na folha otimizada (v3.0), o guia tem a
+                proporção A4 (210×297) e a moldura preta impressa na folha —
+                a 11mm da borda — deve ficar alinhada com ele; na oficial,
+                mantém-se o guia genérico anterior. */}
+            <div
+              className={`relative rounded-lg border-2 border-white/60 ${
+                sheetVariant === 'celular'
+                  ? 'aspect-[210/297] h-[92%] max-w-[92%]'
+                  : 'h-[75%] w-[80%]'
+              }`}
+            >
               <div className="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-teal-400 rounded-tl-lg" />
               <div className="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-teal-400 rounded-tr-lg" />
               <div className="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-teal-400 rounded-bl-lg" />
               <div className="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-teal-400 rounded-br-lg" />
+              {sheetVariant === 'celular' && (
+                <p className="absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-white/90">
+                  Alinhe a moldura preta da folha com este quadro
+                </p>
+              )}
             </div>
           </div>
         )}

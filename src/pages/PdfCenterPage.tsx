@@ -4,6 +4,7 @@ import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { generateGabaritoPdf } from '@/lib/gabarito-pdf-generator';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import type { Exam, Discipline } from '@/types/database';
+import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
 import {
   FileText,
   FileDown,
@@ -14,6 +15,7 @@ import {
   Eye,
   Printer,
   FileCheck,
+  ScanLine,
 } from 'lucide-react';
 
 type DocType = 'prova' | 'gabarito' | 'cartao';
@@ -82,7 +84,26 @@ export function PdfCenterPage() {
   const [loadingExams, setLoadingExams] = useState(true);
   const [loadingPdf, setLoadingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Variante da folha de respostas (só afeta 'prova' e 'cartao', que
+  // trazem a folha). A oficial é o padrão; a escolha fica salva no
+  // navegador para as próximas impressões.
+  const [sheetVariant, setSheetVariant] = useState<OmrSheetVariant>(() => {
+    try {
+      const saved = localStorage.getItem('omr_sheet_variant');
+      return saved === 'celular' ? 'celular' : 'oficial';
+    } catch {
+      return 'oficial';
+    }
+  });
   const previewRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('omr_sheet_variant', sheetVariant);
+    } catch {
+      // Armazenamento indisponível — a escolha vale só nesta sessão.
+    }
+  }, [sheetVariant]);
 
   useEffect(() => {
     Promise.all([
@@ -332,6 +353,41 @@ export function PdfCenterPage() {
                     </span>
                   </div>
                 )}
+
+                {(selectedDoc === 'prova' || selectedDoc === 'cartao') && (
+                  <div className="mt-4 rounded-lg border border-navy-100 bg-navy-50/50 p-4">
+                    <p className="flex items-center gap-2 text-sm font-semibold text-navy-900">
+                      <ScanLine size={16} className="text-teal-600" />
+                      Folha de respostas
+                    </p>
+                    <p className="mt-1 text-xs text-navy-500">
+                      A folha oficial é o modelo da instituição. A otimizada tem bolhas maiores (9mm),
+                      mais espaço entre as questões e moldura de enquadramento — feita para a leitura
+                      pelo celular ser mais exata. O conteúdo e o QR são os mesmos.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Variante da folha de respostas">
+                      {(['oficial', 'celular'] as const).map((v) => (
+                        <button
+                          key={v}
+                          type="button"
+                          onClick={() => setSheetVariant(v)}
+                          className={`rounded-lg border-2 px-3 py-2 text-sm font-medium transition-all ${
+                            sheetVariant === v
+                              ? 'border-teal-500 bg-teal-50 text-teal-800'
+                              : 'border-navy-200 bg-white text-navy-600 hover:border-teal-300'
+                          }`}
+                        >
+                          {OMR_VARIANT_LABELS[v]}
+                          {v === 'celular' && (
+                            <span className="ml-2 rounded bg-teal-100 px-1.5 py-0.5 text-[10px] font-bold text-teal-700">
+                              v3.0
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Document Tabs */}
@@ -363,7 +419,7 @@ export function PdfCenterPage() {
                   <Eye size={16} />
                   Pré-visualização A4 — use "Baixar Gabarito em PDF" para salvar o arquivo
                 </div>
-                <ExamPdfDocument ref={previewRef} data={pdfData} docType={selectedDoc} />
+                <ExamPdfDocument key={`${pdfData.exam.id}-${selectedDoc}-${sheetVariant}`} ref={previewRef} data={pdfData} docType={selectedDoc} sheetVariant={sheetVariant} />
               </div>
             </>
           )}

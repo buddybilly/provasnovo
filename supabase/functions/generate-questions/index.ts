@@ -119,6 +119,7 @@ Regras:
 ${strict
   ? "- REGRA OBRIGATÓRIA: todas as questões devem ser retiradas EXCLUSIVAMENTE do material de base abaixo. É proibido usar conhecimento geral ou qualquer informação que não esteja escrita no material. Cada enunciado, alternativa correta e justificativa deve corresponder a algo presente no material."
   : "- Quando houver material de base, baseie as questões somente no conteúdo dele, sem inventar informações fora dele."}
+- NUNCA faça referência ao material de origem no enunciado, nas alternativas ou na justificativa. É proibido usar expressões como "de acordo com o material", "de acordo com o material recebido", "segundo o material", "conforme o texto", "no material apresentado", "com base no material" ou qualquer outra menção à fonte. Cada questão deve ser autossuficiente e tratar diretamente do assunto, como uma questão de prova comum.
 - Para objetivas, inclua uma justificativa explicando por que a alternativa correta está certa.
 - Para discursivas, inclua uma resposta esperada e critérios de correção.
 - Não altere a quantidade, dificuldade ou pontuação das questões.

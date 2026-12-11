@@ -51,6 +51,12 @@ function ensureJsQR() {
 // (used during orientation trial to distinguish correct vs wrong orientations).
 // The QR is 30mm square, right edge 17.9mm from the page edge, top at 6mm.
 // We add generous margin to account for slight perspective errors.
+// Devolve { data, center } — center é o centro do QR na imagem corrigida
+// (a location do jsQR, com o deslocamento do recorte somado). A orientação
+// só é aceita quando o QR está no quadrante superior direito: uma
+// decodificação por varredura total numa orientação errada (ex.: folha
+// girada 90°, QR no canto inferior) não pode vencer a orientação correta
+// só porque o jsQR achou o QR em algum lugar da imagem.
 function tryQROnCorrected(imageData, fn, regionOnly) {
   if (!fn) return null;
   const w = imageData.width, h = imageData.height;
@@ -74,15 +80,35 @@ function tryQROnCorrected(imageData, fn, regionOnly) {
     }
     try {
       var code = fn(qrData.data, qrW, qrH, { inversionAttempts: 'attemptBoth' });
-      if (code && code.data) return code.data;
+      if (code && code.data) return { data: code.data, center: qrCenter(code.location, qrX, qrY) };
     } catch (e) {}
   }
   if (regionOnly) return null;
   try {
     var code2 = fn(imageData.data, w, h, { inversionAttempts: 'attemptBoth' });
-    if (code2 && code2.data) return code2.data;
+    if (code2 && code2.data) return { data: code2.data, center: qrCenter(code2.location, 0, 0) };
   } catch (e) {}
   return null;
+}
+
+// Centro do QR a partir da location do jsQR (4 cantos), com deslocamento
+// (ox, oy) somado quando a decodificação foi feita num recorte.
+function qrCenter(location, ox, oy) {
+  if (!location) return null;
+  var pts = [location.topLeftCorner, location.topRightCorner, location.bottomRightCorner, location.bottomLeftCorner];
+  var x = 0, y = 0, n = 0;
+  for (var i = 0; i < pts.length; i++) {
+    if (!pts[i]) continue;
+    x += pts[i].x; y += pts[i].y; n++;
+  }
+  if (n === 0) return null;
+  return { x: x / n + (ox || 0), y: y / n + (oy || 0) };
+}
+
+// O QR de uma folha na orientação certa fica no quadrante superior direito
+// da imagem corrigida (a 17,9mm da borda direita, topo a 6mm, com margem).
+function qrInTopRightQuadrant(center, w, h) {
+  return !!center && center.x > w * 0.5 && center.y < h * 0.5;
 }
 
 // ─── Sheet detection ──────────────────────────────────────────────────────────
@@ -131,7 +157,7 @@ function findSheetCorners(cv, contours, contourAreas, imgW, imgH) {
 
 // ─── Main corner marker detection ─────────────────────────────────────────────
 
-function findCornerMarkers(cv, srcMat, returnDiagnostics) {
+function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
   const gray = new cv.Mat();
   const binary = new cv.Mat();
   const contours = new cv.MatVector();
@@ -235,12 +261,13 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics) {
     });
     // FIX: the QR code sits right next to the top-right marker, and its
     // finder pattern (5mm) is almost as close to the sheet corner as the
-    // real marker (10mm). In a blurry photo the thin L-marker can fragment
-    // and the QR finder wins the "nearest candidate" race, distorting the
-    // warp in the top-right — the top rows of the right table (Q11-13)
-    // then read blank/doubtful. Prefer candidates whose size matches the
-    // real 10mm marker; fall back to nearest if none match.
-    const expectedMarker = (10 / 210) * sheetW;
+    // real marker (10mm official, 14mm mobile-optimized). In a blurry
+    // photo the thin L-marker can fragment and the QR finder wins the
+    // "nearest candidate" race, distorting the warp in the top-right —
+    // the top rows of the right table (Q11-13) then read blank/doubtful.
+    // Prefer candidates whose size matches the real marker (markerMm,
+    // 10 by default); fall back to nearest if none match.
+    const expectedMarker = ((markerMm || 10) / 210) * sheetW;
     const sized = nearby.filter(function (c) {
       return c.w >= expectedMarker * 0.6 && c.w <= expectedMarker * 1.6 &&
              c.h >= expectedMarker * 0.6 && c.h <= expectedMarker * 1.6;
@@ -421,13 +448,20 @@ function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics) {
     if (!geomValid) continue;
 
     // Try perspective correction + QR
-    // First try QR in expected top-right region (strict), then full image (lenient)
+    // First try QR in expected top-right region (strict), then full image (lenient).
+    // A varredura total só vale se o QR estiver no quadrante superior
+    // direito: sem isso, uma orientação errada (folha girada 90°) vence
+    // a correta só porque o jsQR achou o QR em algum lugar da imagem
+    // — foi o que acontecia com a folha otimizada inclinada 5°.
     const corrected = correctPerspective(cv, srcMat, corners);
-    var qrPayloadRegion = tryQROnCorrected(corrected, fn, true);
-    var qrPayloadFull = qrPayloadRegion ? null : tryQROnCorrected(corrected, fn, false);
-    var qrPayload = qrPayloadRegion || qrPayloadFull;
-    geom.qrFoundRegion = !!qrPayloadRegion;
-    geom.qrFoundFull = !!qrPayloadFull;
+    var qrRegion = tryQROnCorrected(corrected, fn, true);
+    var qrFull = qrRegion ? null : tryQROnCorrected(corrected, fn, false);
+    if (qrFull && !qrInTopRightQuadrant(qrFull.center, corrected.width, corrected.height)) {
+      qrFull = null;
+    }
+    var qrPayload = qrRegion ? qrRegion.data : (qrFull ? qrFull.data : null);
+    geom.qrFoundRegion = !!qrRegion;
+    geom.qrFoundFull = !!qrFull;
     geom.qrFound = !!qrPayload;
     if (qrPayload) geom.qrPayload = qrPayload.substring(0, 60);
 
@@ -437,14 +471,14 @@ function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics) {
       // QR_FULL = fallback (QR found but not in expected position)
       var isPortrait = aspect > 0.5 && aspect < 1.0;
       var score = 0;
-      if (qrPayloadRegion && isPortrait) score = 3;
-      else if (qrPayloadRegion) score = 2;
+      if (qrRegion && isPortrait) score = 3;
+      else if (qrRegion) score = 2;
       else score = 1;
 
       if (!bestQR || score > bestScore) {
         bestQR = qrPayload;
         bestScore = score;
-        bestQRIsRegion = !!qrPayloadRegion;
+        bestQRIsRegion = !!qrRegion;
         bestRot = r.rot;
         bestResult = { corners: corners, correctedImageData: corrected };
       }
@@ -549,11 +583,11 @@ self.onmessage = function (e) {
     return;
   }
   if (msg.type === 'process') {
-    const { imageData, returnDiagnostics } = msg;
+    const { imageData, returnDiagnostics, markerMm } = msg;
     if (cvReady && cvInstance) {
       try {
         const srcMat = cvInstance.matFromImageData(imageData);
-        const result = findCornerMarkers(cvInstance, srcMat, returnDiagnostics);
+        const result = findCornerMarkers(cvInstance, srcMat, returnDiagnostics, markerMm);
         const cornerMarkers = result.corners;
         let diagnostics = result.diagnostics || null;
         let correctedImageData = result.correctedImageData || null;

@@ -281,6 +281,230 @@
   color: #555;
 }
 
+/* Folha otimizada para leitura pelo celular v3.0 — NOVA VARIANTE, não
+   altera a folha oficial acima. Geometria em src/lib/omr-layout.ts
+   (variante 'celular'): margens 12mm, cabeçalho 74mm (grade a 88mm),
+   bolhas 9mm com contorno 2,5px, linhas 13mm, passo 14mm, tabelas 85mm
+   com vão de 12mm, coluna Nº 15mm, marcadores em L de 14mm (centro do
+   quadrado a 13/14mm da borda, igual à oficial), moldura de
+   enquadramento a 11mm da borda. Preto/branco puro, sem cinza: bordas
+   #000, cabeçalho sem fundo cinza. QR na mesma posição absoluta da
+   oficial (topo 22mm, borda direita a 17,9mm da folha). */
+.omr-m-page {
+  padding: 14mm 12mm 6mm;
+}
+/* Moldura de enquadramento: retângulo de alto contraste para alinhar a
+   folha na guia da leitura ao vivo. A 11mm da borda não toca os
+   marcadores de canto (folga de ~1–3mm) e fica a >19mm das bolhas. */
+.omr-m-frame {
+  position: absolute;
+  top: 11mm;
+  left: 11mm;
+  right: 11mm;
+  bottom: 11mm;
+  border: 3px solid #000;
+  pointer-events: none;
+  z-index: 1;
+}
+.omr-m-head {
+  height: 74mm;
+  overflow: hidden;
+  box-sizing: border-box;
+  position: relative;
+}
+.omr-m-qr {
+  position: absolute;
+  top: 8mm;
+  right: 5.9mm;
+}
+.omr-m-logo {
+  height: 11mm;
+  display: flex;
+  align-items: center;
+}
+.omr-m-logo-fallback {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: bold;
+}
+.omr-m-title {
+  text-align: center;
+  font-size: 18px;
+  font-weight: bold;
+  letter-spacing: 0.5px;
+  line-height: 1.2;
+  margin: 2mm 0 1mm;
+}
+.omr-m-subtitle {
+  text-align: center;
+  font-size: 10px;
+  font-weight: bold;
+  margin: 0 0 2mm;
+}
+.omr-m-idbox {
+  border: 1.5px solid #000;
+  height: 30mm;
+  box-sizing: border-box;
+  margin-bottom: 2mm;
+}
+.omr-m-idrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 7.5mm;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border-bottom: 1.5px solid #000;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.omr-m-idrow:last-child { border-bottom: none; }
+.omr-m-idlabel { white-space: nowrap; }
+.omr-m-idright { margin-left: auto; }
+.omr-m-idline {
+  flex: 1;
+  border-bottom: 1px solid #000;
+  height: 10px;
+  min-width: 20mm;
+}
+.omr-m-idline-nota { flex: 0 0 40mm; }
+.omr-m-values {
+  box-sizing: border-box;
+}
+.omr-m-values p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.25;
+}
+.omr-m-values-title {
+  font-weight: bold;
+  font-size: 11px;
+}
+.omr-m-grid {
+  display: flex;
+  justify-content: flex-start;
+  gap: 12mm;
+}
+.omr-m-table {
+  width: 85mm;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.omr-m-table th,
+.omr-m-table td {
+  border: 1.5px solid #000;
+  text-align: center;
+  padding: 0;
+  background: #fff;
+}
+.omr-m-table th {
+  font-size: 14px;
+  font-weight: bold;
+  height: 9mm;
+}
+.omr-m-table td {
+  height: 13mm;
+  font-size: 11px;
+}
+.omr-m-table th.omr-m-numcol,
+.omr-m-table td.omr-m-numcol {
+  width: 15mm;
+  font-weight: bold;
+}
+.omr-m-table td.omr-m-numcol {
+  font-size: 16px;
+}
+.omr-m-bubble {
+  display: inline-block;
+  width: 9mm;
+  height: 9mm;
+  border: 2.5px solid #000;
+  border-radius: 50%;
+  background: white;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+.omr-m-attention {
+  margin: 3mm 0 2mm;
+  font-size: 11px;
+  line-height: 1.15;
+}
+.omr-m-attention p { margin: 0 0 2px; }
+.omr-m-attention-title { font-weight: bold; }
+.omr-m-discursive { margin: 0 0 2mm; }
+.omr-m-discursive-title {
+  font-weight: bold;
+  font-size: 12px;
+  margin: 0 0 2mm;
+}
+.omr-m-discursive-row {
+  font-size: 11px;
+  margin: 0 0 1mm;
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.omr-m-discursive-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 12mm;
+}
+.omr-m-discursive-grid .omr-m-discursive-line {
+  width: 20mm;
+}
+.omr-m-discursive-nota {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+  align-items: flex-end;
+}
+.omr-m-discursive-line {
+  display: inline-block;
+  width: 50mm;
+  border-bottom: 1px solid #000;
+  height: 12px;
+}
+.omr-m-footer {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid #000;
+  margin-top: 3mm;
+  padding-top: 1mm;
+  font-size: 10px;
+  color: #000;
+}
+/* Marcadores de canto da folha otimizada: L de 14mm com traço de 4px
+   (era 10mm/3px na oficial). O centro do quadrado continua a 13mm (X)
+   / 14mm (Y) da borda da folha, então a correção de perspectiva usa os
+   mesmos offsets. Caixa de 20mm ancorada a 3mm/4mm (superior) e 3mm/
+   273mm (inferior). */
+.omr-m-corner {
+  position: absolute;
+  width: 20mm;
+  height: 20mm;
+  z-index: 5;
+}
+.omr-m-corner-tl { top: 4mm; left: 3mm; }
+.omr-m-corner-tr { top: 4mm; right: 3mm; }
+.omr-m-corner-bl { top: 273mm; left: 3mm; }
+.omr-m-corner-br { top: 273mm; right: 3mm; }
+.omr-m-corner-inner {
+  position: absolute;
+  top: 3mm;
+  left: 3mm;
+  width: 14mm;
+  height: 14mm;
+  border: 4px solid #000;
+  background: white;
+}
+.omr-m-corner-tl .omr-m-corner-inner { border-right: none; border-bottom: none; }
+.omr-m-corner-tr .omr-m-corner-inner { border-left: none; border-bottom: none; }
+.omr-m-corner-bl .omr-m-corner-inner { border-right: none; border-top: none; }
+.omr-m-corner-br .omr-m-corner-inner { border-left: none; border-top: none; }
+
 .pdf-gabarito {
   /* Gabarito do Professor: flui naturalmente por múltiplas páginas A4 — sem quebra forçada */
 }

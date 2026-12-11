@@ -1,12 +1,15 @@
 import { forwardRef, useMemo } from 'react';
 import QRCode from 'qrcode-generator';
 import type { PdfExamData, PdfQuestion } from '@/lib/pdf-data';
+import type { OmrSheetVariant } from '@/lib/omr-layout';
 
 type DocType = 'prova' | 'gabarito' | 'cartao';
 
 type Props = {
   data: PdfExamData;
   docType: DocType;
+  /** Variante da folha de respostas ('oficial' é o padrão). */
+  sheetVariant?: OmrSheetVariant;
 };
 
 const difficultyLabels: Record<string, string> = {
@@ -401,11 +404,203 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
   );
 }
 
-function ExamPaper({ data }: { data: PdfExamData }) {
+const CARTAO_MOBILE_VERSION = '3.0';
+
+/**
+ * Folha otimizada para leitura pelo celular v3.0 — NOVA VARIANTE. Não
+ * altera a folha oficial: mesmos dados (identificação, valores,
+ * discursivas), mesmo QR de identificação (versão 3.0, na mesma posição
+ * absoluta: topo 22mm, borda direita a 17,9mm da folha), mesmas 20
+ * questões A–E em 1 página A4. Geometria em src/lib/omr-layout.ts
+ * (variante 'celular') e estilos .omr-m-* em index.css: bolhas 9mm,
+ * linhas 13mm, passo 14mm, marcadores em L de 14mm, preto/branco puro
+ * e moldura de enquadramento para alinhar na leitura ao vivo.
+ */
+function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
+  const { exam, discipline } = data;
+  const header = data.header ?? null;
+  const institution = data.institution ?? null;
+  const logoUrl = header?.logo_url || institution?.logo_url || null;
+
+  const objectiveQuestions = data.questions.filter((q) => q.question_type === 'objetiva');
+  const discursiveQuestions = data.questions.filter((q) => q.question_type === 'discursiva');
+  const cols = 2;
+  const perCol = Math.ceil(objectiveQuestions.length / cols);
+  const colData: PdfQuestion[][] = [];
+  for (let c = 0; c < cols; c++) {
+    colData.push(objectiveQuestions.slice(c * perCol, (c + 1) * perCol));
+  }
+
+  const fmt = (n: number) =>
+    n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+  const objScores = objectiveQuestions.map((q) => q.exam_score);
+  const objTotal = objScores.reduce((a, b) => a + b, 0);
+  const objEach =
+    objScores.length > 0 && objScores.every((s) => s === objScores[0])
+      ? fmt(objScores[0])
+      : null;
+  const discScores = discursiveQuestions.map((q) => q.exam_score);
+  const discTotal = discScores.reduce((a, b) => a + b, 0);
+  const discEach =
+    discScores.length > 0 && discScores.every((s) => s === discScores[0])
+      ? fmt(discScores[0])
+      : null;
+  const discursiveStart = objectiveQuestions.length;
+
+  return (
+    <div className="pdf-document pdf-page omr-page omr-m-page">
+      <div className="omr-m-frame" />
+      <MobileCornerMarker position="tl" />
+      <MobileCornerMarker position="tr" />
+      <MobileCornerMarker position="bl" />
+      <MobileCornerMarker position="br" />
+
+      <div className="omr-m-head">
+        {/* QR de identificação — versão 3.0, na MESMA posição absoluta da
+            folha oficial (topo 22mm, borda direita a 17,9mm da folha), para
+            a detecção de QR não mudar. A versão no QR identifica a
+            variante para o leitor. */}
+        <div className="omr-m-qr">
+          <QrCodeBlock examId={exam.id} version={CARTAO_MOBILE_VERSION} sizeMm={30} framed={false} showLabel={false} />
+        </div>
+        <div className="omr-m-logo">
+          {logoUrl ? (
+            <img
+              src={logoUrl}
+              alt="Logotipo da instituição"
+              style={{ maxHeight: 11, maxWidth: 120, objectFit: 'contain' }}
+            />
+          ) : (
+            <span className="omr-m-logo-fallback">
+              <svg width="22" height="20" viewBox="0 0 22 20" aria-hidden="true">
+                <polygon points="11,1 21,19 1,19" fill="#f26522" />
+              </svg>
+              Anhanguera
+            </span>
+          )}
+        </div>
+
+        <h2 className="omr-m-title">FOLHA DE RESPOSTAS – AVALIAÇÃO</h2>
+        <p className="omr-m-subtitle">Folha otimizada para leitura pelo celular</p>
+
+        <div className="omr-m-idbox">
+          <div className="omr-m-idrow">
+            <span className="omr-m-idlabel">Nome:</span>
+            <span className="omr-m-idline" />
+          </div>
+          <div className="omr-m-idrow">
+            <span className="omr-m-idlabel">
+              Professor/Preceptor: {data.professors.join(' / ') || '—'}
+            </span>
+            <span className="omr-m-idlabel omr-m-idright">
+              Data: {formatDate(exam.exam_date)}
+            </span>
+          </div>
+          <div className="omr-m-idrow">
+            <span className="omr-m-idlabel">
+              Disciplina: {discipline?.name ?? '—'}
+            </span>
+          </div>
+          <div className="omr-m-idrow">
+            <span className="omr-m-idlabel">Turma/Período:</span>
+            <span className="omr-m-idline" />
+            <span className="omr-m-idlabel omr-m-idright">Nota:</span>
+            <span className="omr-m-idline omr-m-idline-nota" />
+          </div>
+        </div>
+
+        <div className="omr-m-values">
+          <p className="omr-m-values-title">VALOR DAS QUESTÕES</p>
+          {objectiveQuestions.length > 0 && (
+            <p>
+              Múltipla escolha: {objEach ? `${objEach} pontos cada ` : ''}
+              ({objectiveQuestions.length} questões = {fmt(objTotal)} pontos)
+            </p>
+          )}
+          {discursiveQuestions.length > 0 && (
+            <p>
+              Discursivas: {discEach ? `${discEach} pontos cada ` : ''}
+              ({discursiveQuestions.length} questões = {fmt(discTotal)} pontos)
+            </p>
+          )}
+          <p>
+            <strong>TOTAL DA AVALIAÇÃO: {fmt(data.maxScore)} PONTOS</strong>
+          </p>
+        </div>
+      </div>
+
+      <div className="omr-m-grid">
+        {colData.map((col, ci) => (
+          <table key={ci} className="omr-m-table">
+            <thead>
+              <tr>
+                <th className="omr-m-numcol">Nº</th>
+                {['A', 'B', 'C', 'D', 'E'].map((label) => (
+                  <th key={label}>{label}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {col.map((q, qi) => {
+                const qIndex = ci * perCol + qi + 1;
+                return (
+                  <tr key={q.id}>
+                    <td className="omr-m-numcol">{qIndex}</td>
+                    {['A', 'B', 'C', 'D', 'E'].map((label) => (
+                      <td key={label}>
+                        <span className="omr-m-bubble" />
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        ))}
+      </div>
+
+      <div className="omr-m-attention">
+        <p className="omr-m-attention-title">ATENÇÃO:</p>
+        <p>
+          Marque apenas uma alternativa por questão, preenchendo completamente o círculo.
+          Preencha com caneta preta ou azul, sem rasuras.
+        </p>
+        <p>As respostas discursivas devem ser registradas nos espaços próprios da avaliação.</p>
+      </div>
+
+      {discursiveQuestions.length > 0 && (
+        <div className="omr-m-discursive">
+          <p className="omr-m-discursive-title">QUESTÕES DISCURSIVAS</p>
+          <div className={discursiveQuestions.length > 2 ? 'omr-m-discursive-grid' : undefined}>
+            {discursiveQuestions.map((q, i) => (
+              <p key={q.id} className="omr-m-discursive-row">
+                Questão {discursiveStart + i + 1} – {fmt(q.exam_score)} pontos
+                <span className="omr-m-discursive-nota">
+                  Nota: <span className="omr-m-discursive-line" />
+                </span>
+              </p>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="omr-m-footer">
+        <span>{discipline?.name ?? 'Odontologia'}</span>
+        <span>Folha otimizada p/ celular – Página 1</span>
+      </div>
+    </div>
+  );
+}
+
+function ExamPaper({ data, sheetVariant = 'oficial' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
   let qNum = 0;
   return (
     <>
-      <InstitutionalAnswerSheet data={data} />
+      {sheetVariant === 'celular' ? (
+        <MobileOptimizedAnswerSheet data={data} />
+      ) : (
+        <InstitutionalAnswerSheet data={data} />
+      )}
       <div className="pdf-document pdf-page">
       <PageHeader data={data} />
       <StudentInfoFields fields={data.header?.identification_fields} />
@@ -492,6 +687,14 @@ function AnswerKeyPaper({ data }: { data: PdfExamData }) {
 }
 
 const CARTAO_VERSION = '2.0';
+
+function MobileCornerMarker({ position }: { position: 'tl' | 'tr' | 'bl' | 'br' }) {
+  return (
+    <div className={`omr-m-corner omr-m-corner-${position}`}>
+      <div className="omr-m-corner-inner" />
+    </div>
+  );
+}
 
 function CornerMarker({ position }: { position: 'tl' | 'tr' | 'bl' | 'br' }) {
   return (
@@ -587,18 +790,23 @@ function QrCodeBlock({
 /**
  * Cartão-resposta standalone: a mesma folha institucional v2.0 usada como
  * primeira folha da prova — uma única folha para preencher e corrigir.
+ * Com sheetVariant 'celular', usa a folha otimizada v3.0.
  */
-function AnswerCard({ data }: { data: PdfExamData }) {
-  return <InstitutionalAnswerSheet data={data} />;
+function AnswerCard({ data, sheetVariant = 'oficial' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
+  return sheetVariant === 'celular' ? (
+    <MobileOptimizedAnswerSheet data={data} />
+  ) : (
+    <InstitutionalAnswerSheet data={data} />
+  );
 }
 
 
-export const ExamPdfDocument = forwardRef<HTMLDivElement, Props>(({ data, docType }, ref) => {
+export const ExamPdfDocument = forwardRef<HTMLDivElement, Props>(({ data, docType, sheetVariant = 'oficial' }, ref) => {
   return (
     <div ref={ref} className="pdf-print-root">
-      {docType === 'prova' && <ExamPaper data={data} />}
+      {docType === 'prova' && <ExamPaper data={data} sheetVariant={sheetVariant} />}
       {docType === 'gabarito' && <AnswerKeyPaper data={data} />}
-      {docType === 'cartao' && <AnswerCard data={data} />}
+      {docType === 'cartao' && <AnswerCard data={data} sheetVariant={sheetVariant} />}
     </div>
   );
 });

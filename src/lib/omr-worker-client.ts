@@ -13,6 +13,7 @@ import {
   type CornerMarkers,
   type ProgressCallback,
 } from '@/lib/omr-processor';
+import type { OmrSheetVariant, OmrVariantMode } from '@/lib/omr-layout';
 
 export type WorkerOmrResult = {
   success: boolean;
@@ -21,6 +22,8 @@ export type WorkerOmrResult = {
   qrPayload: string | null;
   examId: string | null;
   cardVersion: string | null;
+  /** Variante da folha usada na leitura ('oficial' v2.0 ou 'celular' v3.0). */
+  sheetVariant: OmrSheetVariant | null;
   cornerMarkers: CornerMarkers;
   annotatedImageData: ImageData | null;
 };
@@ -136,6 +139,7 @@ export async function processUploadViaWorker(
   objectiveCount: number,
   onProgress?: ProgressCallback,
   shouldCancel?: () => boolean,
+  variant: OmrVariantMode = 'auto',
 ): Promise<OmrResult> {
   const totalStart = performance.now();
 
@@ -163,6 +167,7 @@ export async function processUploadViaWorker(
       qrPayload: null,
       examId: null,
       cardVersion: null,
+      sheetVariant: null,
       cornerMarkers: null,
       answers: [],
       annotatedCanvas: null,
@@ -272,6 +277,7 @@ export async function processUploadViaWorker(
         width: imageData.width,
         height: imageData.height,
         objectiveCount,
+        variant,
       },
       transferables,
     );
@@ -323,6 +329,7 @@ export function processViaWorker(
   imageData: ImageData,
   objectiveCount: number,
   onProgress?: (step: string, label: string) => void,
+  variant: OmrVariantMode = 'auto',
 ): Promise<WorkerOmrResult> {
   const worker = getWorker();
 
@@ -387,6 +394,7 @@ export function processViaWorker(
         width: imageData.width,
         height: imageData.height,
         objectiveCount,
+        variant,
       },
       transferables,
     );
@@ -412,6 +420,7 @@ export function workerResultToOmrResult(wr: WorkerOmrResult): OmrResult {
     qrPayload: wr.qrPayload,
     examId: wr.examId,
     cardVersion: wr.cardVersion,
+    sheetVariant: wr.sheetVariant ?? null,
     cornerMarkers: wr.cornerMarkers,
     answers: wr.answers,
     annotatedCanvas,
