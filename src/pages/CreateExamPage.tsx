@@ -8,7 +8,6 @@ import {
   AlertCircle,
   CheckCircle2,
   ArrowLeft,
-  ArrowRight,
   Pencil,
   Plus,
   X,
@@ -16,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Discipline, Institution, ClassRoom, Exam, Profile, ExamProfessor } from '@/types/database';
 import type { NavKey } from '@/components/Sidebar';
+import { CreationSteps } from '@/components/CreationSteps';
 
 type Props = {
   examId?: string | null;
@@ -268,24 +268,8 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Step indicator */}
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span className="flex items-center gap-2 rounded-lg bg-teal-600 px-3 py-1.5 font-semibold text-white">
-          1. Identificação
-        </span>
-        <ArrowRight size={16} className="text-navy-300" />
-        <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-500">
-          2. Configuração e notas
-        </span>
-        <ArrowRight size={16} className="text-navy-300" />
-        <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-500">
-          3. Questões e validação
-        </span>
-        <ArrowRight size={16} className="text-navy-300" />
-        <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-500">
-          4. Entrega
-        </span>
-      </div>
+      {/* Passo 1 de 3 — Identificação */}
+      <CreationSteps current={1} />
 
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
@@ -589,16 +573,16 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
               className="btn-secondary"
             >
               <Pencil size={18} />
-              Editar depois
+              Voltar para a configuração sem salvar
             </button>
           )}
-          <button type="submit" disabled={submitting} className="btn-primary">
+          <button type="submit" disabled={submitting} className="btn-primary px-6 py-3.5 text-base">
             {submitting ? (
               <Loader2 size={18} className="animate-spin" />
             ) : (
               <Save size={18} />
             )}
-            {isEditing ? 'Salvar e continuar' : 'Salvar e configurar prova'}
+            Salvar e ir para a configuração (passo 2)
           </button>
         </div>
       </form>

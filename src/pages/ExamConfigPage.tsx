@@ -19,6 +19,7 @@ import type { Exam, ExamConfig, Discipline, QuestionItem } from '@/types/databas
 import type { NavKey } from '@/components/Sidebar';
 import { QuestionGenerationPanel } from '@/components/QuestionGenerationPanel';
 import { QuestionBankAssembly } from '@/components/QuestionBankAssembly';
+import { CreationSteps } from '@/components/CreationSteps';
 
 type Props = {
   examId: string;
@@ -451,34 +452,12 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Step indicator */}
-      <div className="flex items-center gap-2 text-sm">
-        <button
-          type="button"
-          onClick={() => onBackToIdentification(examId)}
-          className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-600 transition-colors hover:bg-navy-200"
-        >
-          1. Identificação
-        </button>
-        <span
-          className={`flex items-center gap-2 rounded-lg px-3 py-1.5 font-semibold transition-colors ${
-            showGeneration ? 'bg-navy-100 text-navy-600 cursor-pointer' : 'bg-teal-600 text-white'
-          }`}
-          onClick={() => showGeneration && setShowGeneration(false)}
-        >
-          2. Configuração
-        </span>
-        <span
-          className={`flex items-center gap-2 rounded-lg px-3 py-1.5 font-semibold ${
-            showGeneration ? 'bg-teal-600 text-white' : 'bg-navy-100 text-navy-400'
-          }`}
-        >
-          3. Questões e validação
-        </span>
-        <span className="flex items-center gap-2 rounded-lg bg-navy-100 px-3 py-1.5 font-medium text-navy-400">
-          4. Entrega
-        </span>
-      </div>
+      {/* Passo 2 de 3 (configuração) ou Passo 3 de 3 (questões) */}
+      <CreationSteps
+        current={showGeneration ? 3 : 2}
+        onGoIdentification={() => onBackToIdentification(examId)}
+        onGoConfig={() => setShowGeneration(false)}
+      />
 
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
@@ -487,7 +466,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           </div>
           <div>
             <h1 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">
-              Configuração da prova
+              {showGeneration ? 'Questões da avaliação' : 'Configuração da prova'}
             </h1>
             <p className="text-sm text-navy-500">
               {exam.name}
@@ -967,9 +946,9 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
             <ArrowLeft size={18} />
             Voltar para identificação
           </button>
-          <button type="submit" disabled={submitting} className="btn-primary">
+          <button type="submit" disabled={submitting} className="btn-primary px-6 py-3.5 text-base">
             {submitting ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
-            Salvar configuração
+            Salvar configuração e ir para as questões (passo 3)
           </button>
         </div>
       </form>
@@ -1002,7 +981,11 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
       {!showGeneration && (
         <div className="card border-dashed border-navy-200 p-6">
-          <p className="mb-4 text-sm font-medium text-navy-700">Próxima etapa: escolha o método</p>
+          <p className="mb-1 text-base font-semibold text-navy-900">Como você quer montar as questões?</p>
+          <p className="mb-4 text-sm text-navy-500">
+            Na dúvida, deixe a primeira opção marcada: nela você insere as questões que já tem
+            (de colegas ou escritas por você) e complementa o que faltar com material enviado ou com IA pura.
+          </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <button
               type="button"
@@ -1019,9 +1002,10 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
                 <Sparkles size={20} />
               </div>
               <div>
-                <p className="font-medium text-navy-900">Gerar questões com IA</p>
+                <p className="font-medium text-navy-900">Inserir e complementar questões (recomendado)</p>
                 <p className="mt-0.5 text-xs text-navy-500">
-                  Cria novas questões com Gemini, Groq ou OpenRouter usando os parâmetros configurados.
+                  Questões de colegas, questões escritas por você, e o restante a IA completa:
+                  do material que você enviar ou por IA pura.
                 </p>
               </div>
             </button>
@@ -1049,7 +1033,8 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           </div>
           {genMode === 'ia' && (
             <p className="mt-3 text-sm text-navy-500">
-              Após salvar a configuração, o gerador de questões com IA utilizará estes parâmetros para criar a prova.
+              Ao tocar em "Salvar configuração e ir para as questões", você vai para o passo 3:
+              primeiro insere as questões que já tem, depois complementa o que faltar.
             </p>
           )}
           {genMode === 'banco' && (

@@ -60,10 +60,10 @@ import {
 type QuestionOrigin = 'ia' | 'received' | 'material' | 'manual';
 
 const ORIGIN_OPTIONS: { key: QuestionOrigin; icon: typeof Sparkles; title: string; desc: string }[] = [
-  { key: 'ia', icon: Sparkles, title: '100% por IA', desc: 'A IA gera as questões conforme a configuração.' },
-  { key: 'received', icon: Users, title: 'Material recebido', desc: 'Questões prontas de colegas: cole o texto ou envie o arquivo.' },
-  { key: 'material', icon: BookOpen, title: 'Material a enviar', desc: 'Envie apostilas e slides: a IA gera as questões só desse material.' },
-  { key: 'manual', icon: PenLine, title: 'Manual', desc: 'Você escreve as questões, objetivas ou discursivas.' },
+  { key: 'received', icon: Users, title: 'Questões de colegas', desc: 'Você já tem questões prontas: cole o texto ou envie o arquivo.' },
+  { key: 'manual', icon: PenLine, title: 'Escrever eu mesmo', desc: 'Você escreve as questões, objetivas ou discursivas.' },
+  { key: 'material', icon: BookOpen, title: 'Material para a IA ler', desc: 'Envie apostilas e slides: a IA cria questões só desse material.' },
+  { key: 'ia', icon: Sparkles, title: 'IA pura', desc: 'A IA cria as questões pelos conteúdos da disciplina.' },
 ];
 
 type ManualQuestion = {
@@ -205,21 +205,6 @@ export function QuestionGenerationPanel({
   const [success, setSuccess] = useState<string | null>(null);
   const [delivered, setDelivered] = useState(false);
   const [delivering, setDelivering] = useState(false);
-
-  async function handleDeliver() {
-    setDelivering(true);
-    const { error: deliverError } = await supabase
-      .from('exams')
-      .update({ status: 'entregue' })
-      .eq('id', examId);
-    setDelivering(false);
-    if (deliverError) {
-      setError(deliverError.message);
-      return;
-    }
-    setDelivered(true);
-    setSuccess('Avaliação entregue. Já pode ser aplicada à turma.');
-  }
   const [saving, setSaving] = useState(false);
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editContent, setEditContent] = useState('');
@@ -240,10 +225,12 @@ export function QuestionGenerationPanel({
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
 
   // Origem das questões: as origens se combinam — cada uma acrescenta
-  // questões ao mesmo conjunto da prova. Padrão: só "100% por IA".
+  // questões ao mesmo conjunto da prova. Padrão: "Questões de colegas"
+  // ligada, porque o fluxo é inserir primeiro o que já existe e depois
+  // complementar o que faltar (material enviado ou IA pura).
   const [origins, setOrigins] = useState<Record<QuestionOrigin, boolean>>({
-    ia: true,
-    received: false,
+    ia: false,
+    received: true,
     material: false,
     manual: false,
   });
@@ -317,6 +304,138 @@ export function QuestionGenerationPanel({
   const [importError, setImportError] = useState<string | null>(null);
   const [imported, setImported] = useState<GeneratedQuestion[] | null>(null);
   const [importWarnings, setImportWarnings] = useState<string[]>([]);
+
+  // ---------- Rascunho automático das questões pendentes ----------
+  // As questões pendentes vivem no estado do painel; sem isto, sair da tela,
+  // voltar para a configuração/identificação ou recarregar a página apagava
+  // tudo o que ainda não tinha sido salvo no banco (o professor perdeu uma
+  // prova inteira assim). O rascunho fica no localStorage, por avaliação, e
+  // é restaurado ao abrir o painel. Ele some sozinho quando as questões são
+  // salvas (o rascunho passa a ficar vazio) e é limpo ao entregar a
+  // avaliação.
+  type PanelDraft = {
+    version: 1;
+    generated: GeneratedQuestion[];
+    received: ReceivedQuestion[] | null;
+    receivedText: string;
+    receivedAnswerKeyText: string;
+    imported: GeneratedQuestion[] | null;
+    manualQuestions: ManualQuestion[];
+    origins: Record<QuestionOrigin, boolean>;
+  };
+  const draftKey = `odonto_rascunho_questoes_${examId}`;
+  const [restoredDraftCount, setRestoredDraftCount] = useState<number | null>(null);
+  // Só grava depois da tentativa de restauração: gravar o estado inicial
+  // vazio por cima apagaria o rascunho guardado antes de ele ser lido.
+  const draftReadyRef = useRef(false);
+  // Ao entregar, o rascunho é limpo e fica limpo enquanto nada mudar; se o
+  // professor voltar e fizer trabalho novo, a gravação recomeça sozinha.
+  const draftSuppressedSignatureRef = useRef<string | null>(null);
+
+  const currentDraft = useCallback(
+    (): PanelDraft => ({
+      version: 1,
+      generated,
+      received,
+      receivedText,
+      receivedAnswerKeyText,
+      imported,
+      manualQuestions,
+      origins,
+    }),
+    [generated, received, receivedText, receivedAnswerKeyText, imported, manualQuestions, origins],
+  );
+
+  const draftIsEmpty = (d: PanelDraft) =>
+    d.generated.length === 0 &&
+    !d.received?.length &&
+    !d.imported?.length &&
+    !d.receivedText.trim() &&
+    !d.receivedAnswerKeyText.trim() &&
+    !d.manualQuestions.some((m) => m.content.trim() || m.expected_answer.trim());
+
+  // Assinatura do trabalho não salvo (sem as origens: ligar/desligar um
+  // botão de origem não é trabalho novo e não deve ressuscitar um rascunho
+  // que acabou de ser limpo na entrega).
+  const draftSignature = (d: PanelDraft) =>
+    JSON.stringify([
+      d.generated,
+      d.received,
+      d.receivedText,
+      d.receivedAnswerKeyText,
+      d.imported,
+      d.manualQuestions,
+    ]);
+
+  const persistDraft = useCallback(() => {
+    if (!draftReadyRef.current) return;
+    const draft = currentDraft();
+    try {
+      if (draftSuppressedSignatureRef.current !== null) {
+        if (draftSignature(draft) === draftSuppressedSignatureRef.current) return;
+        draftSuppressedSignatureRef.current = null;
+      }
+      if (draftIsEmpty(draft)) {
+        localStorage.removeItem(draftKey);
+      } else {
+        localStorage.setItem(draftKey, JSON.stringify(draft));
+      }
+    } catch { /* armazenamento cheio ou indisponível: ignora */ }
+  }, [currentDraft, draftKey]);
+
+  const persistDraftRef = useRef(persistDraft);
+  persistDraftRef.current = persistDraft;
+
+  // Grava o rascunho a cada mudança (com um respiro para não gravar a cada
+  // tecla digitada nos campos de texto).
+  useEffect(() => {
+    if (!draftReadyRef.current) return;
+    const timer = setTimeout(() => persistDraftRef.current(), 400);
+    return () => clearTimeout(timer);
+  }, [persistDraft]);
+
+  // Ao sair da tela ou fechar/recarregar a página, grava na hora (sem
+  // esperar o respiro) para nenhuma questão pendente se perder.
+  useEffect(() => {
+    const flush = () => persistDraftRef.current();
+    window.addEventListener('beforeunload', flush);
+    return () => {
+      window.removeEventListener('beforeunload', flush);
+      flush();
+    };
+  }, []);
+
+  // Restaura o rascunho ao abrir o painel, depois que as questões salvas
+  // carregam — para não duplicar questão que já está no banco (comparação
+  // pelo enunciado, o mesmo critério do "Salvar todas as questões").
+  useEffect(() => {
+    if (loadingSaved || draftReadyRef.current) return;
+    draftReadyRef.current = true;
+    let draft: PanelDraft | null = null;
+    try {
+      const raw = localStorage.getItem(draftKey);
+      if (raw) draft = JSON.parse(raw) as PanelDraft;
+    } catch { draft = null; }
+    if (!draft || draft.version !== 1) return;
+    const savedContents = new Set(savedQuestions.map((q) => q.content));
+    const restoredGenerated = (draft.generated ?? []).filter((g) => !savedContents.has(g.content));
+    if (restoredGenerated.length > 0) setGenerated(restoredGenerated);
+    if (draft.received?.length) setReceived(draft.received);
+    if (draft.receivedText) setReceivedText(draft.receivedText);
+    if (draft.receivedAnswerKeyText) setReceivedAnswerKeyText(draft.receivedAnswerKeyText);
+    if (draft.imported?.length) setImported(draft.imported);
+    if (draft.manualQuestions?.length) setManualQuestions(draft.manualQuestions);
+    if (draft.origins) setOrigins(draft.origins);
+    if (restoredGenerated.length > 0) {
+      setRestoredDraftCount(restoredGenerated.length);
+    } else if (
+      draft.received?.length ||
+      draft.imported?.length ||
+      draft.manualQuestions?.some((m) => m.content.trim())
+    ) {
+      setRestoredDraftCount(0);
+    }
+  }, [loadingSaved, draftKey, savedQuestions]);
 
   const sortedQuestionItems = useMemo(() => {
     return [...questionItems].sort((a, b) => {
@@ -769,6 +888,12 @@ export function QuestionGenerationPanel({
   };
 
   const handleRemoveMaterial = async (id: string) => {
+    const file = materialsRef.current.find((f) => f.id === id);
+    const ok = window.confirm(
+      `Remover o material${file ? ` "${file.name}"` : ''}? ` +
+        'As questões já geradas não mudam, mas ele deixa de ser usado nas próximas gerações.',
+    );
+    if (!ok) return;
     const next = materialsRef.current.filter((f) => f.id !== id);
     setMaterials(next);
     setPreviewFileId((prev) => (prev === id ? null : prev));
@@ -828,6 +953,10 @@ export function QuestionGenerationPanel({
   };
 
   const removeImported = (index: number) => {
+    const ok = window.confirm(
+      'Remover esta questão da importação? Ela ainda não foi adicionada à prova e será perdida.',
+    );
+    if (!ok) return;
     setImported((prev) => prev?.filter((q) => q.index !== index) ?? null);
   };
 
@@ -1097,6 +1226,10 @@ export function QuestionGenerationPanel({
   };
 
   const removeReceived = (index: number) => {
+    const ok = window.confirm(
+      'Remover esta questão da leitura? Ela ainda não foi adicionada à prova e será perdida.',
+    );
+    if (!ok) return;
     setReceived((prev) => prev?.filter((q) => q.index !== index) ?? null);
   };
 
@@ -1371,6 +1504,13 @@ export function QuestionGenerationPanel({
   };
 
   const deleteManualQuestion = (key: string) => {
+    const target = manualQuestions.find((m) => m.key === key);
+    if (target?.content.trim()) {
+      const ok = window.confirm(
+        'Excluir esta questão manual? O que você escreveu nela será perdido.',
+      );
+      if (!ok) return;
+    }
     setManualQuestions((prev) => prev.filter((m) => m.key !== key));
   };
 
@@ -1486,7 +1626,7 @@ export function QuestionGenerationPanel({
       return;
     }
     if (opts?.mode === 'material' && materialsRef.current.length === 0) {
-      setError('Para gerar baseado no material, envie primeiro um material de base na origem "Material a enviar".');
+      setError('Para criar questões do material enviado, anexe primeiro um material no bloco "2. Complementar a avaliação" ou ligue "Material para a IA ler".');
       return;
     }
     setGenerating(true);
@@ -1615,6 +1755,19 @@ export function QuestionGenerationPanel({
     items: QuestionItem[];
     mode?: 'pura' | 'material';
   } | null>(null);
+  // O aviso da revisão pendente fica no topo da tela; quem clicou em gerar
+  // no bloco "Complementar a avaliação" (no fim) precisa ser levado até ele.
+  const pendingReviewWarningRef = useRef<HTMLDivElement | null>(null);
+  /** Bloco "2. Complementar a avaliação": a barra de próximo passo rola até ele. */
+  const complementBlockRef = useRef<HTMLDivElement | null>(null);
+  const scrollToComplement = () => {
+    complementBlockRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+  useEffect(() => {
+    if (pendingGenerate && pendingReviewWarningRef.current) {
+      pendingReviewWarningRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [pendingGenerate]);
   /** Escolha do modo no "Complementar com IA": IA pura ou só do material. */
   const [showComplementChooser, setShowComplementChooser] = useState(false);
   const [complementMode, setComplementMode] = useState<'pura' | 'material'>('pura');
@@ -1682,6 +1835,113 @@ export function QuestionGenerationPanel({
     void handleGenerate(items, e, opts);
   };
 
+  /** Descarta o rascunho restaurado (com confirmação: apaga o não salvo). */
+  const discardDraft = () => {
+    const pending = generated.length;
+    const ok = window.confirm(
+      `Descartar o rascunho?${pending > 0 ? ` As ${pending} questão(ões) não salvas serão apagadas.` : ''} ` +
+        'As questões já salvas nesta avaliação não são afetadas.',
+    );
+    if (!ok) return;
+    setGenerated([]);
+    setReceived(null);
+    setReceivedWarnings([]);
+    setReceivedText('');
+    setReceivedAnswerKeyText('');
+    setImported(null);
+    setImportWarnings([]);
+    setManualQuestions((prev) =>
+      prev.map((m) => ({
+        ...m,
+        content: '',
+        alternatives: m.type === 'objetiva' ? emptyManualAlternatives() : [],
+        correctLabel: '',
+        justification: '',
+        expected_answer: '',
+        correction_criteria: '',
+      })),
+    );
+    setRestoredDraftCount(null);
+    try { localStorage.removeItem(draftKey); } catch { /* ignora */ }
+  };
+
+  /**
+   * Voltar para a configuração. Com o rascunho automático nada se perde,
+   * mas o professor precisa saber disso antes de sair sem salvar.
+   */
+  const handleBack = () => {
+    const manualFilled = manualQuestions.filter((m) => m.content.trim()).length;
+    const unsaved = generated.length + pendingReviewCount + manualFilled;
+    if (unsaved > 0) {
+      const ok = window.confirm(
+        `Você tem trabalho não salvo nesta avaliação (${generated.length} questão(ões) pendente(s)` +
+          `${pendingReviewCount > 0 ? ` e ${pendingReviewCount} na revisão` : ''}). ` +
+          'Ele fica guardado como rascunho neste navegador e volta quando você abrir esta avaliação de novo. ' +
+          'Para gravar de vez no banco, use "Salvar todas as questões". Sair mesmo assim?',
+      );
+      if (!ok) return;
+    }
+    onBack();
+  };
+
+  /** "Gerar novamente" substitui as pendentes da IA: confirma antes. */
+  const handleRegenerateAll = (e: ReactMouseEvent) => {
+    if (aiPendingItems.length > 0) {
+      const ok = window.confirm(
+        `Gerar novamente substitui as ${aiPendingItems.length} questão(ões) pendente(s) criadas pela IA ` +
+          'por questões novas. As questões recebidas, manuais e salvas ficam como estão. Continuar?',
+      );
+      if (!ok) return;
+    }
+    requestGenerate(aiPendingItems, e);
+  };
+
+  async function handleDeliver() {
+    // Proteções: nunca entregar sem o professor saber exatamente o que
+    // está faltando. Pendentes não salvas seriam perdidas na entrega
+    // (o rascunho é limpo), então isso também é dito com todas as letras.
+    const missing = questionItems.length - totalInExam;
+    const problems: string[] = [];
+    if (missing > 0) {
+      problems.push(
+        `a prova está incompleta: ${totalInExam} de ${questionItems.length} questões — faltam ${missing}`,
+      );
+    }
+    if (generated.length > 0) {
+      problems.push(
+        `${generated.length} questão(ões) ainda NÃO foram salvas e serão PERDIDAS se entregar agora ` +
+          '(para guardá-las, toque em Cancelar e depois em "Salvar todas as questões")',
+      );
+    }
+    if (pendingReviewCount > 0) {
+      problems.push(
+        `${pendingReviewCount} questão(ões) estão na revisão, ainda não entraram na prova e serão perdidas`,
+      );
+    }
+    if (problems.length > 0) {
+      const ok = window.confirm(
+        `Atenção: ${problems.join('; ')}.\n\nEntregar a avaliação mesmo assim?`,
+      );
+      if (!ok) return;
+    }
+    setDelivering(true);
+    const { error: deliverError } = await supabase
+      .from('exams')
+      .update({ status: 'entregue' })
+      .eq('id', examId);
+    setDelivering(false);
+    if (deliverError) {
+      setError(deliverError.message);
+      return;
+    }
+    // Avaliação entregue: o rascunho local some. Se o professor voltar e
+    // fizer trabalho novo, o rascunho volta a ser gravado normalmente.
+    try { localStorage.removeItem(draftKey); } catch { /* ignora */ }
+    draftSuppressedSignatureRef.current = draftSignature(currentDraft());
+    setDelivered(true);
+    setSuccess('Avaliação entregue. Já pode ser aplicada à turma.');
+  }
+
   const handleSaveAll = async (e?: ReactMouseEvent) => {
     e?.preventDefault();
     setSaving(true);
@@ -1722,6 +1982,10 @@ export function QuestionGenerationPanel({
   };
 
   const handleDeleteSaved = async (questionId: string) => {
+    const ok = window.confirm(
+      'Excluir esta questão da avaliação? Ela já está salva no banco e será removida da prova.',
+    );
+    if (!ok) return;
     const { error: unlinkError } = await supabase
       .from('exam_questions')
       .delete()
@@ -1829,6 +2093,10 @@ export function QuestionGenerationPanel({
   };
 
   const deleteGenerated = (index: number) => {
+    const ok = window.confirm(
+      'Excluir esta questão pendente? Ela ainda não foi salva no banco e será perdida.',
+    );
+    if (!ok) return;
     setGenerated((prev) => prev.filter((g) => g.index !== index));
   };
 
@@ -1839,6 +2107,209 @@ export function QuestionGenerationPanel({
     ? Math.round(((batchProgress.current - (batchProgress.phase === 'generating' ? 0.5 : 0)) / batchProgress.total) * 100)
     : 0;
 
+  /**
+   * Bloco "Complementar a avaliação": fica logo depois da lista de
+   * questões que já existem, para o professor encontrar sem rolar até o
+   * topo da tela. Duas ações grandes, nomeadas pelo que fazem, gerando só
+   * as questões faltantes e respeitando tudo o que já foi fornecido
+   * (recebido, manual, salvo). Reaproveita requestGenerate/handleGenerate
+   * com mode 'material' (somente do material anexado) e 'pura'.
+   */
+  const renderComplementBlock = () => {
+    if (generating || totalInExam >= questionItems.length) return null;
+    const missing = remainingItems.length;
+    return (
+      <div ref={complementBlockRef} className="card scroll-mt-24 border-2 border-teal-500 bg-teal-50/50 p-5">
+        <h3 className="font-display text-xl font-bold text-navy-900">2. Complementar a avaliação</h3>
+        <p className="mt-1 text-base text-navy-700">
+          Faltam <strong>{missing} questão(ões)</strong> para completar a prova ({missingObjCount} objetiva(s) ·{' '}
+          {missingDiscCount} discursiva(s)). Escolha uma das duas opções abaixo — as questões que já
+          estão na prova não são refeitas nem substituídas; a IA cria só as que faltam.
+        </p>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <Cpu size={16} className="text-navy-500" />
+          <label className="text-sm font-medium text-navy-700">Provedor de IA:</label>
+          <div className="inline-flex rounded-lg border border-navy-200 bg-white p-0.5">
+            {(['gemini', 'groq', 'openrouter', 'nvidia'] as AiProvider[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                onClick={() => chooseProvider(p)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  provider === p
+                    ? 'bg-teal-600 text-white shadow-sm'
+                    : 'text-navy-600 hover:bg-navy-50'
+                }`}
+              >
+                {PROVIDER_LABELS[p]}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="mt-4 grid gap-3 sm:grid-cols-2">
+          {/* Complementar a partir do material anexado */}
+          <div className="rounded-xl border-2 border-teal-600 bg-white p-4">
+            <p className="font-display text-lg font-bold text-navy-900">Complementar com material enviado</p>
+            <p className="mt-0.5 text-sm text-navy-600">
+              A IA lê o material que você anexar aqui e cria as questões faltantes somente a partir dele.
+            </p>
+            {materials.length > 0 && (
+              <div className="mt-3 space-y-1">
+                <p className="text-xs font-medium text-navy-700">
+                  Material já anexado (pode usar este, sem anexar de novo):
+                </p>
+                {materials.map((f) => (
+                  <p key={f.id} className="flex items-center gap-1.5 text-xs text-navy-600">
+                    <FileText size={13} className="shrink-0 text-teal-600" />
+                    <span className="truncate">{f.name}</span>
+                  </p>
+                ))}
+              </div>
+            )}
+            <label className="btn-secondary mt-3 inline-flex cursor-pointer">
+              <Upload size={16} />
+              {extracting
+                ? 'Extraindo texto...'
+                : materials.length > 0
+                  ? 'Anexar outro material'
+                  : 'Anexar material (PDF, DOCX, PPTX, TXT ou MD)'}
+              <input
+                type="file"
+                accept={ACCEPTED_EXTENSIONS.join(',')}
+                multiple
+                className="hidden"
+                disabled={extracting}
+                onChange={(e) => {
+                  void handleMaterialFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+            {extracting && <Loader2 size={18} className="ml-3 inline animate-spin text-teal-600" />}
+            {materialError && <p className="mt-2 text-sm text-red-600">{materialError}</p>}
+            <button
+              type="button"
+              onClick={() => requestGenerate(remainingItems, undefined, { mode: 'material' })}
+              disabled={saving || extracting || materials.length === 0}
+              className="btn-primary mt-3 w-full justify-center px-5 py-3.5 text-base"
+            >
+              <BookOpen size={20} />
+              Criar as {missing} questões faltantes do material enviado
+            </button>
+            {materials.length === 0 && (
+              <p className="mt-2 text-xs text-amber-700">
+                Anexe um material acima para gerar a partir dele.
+              </p>
+            )}
+          </div>
+
+          {/* Complementar com IA pura */}
+          <div className="rounded-xl border-2 border-navy-200 bg-white p-4">
+            <p className="font-display text-lg font-bold text-navy-900">Complementar com IA pura</p>
+            <p className="mt-0.5 text-sm text-navy-600">
+              A IA cria as questões faltantes pelos conteúdos da disciplina, sem precisar de material.
+            </p>
+            <button
+              type="button"
+              onClick={() => requestGenerate(remainingItems, undefined, { mode: 'pura' })}
+              disabled={saving}
+              className="btn-primary mt-3 w-full justify-center px-5 py-3.5 text-base"
+            >
+              <Sparkles size={20} />
+              Criar as {missing} questões faltantes com IA pura
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <span className="text-sm text-navy-500">Prefere escrever você mesmo?</span>
+          <button
+            type="button"
+            onClick={handleCompleteManually}
+            disabled={saving}
+            className="btn-secondary"
+          >
+            <PenLine size={16} />
+            Completar manualmente
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  /**
+   * Barra fixa de "próximo passo": fica grudada no rodapé da tela de
+   * questões e diz, em uma frase, o que fazer agora — com o botão da
+   * ação principal na própria barra. É o antídoto para "não encontrei
+   * o botão": a próxima ação está sempre na frente do professor.
+   */
+  const renderNextStepBar = () => {
+    const missing = questionItems.length - totalInExam;
+    let message: string;
+    let action: { label: string; onClick: () => void; disabled?: boolean } | null = null;
+
+    if (delivered) {
+      message = 'Avaliação entregue. Já pode ser aplicada à turma.';
+    } else if (generating) {
+      message = 'A IA está criando as questões. Aguarde terminar — não feche esta tela.';
+    } else if (saving) {
+      message = 'Salvando as questões no banco de dados...';
+    } else if (pendingReviewCount > 0) {
+      message =
+        `Você tem ${pendingReviewCount} questão(ões) na revisão que ainda não entraram na prova. ` +
+        'Toque em "Adicionar à prova" para elas contarem.';
+      action = { label: 'Adicionar à prova', onClick: addAllPendingReview };
+    } else if (totalInExam === 0) {
+      message =
+        'Comece pelo número 1: insira as questões que você já tem (de colegas ou escritas por você). ' +
+        'Ou toque em "Complementar a avaliação" para a IA criar as questões.';
+      action = { label: 'Complementar a avaliação', onClick: scrollToComplement };
+    } else if (missing > 0) {
+      message =
+        `Faltam ${missing} questão(ões) (${totalInExam} de ${questionItems.length}). ` +
+        'Insira mais questões no número 1 ou toque em "Complementar a avaliação": ' +
+        'com material enviado ou com IA pura.';
+      action = { label: 'Complementar a avaliação', onClick: scrollToComplement };
+    } else if (generated.length > 0) {
+      message = `Prova completa (${totalInExam} de ${questionItems.length})! Toque em "Salvar todas as questões".`;
+      action = {
+        label: `Salvar todas as questões (${generated.length} pendente${generated.length === 1 ? '' : 's'})`,
+        onClick: () => void handleSaveAll(),
+      };
+    } else {
+      message = 'Tudo salvo. Toque em "Entregar avaliação" quando estiver pronta.';
+      action = {
+        label: 'Entregar avaliação',
+        onClick: () => void handleDeliver(),
+        disabled: delivering,
+      };
+    }
+
+    return (
+      <div className="sticky bottom-4 z-30 rounded-2xl border-2 border-teal-600 bg-white p-4 shadow-xl">
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+          <p className="flex-1 text-base font-medium text-navy-900">
+            <span className="font-bold text-teal-700">Próximo passo: </span>
+            {message}
+          </p>
+          {action && (
+            <button
+              type="button"
+              onClick={action.onClick}
+              disabled={action.disabled}
+              className="btn-primary shrink-0 justify-center px-6 py-3.5 text-base"
+            >
+              {action.label}
+            </button>
+          )}
+          {(generating || saving) && <Loader2 size={22} className="shrink-0 animate-spin text-teal-600" />}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1848,15 +2319,15 @@ export function QuestionGenerationPanel({
           </div>
           <div>
             <h2 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">
-              Questões geradas por IA
+              Questões da avaliação
             </h2>
             <p className="text-sm text-navy-500">
-              {examName} — {questionItems.length} questão(ões) configurada(s)
+              {examName} — {questionItems.length} questão(ões) configurada(s). Siga os números 1, 2 e 3 abaixo.
             </p>
           </div>
         </div>
 
-        <button type="button" onClick={onBack} className="btn-secondary">
+        <button type="button" onClick={handleBack} className="btn-secondary">
           <ArrowLeft size={18} />
           Voltar para configuração
         </button>
@@ -1880,23 +2351,51 @@ export function QuestionGenerationPanel({
           <span>{success}</span>
         </div>
       )}
+      {restoredDraftCount !== null && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-700">
+          <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+          <span className="flex-1">
+            {restoredDraftCount > 0
+              ? `Rascunho restaurado com ${restoredDraftCount} questão(ões) não salvas. Elas voltaram para a lista abaixo — clique em "Salvar todas as questões" quando estiver pronto.`
+              : 'Rascunho restaurado: você tinha trabalho não salvo nesta avaliação (questões na revisão ou manuais).'}
+          </span>
+          <button
+            type="button"
+            onClick={discardDraft}
+            className="shrink-0 rounded-lg px-2 py-1 text-xs font-medium text-teal-800 underline hover:bg-teal-100"
+          >
+            Descartar rascunho
+          </button>
+          <button
+            type="button"
+            onClick={() => setRestoredDraftCount(null)}
+            className="shrink-0 rounded-lg p-1 text-teal-600 hover:bg-teal-100"
+            title="Fechar aviso"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
 
       {/* Contador da prova: soma as questões de todas as origens */}
-      <div className="card p-5">
+      <div className="card border-2 border-navy-900 p-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="font-display text-base font-semibold text-navy-900">
+            <h3 className="font-display text-2xl font-bold text-navy-900">
               Questões na prova: {totalInExam} de {questionItems.length}
+              {totalInExam < questionItems.length
+                ? ` — faltam ${questionItems.length - totalInExam}`
+                : ' — prova completa!'}
             </h3>
-            <p className="mt-1 text-sm text-navy-500">
-              {objInExam} objetiva(s) · {discInExam} discursiva(s) — {savedQuestions.length} salva(s) + {generated.length} pendente(s).
+            <p className="mt-1 text-base text-navy-600">
+              {objInExam} objetiva(s) · {discInExam} discursiva(s) — {savedQuestions.length} salva(s) + {generated.length} pendente(s) para salvar.
             </p>
           </div>
           {totalInExam > questionItems.length && (
             <span className="badge bg-amber-100 text-amber-700">Acima do configurado</span>
           )}
         </div>
-        <div className="mt-3 h-2 overflow-hidden rounded-full bg-navy-100">
+        <div className="mt-3 h-3.5 overflow-hidden rounded-full bg-navy-100">
           <div
             className="h-full rounded-full bg-gradient-to-r from-teal-500 to-teal-600 transition-all duration-500"
             style={{ width: `${questionItems.length > 0 ? Math.min(100, Math.round((totalInExam / questionItems.length) * 100)) : 0}%` }}
@@ -1939,7 +2438,7 @@ export function QuestionGenerationPanel({
                   {missingObjCount} objetiva(s) · {missingDiscCount} discursiva(s) — só o que falta; o que já
                   foi fornecido (recebido, manual, salvo) não é refeito nem substituído.
                   {origins.manual && missingDiscCount > 0
-                    ? ' Inclui as discursivas: a IA vai criá-las mesmo com a origem manual ligada.'
+                    ? ' Inclui as discursivas: a IA vai criá-las mesmo com "Escrever eu mesmo" ligado.'
                     : ''}
                 </p>
                 <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -1972,9 +2471,9 @@ export function QuestionGenerationPanel({
                         : 'border-navy-200 bg-white hover:border-navy-300'
                     }`}
                   >
-                    <p className="font-medium text-navy-900">IA pura</p>
+                    <p className="font-medium text-navy-900">Complementar com IA pura</p>
                     <p className="mt-0.5 text-xs text-navy-500">
-                      Gera a partir dos conteúdos e da disciplina, com conhecimento geral.
+                      A IA cria as questões faltantes pelos conteúdos da disciplina.
                     </p>
                   </button>
                   <button
@@ -1987,13 +2486,14 @@ export function QuestionGenerationPanel({
                         : 'border-navy-200 bg-white hover:border-navy-300'
                     } ${materials.length === 0 ? 'cursor-not-allowed opacity-60' : ''}`}
                   >
-                    <p className="font-medium text-navy-900">Baseado no material fornecido</p>
+                    <p className="font-medium text-navy-900">Complementar com material enviado</p>
                     <p className="mt-0.5 text-xs text-navy-500">
-                      Gera SOMENTE a partir do material de base enviado — nada de conhecimento geral.
+                      A IA lê o material enviado e cria as questões faltantes somente a partir dele.
                     </p>
                     {materials.length === 0 && (
                       <p className="mt-1 text-xs text-amber-700">
-                        Envie um material na origem "Material a enviar" para usar esta opção.
+                        Anexe um material no bloco "2. Complementar a avaliação", logo depois das questões,
+                        ou ligue "Material para a IA ler" abaixo.
                       </p>
                     )}
                   </button>
@@ -2027,7 +2527,7 @@ export function QuestionGenerationPanel({
 
       {/* Aviso: há questões na revisão ainda não adicionadas — gerar agora faria a IA criar também esses itens */}
       {pendingGenerate && pendingReviewCount > 0 && (
-        <div className="card border-amber-300 bg-amber-50 p-5">
+        <div ref={pendingReviewWarningRef} className="card border-amber-300 bg-amber-50 p-5">
           <div className="flex items-start gap-3">
             <AlertCircle size={20} className="mt-0.5 shrink-0 text-amber-600" />
             <div className="min-w-0 flex-1">
@@ -2066,12 +2566,14 @@ export function QuestionGenerationPanel({
         </div>
       )}
 
-      {/* Origem das questões: 4 botões independentes, qualquer combinação vale */}
+      {/* 1. Insira as questões que você já tem (origens combináveis) */}
       <div className="card p-5">
-        <h3 className="font-display text-base font-semibold text-navy-900">Origem das questões</h3>
-        <p className="mt-1 text-sm text-navy-500">
-          Ligue uma ou mais origens — cada uma acrescenta questões à mesma prova. Toque para ligar ou desligar;
-          cada origem ligada mostra a sua seção abaixo.
+        <h3 className="font-display text-xl font-bold text-navy-900">1. Insira as questões que você já tem</h3>
+        <p className="mt-1 text-base text-navy-600">
+          Comece por aqui: questões de colegas ou escritas por você. Toque para ligar ou desligar
+          cada opção — pode ligar várias ao mesmo tempo, todas entram na mesma prova.
+          O que faltar, você completa depois no bloco <strong>"2. Complementar a avaliação"</strong>,
+          logo depois das questões: com material enviado ou com IA pura.
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
           {ORIGIN_OPTIONS.map(({ key, icon: Icon, title, desc }) => (
@@ -2096,8 +2598,9 @@ export function QuestionGenerationPanel({
           ))}
         </div>
         {!origins.ia && !origins.received && !origins.material && !origins.manual && (
-          <p className="mt-3 text-sm text-amber-700">
-            Nenhuma origem ligada. Ligue ao menos uma origem para montar a prova.
+          <p className="mt-3 text-base font-medium text-amber-700">
+            Nenhuma opção ligada. Ligue ao menos uma opção acima para inserir questões —
+            ou use o bloco "2. Complementar a avaliação", logo depois das questões.
           </p>
         )}
       </div>
@@ -2110,7 +2613,7 @@ export function QuestionGenerationPanel({
             <BookOpen size={20} />
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="font-display text-base font-semibold text-navy-900">Material a enviar (IA gera do material)</h3>
+            <h3 className="font-display text-lg font-bold text-navy-900">Material para a IA ler</h3>
             <p className="mt-1 text-sm text-navy-500">
               Envie apostilas, slides ou textos com o conteúdo específico da prova (PDF, PPTX, DOCX, TXT ou MD).
               A IA usará apenas esse material como fonte das questões. O texto é extraído no
@@ -2143,7 +2646,9 @@ export function QuestionGenerationPanel({
 
         {materials.length === 0 ? (
           <p className="mt-3 text-sm text-navy-400">
-            Nenhum material enviado. Sem material, a IA gera as questões a partir do conhecimento geral da disciplina.
+            Nenhum material enviado. Anexe um arquivo acima e o botão para gerar as questões
+            faltantes a partir dele aparece aqui. Sem material, a IA gera as questões a partir
+            do conhecimento geral da disciplina.
           </p>
         ) : (
           <div className="mt-4 space-y-2">
@@ -2200,6 +2705,21 @@ export function QuestionGenerationPanel({
                 </span>
               </span>
             </label>
+            {totalInExam < questionItems.length ? (
+              <button
+                type="button"
+                onClick={() => requestGenerate(remainingItems)}
+                disabled={generating || saving || extracting}
+                className="btn-primary mt-3"
+              >
+                <BookOpen size={18} />
+                Gerar as {remainingItems.length} questões faltantes a partir deste material
+              </button>
+            ) : (
+              <p className="mt-3 text-sm text-teal-700">
+                A prova já está completa — nenhuma questão faltando.
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -2213,7 +2733,7 @@ export function QuestionGenerationPanel({
             <FileSearch size={20} />
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="font-display text-base font-semibold text-navy-900">Material recebido (questões de colegas)</h3>
+            <h3 className="font-display text-lg font-bold text-navy-900">Questões de colegas</h3>
             <p className="mt-1 text-sm text-navy-500">
               Cole o texto das questões enviadas por colegas ou envie o arquivo (PDF, DOCX ou TXT).
               A IA separa as questões e identifica as alternativas. O gabarito pode vir junto: em
@@ -2419,6 +2939,11 @@ export function QuestionGenerationPanel({
               <button
                 type="button"
                 onClick={() => {
+                  const ok = window.confirm(
+                    `Descartar a leitura? As ${received.length} questão(ões) lida(s) do material recebido ` +
+                      'serão apagadas e não entrarão na prova.',
+                  );
+                  if (!ok) return;
                   setReceived(null);
                   setReceivedWarnings([]);
                   setReceivedAnswerKeyText('');
@@ -2644,6 +3169,11 @@ export function QuestionGenerationPanel({
               <button
                 type="button"
                 onClick={() => {
+                  const ok = window.confirm(
+                    `Descartar a importação? As ${imported.length} questão(ões) lida(s) do PDF ` +
+                      'serão apagadas e não entrarão na prova.',
+                  );
+                  if (!ok) return;
                   setImported(null);
                   setImportWarnings([]);
                 }}
@@ -2665,8 +3195,8 @@ export function QuestionGenerationPanel({
                 <PenLine size={20} />
               </div>
               <div>
-                <h3 className="font-display text-base font-semibold text-navy-900">
-                  Questões do professor (manual)
+                <h3 className="font-display text-lg font-bold text-navy-900">
+                  Escrever eu mesmo
                 </h3>
                 <p className="text-sm text-navy-500">
                   {manualQuestions.filter((m) => m.content.trim()).length} de {manualQuestions.length} preenchida(s).
@@ -2829,13 +3359,13 @@ export function QuestionGenerationPanel({
         <div className="card p-8 text-center">
           <Sparkles size={40} className="mx-auto text-teal-500" />
           <h3 className="mt-3 font-display text-lg font-semibold text-navy-900">
-            Gerar questões com inteligência artificial
+            IA pura: criar as questões que faltam
           </h3>
           <p className="mt-2 max-w-lg mx-auto text-sm text-navy-500">
             A IA criará {remainingAiItems.length} questão(ões) de Odontologia respeitando a disciplina,
             os conteúdos, a dificuldade e a pontuação que você configurou.
             {origins.manual
-              ? ' As discursivas são as que você escreveu na seção manual.'
+              ? ' As discursivas são as que você escreveu em "Escrever eu mesmo".'
               : ''}
             {origins.material && materials.length > 0
               ? ' O material de base enviado será usado como fonte das questões.'
@@ -2911,12 +3441,13 @@ export function QuestionGenerationPanel({
         <div className="card p-8 text-center">
           <ListChecks size={40} className="mx-auto text-teal-500" />
           <h3 className="mt-3 font-display text-lg font-semibold text-navy-900">
-            Monte a prova pelas origens acima
+            Comece pelo número 1, logo acima
           </h3>
           <p className="mt-2 max-w-lg mx-auto text-sm text-navy-500">
-            Ligue "100% por IA" para gerar, "Material recebido" para aproveitar questões de colegas,
-            "Material a enviar" para gerar do seu material ou "Manual" para escrever as questões.
-            Você também pode importar questões de um PDF na seção abaixo.
+            Insira as questões que você já tem (de colegas ou escritas por você).
+            Depois, no bloco "2. Complementar a avaliação", a IA cria só as que faltarem:
+            do material que você enviar ou por IA pura. Você também pode importar questões
+            de um PDF na seção "Questões de colegas".
           </p>
         </div>
       )}
@@ -2968,8 +3499,9 @@ export function QuestionGenerationPanel({
                 </span>
               )}
             </div>
-            <p className="text-sm text-navy-600">
-              Revise as questões abaixo antes de salvar no banco de dados.
+            <p className="text-base font-medium text-navy-700">
+              Questões inseridas, ainda pendentes para salvar. Revise abaixo — logo depois delas
+              fica o bloco "2. Complementar a avaliação".
             </p>
             <div className="flex flex-wrap items-center gap-2">
               <div className="inline-flex rounded-lg border border-navy-200 bg-white p-0.5">
@@ -3024,7 +3556,7 @@ export function QuestionGenerationPanel({
               </div>
               <button
                 type="button"
-                onClick={(e) => requestGenerate(aiPendingItems, e)}
+                onClick={handleRegenerateAll}
                 disabled={aiPendingItems.length === 0}
                 className="btn-secondary"
               >
@@ -3242,6 +3774,11 @@ export function QuestionGenerationPanel({
         </>
       )}
 
+      {/* Complementar a avaliação: logo depois das questões que já existem,
+          para não precisar rolar até o topo. Sem pendentes e sem salvas,
+          aparece aqui também (a prova está incompleta do mesmo jeito). */}
+      {(hasGenerated || !hasSaved) && renderComplementBlock()}
+
       {/* Completar gabarito com IA: só as questões sem resposta */}
       {missingKeyQuestions.length > 0 && !generating && (
         <div className="card p-5">
@@ -3362,7 +3899,17 @@ export function QuestionGenerationPanel({
                   {applyingKeys ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
                   Aplicar todas
                 </button>
-                <button type="button" onClick={() => setKeyProposals(null)} className="btn-secondary">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const ok = window.confirm(
+                      'Descartar as propostas de gabarito da IA? Nenhuma resposta será aplicada.',
+                    );
+                    if (!ok) return;
+                    setKeyProposals(null);
+                  }}
+                  className="btn-secondary"
+                >
                   Descartar propostas
                 </button>
               </div>
@@ -3436,34 +3983,68 @@ export function QuestionGenerationPanel({
         </div>
       )}
 
-      {hasSaved && !generating && (
-        <div className="card border-teal-200 bg-teal-50/50 p-5">
-          <h3 className="font-display text-base font-semibold text-navy-900">
-            {delivered ? 'Avaliação entregue' : 'Validação concluída — pronta para entregar'}
-          </h3>
-          <p className="mt-1 text-sm text-navy-500">
-            {savedQuestions.length} questão(ões) salva(s) e revisada(s).
+      {/* Só há questões salvas (nenhuma pendente): o bloco de complementar
+          fica logo depois delas, antes do cartão de entrega. */}
+      {!hasGenerated && hasSaved && renderComplementBlock()}
+
+      {/* 3. Salvar e entregar: sempre visível no fim da tela, para o
+          professor nunca precisar caçar onde salva nem onde entrega. */}
+      {!generating && (
+        <div className="card border-2 border-teal-500 bg-teal-50/50 p-5">
+          <h3 className="font-display text-xl font-bold text-navy-900">3. Salvar e entregar</h3>
+          <p className="mt-1 text-base text-navy-700">
             {delivered
-              ? ' A avaliação foi entregue e já pode ser aplicada à turma.'
-              : ' Confira as questões acima e entregue a avaliação quando estiver pronta.'}
+              ? 'Avaliação entregue. Já pode ser aplicada à turma.'
+              : totalInExam === 0
+                ? 'Ainda não há questões na prova. Insira questões no número 1 ou complemente no número 2.'
+                : totalInExam < questionItems.length
+                  ? `A prova tem ${totalInExam} de ${questionItems.length} questões — faltam ${questionItems.length - totalInExam}. ` +
+                    'Você pode salvar o que já tem e continuar depois: nada se perde.'
+                  : generated.length > 0
+                    ? `Prova completa: ${totalInExam} de ${questionItems.length} questões. ` +
+                      `Salve as ${generated.length} questão(ões) pendente(s) e depois entregue.`
+                    : `Tudo salvo: ${savedQuestions.length} questão(ões) na prova. Confira acima e entregue quando estiver pronta.`}
           </p>
           {!delivered && (
-            <button
-              type="button"
-              onClick={handleDeliver}
-              disabled={delivering}
-              className="btn-primary mt-4"
-            >
-              {delivering ? (
-                <Loader2 size={18} className="animate-spin" />
-              ) : (
-                <CheckCircle2 size={18} />
-              )}
-              Entregar avaliação
-            </button>
+            <div className="mt-4 flex flex-col gap-3 sm:flex-row">
+              <button
+                type="button"
+                onClick={handleSaveAll}
+                disabled={saving || generated.length === 0}
+                className="btn-primary flex-1 justify-center px-6 py-4 text-lg"
+              >
+                {saving ? <Loader2 size={22} className="animate-spin" /> : <Save size={22} />}
+                {saving && saveProgress
+                  ? `Salvando ${saveProgress.current}/${saveProgress.total}...`
+                  : generated.length > 0
+                    ? `Salvar todas as questões (${generated.length} pendente${generated.length === 1 ? '' : 's'})`
+                    : 'Todas as questões já estão salvas'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDeliver}
+                disabled={delivering || totalInExam === 0}
+                className="btn-secondary flex-1 justify-center border-2 border-teal-600 px-6 py-4 text-lg text-teal-800"
+              >
+                {delivering ? (
+                  <Loader2 size={22} className="animate-spin" />
+                ) : (
+                  <CheckCircle2 size={22} />
+                )}
+                Entregar avaliação
+              </button>
+            </div>
+          )}
+          {!delivered && totalInExam > 0 && totalInExam < questionItems.length && (
+            <p className="mt-3 text-sm text-amber-700">
+              Entregar com a prova incompleta pede uma confirmação antes — nada é entregue sem você confirmar.
+            </p>
           )}
         </div>
       )}
+
+      {/* Próximo passo: sempre visível, grudado no rodapé da tela */}
+      {renderNextStepBar()}
     </div>
   );
 }
