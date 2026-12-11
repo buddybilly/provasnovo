@@ -30,12 +30,11 @@ function orderedQuestions(data: PdfExamData): PdfQuestion[] {
 
 function formatDate(dateStr: string | null): string {
   if (!dateStr) return '___/___/______';
-  try {
-    const d = new Date(dateStr);
-    return d.toLocaleDateString('pt-BR');
-  } catch {
-    return '___/___/______';
-  }
+  // exam_date é data somente-dia ('YYYY-MM-DD'): montar DD/MM/AAAA direto,
+  // sem passar por Date — new Date('2026-12-14') é meia-noite UTC e, no
+  // fuso America/Sao_Paulo, imprimia 13/12/2026 (um dia antes).
+  const [y, m, d] = dateStr.slice(0, 10).split('-');
+  return y && m && d ? `${d}/${m}/${y}` : '___/___/______';
 }
 
 function PageHeader({ data }: { data: PdfExamData }) {

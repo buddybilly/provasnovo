@@ -46,6 +46,14 @@ const difficultyColors: Record<string, string> = {
   avancada: 'bg-red-50 text-red-700',
 };
 
+// exam_date é data somente-dia ('YYYY-MM-DD'): montar DD/MM/AAAA direto,
+// sem passar por Date (meia-noite UTC imprimiria um dia antes no Brasil).
+function formatExamDate(value: string | null): string {
+  if (!value) return '';
+  const [y, m, d] = value.slice(0, 10).split('-');
+  return y && m && d ? `${d}/${m}/${y}` : value;
+}
+
 export function AnswerKeysPage() {
   const [exams, setExams] = useState<Exam[]>([]);
   const [disciplines, setDisciplines] = useState<Discipline[]>([]);
@@ -446,7 +454,7 @@ export function AnswerKeysPage() {
               <p className="mt-2 text-xs text-navy-500">
                 {disciplineName}
                 {selectedExam.semester ? ` · ${selectedExam.semester}` : ''}
-                {selectedExam.exam_date ? ` · ${selectedExam.exam_date}` : ''} · Nota
+                {selectedExam.exam_date ? ` · ${formatExamDate(selectedExam.exam_date)}` : ''} · Nota
                 máxima: {selectedExam.max_score}
               </p>
             )}
