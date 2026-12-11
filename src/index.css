@@ -555,7 +555,7 @@
 
 .pdf-header {
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-start;
   align-items: flex-start;
   border-bottom: 2px solid #1a1a1a;
   padding-bottom: 10px;
@@ -580,7 +580,7 @@
 }
 
 .pdf-exam-title {
-  text-align: right;
+  text-align: left;
 }
 
 .pdf-exam-title h1 {

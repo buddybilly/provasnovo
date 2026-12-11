@@ -39,37 +39,19 @@ function formatDate(dateStr: string | null): string {
 
 function PageHeader({ data }: { data: PdfExamData }) {
   const { exam, discipline } = data;
-  const header = data.header ?? null;
-  const institution = data.institution ?? null;
-  // Texto do cabeçalho padrão, senão o nome da instituição, senão o
-  // cabeçalho simples anterior.
-  const institutionName =
-    header?.header_text?.trim() ||
-    institution?.name ||
-    (exam.professor_name ? 'Universidade' : 'Instituição de Ensino');
-  const institutionSub =
-    institution?.acronym && discipline?.name
-      ? `${institution.acronym} · ${discipline.name}`
-      : (discipline?.name ?? 'Odontologia');
-  const logoUrl = header?.logo_url || institution?.logo_url || null;
-
+  // Nenhuma indicação de onde a avaliação foi realizada: sem nome, sigla,
+  // texto de cabeçalho institucional ou logotipo em qualquer documento.
   return (
     <div className="pdf-header">
-      <div className="pdf-institution-box">
-        {logoUrl && (
-          <img
-            src={logoUrl}
-            alt="Logotipo da instituição"
-            style={{ maxHeight: 48, maxWidth: 140, objectFit: 'contain', marginBottom: 6 }}
-          />
-        )}
-        <div className="pdf-institution-name">{institutionName}</div>
-        <div className="pdf-institution-sub">{institutionSub}</div>
-      </div>
       <div className="pdf-exam-title">
         <h1>{exam.name}</h1>
         <p>Disciplina: {discipline?.name ?? '—'}</p>
-        {exam.professor_name && <p>Professor(a): {exam.professor_name}</p>}
+        {data.professors.length > 0 && (
+          <p>
+            {data.professors.length > 1 ? 'Professores' : 'Professor(a)'}:{' '}
+            {data.professors.join(' / ')}
+          </p>
+        )}
         {exam.semester && <p>Semestre: {exam.semester}{exam.academic_year ? ` / ${exam.academic_year}` : ''}</p>}
       </div>
     </div>
@@ -223,7 +205,7 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
 /**
  * Folha de respostas institucional v2.0 — primeira folha da prova impressa
  * e cartão-resposta (docType 'cartao'). Reproduz EXATAMENTE o layout da
- * primeira página do modelo da instituição ("FOLHA DE RESPOSTAS –
+ * primeira página do modelo oficial ("FOLHA DE RESPOSTAS –
  * AVALIAÇÃO"): logotipo, título, caixa de identificação, valor das
  * questões, grade de bolhas A–E, atenção e questões discursivas com nota.
  *
@@ -241,9 +223,6 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
  */
 function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
   const { exam, discipline } = data;
-  const header = data.header ?? null;
-  const institution = data.institution ?? null;
-  const logoUrl = header?.logo_url || institution?.logo_url || null;
 
   const ordered = orderedQuestions(data);
   const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
@@ -286,22 +265,9 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
         <div className="omr-sheet-qr">
           <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} sizeMm={30} framed={false} showLabel={false} />
         </div>
-        <div className="omr-sheet-logo">
-          {logoUrl ? (
-            <img
-              src={logoUrl}
-              alt="Logotipo da instituição"
-              style={{ maxHeight: 14, maxWidth: 120, objectFit: 'contain' }}
-            />
-          ) : (
-            <span className="omr-sheet-logo-fallback">
-              <svg width="22" height="20" viewBox="0 0 22 20" aria-hidden="true">
-                <polygon points="11,1 21,19 1,19" fill="#f26522" />
-              </svg>
-              Anhanguera
-            </span>
-          )}
-        </div>
+        {/* Espaço do antigo logotipo mantido vazio para não deslocar
+            título, caixa de identificação, QR nem a grade de bolhas. */}
+        <div className="omr-sheet-logo" aria-hidden="true" />
 
         <h2 className="omr-sheet-title">FOLHA DE RESPOSTAS – AVALIAÇÃO</h2>
 
@@ -428,9 +394,6 @@ const CARTAO_MOBILE_VERSION = '3.0';
  */
 function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
   const { exam, discipline } = data;
-  const header = data.header ?? null;
-  const institution = data.institution ?? null;
-  const logoUrl = header?.logo_url || institution?.logo_url || null;
 
   const ordered = orderedQuestions(data);
   const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
@@ -474,22 +437,9 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
         <div className="omr-m-qr">
           <QrCodeBlock examId={exam.id} version={CARTAO_MOBILE_VERSION} sizeMm={30} framed={false} showLabel={false} />
         </div>
-        <div className="omr-m-logo">
-          {logoUrl ? (
-            <img
-              src={logoUrl}
-              alt="Logotipo da instituição"
-              style={{ maxHeight: 11, maxWidth: 120, objectFit: 'contain' }}
-            />
-          ) : (
-            <span className="omr-m-logo-fallback">
-              <svg width="22" height="20" viewBox="0 0 22 20" aria-hidden="true">
-                <polygon points="11,1 21,19 1,19" fill="#f26522" />
-              </svg>
-              Anhanguera
-            </span>
-          )}
-        </div>
+        {/* Espaço do antigo logotipo mantido vazio para não deslocar
+            título, caixa de identificação, QR nem a grade de bolhas. */}
+        <div className="omr-m-logo" aria-hidden="true" />
 
         <h2 className="omr-m-title">FOLHA DE RESPOSTAS – AVALIAÇÃO</h2>
         <p className="omr-m-subtitle">Folha otimizada para leitura pelo celular</p>
@@ -615,7 +565,7 @@ function ExamPaper({ data, sheetVariant = 'celular' }: { data: PdfExamData; shee
       )}
       <div className="pdf-document pdf-page">
       <PageHeader data={data} />
-      <StudentInfoFields fields={data.header?.identification_fields} />
+      <StudentInfoFields fields={data.header?.identification_fields?.filter((field) => !/institui|faculdade|universidade/i.test(field))} />
       <div className="pdf-instructions">
         <p>
           <strong>Instruções:</strong> Leia atentamente cada questão. Para questões objetivas, marque

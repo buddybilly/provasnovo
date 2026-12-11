@@ -63,22 +63,15 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   };
 
   // ── Header ──
-  // Usa o cabeçalho institucional padrão quando existe; senão, o
-  // cabeçalho simples anterior.
-  const headerName =
-    data.header?.header_text?.trim() ||
-    data.institution?.name ||
-    (data.exam.professor_name ? 'UNIVERSIDADE' : 'INSTITUIÇÃO DE ENSINO');
-  const headerSub =
-    data.institution?.acronym && data.discipline?.name
-      ? `${data.institution.acronym} · ${data.discipline.name}`
-      : (data.discipline?.name ?? 'Odontologia');
-  writeText(headerName.toUpperCase(), { fontSize: 13, bold: true });
-  writeText(headerSub, { fontSize: 10, color: [85, 85, 85] });
-  y += 2;
-  writeText(data.exam.name, { fontSize: 12, bold: true });
-  if (data.exam.professor_name) {
-    writeText(`Professor(a): ${data.exam.professor_name}`, { fontSize: 10, color: [51, 51, 51] });
+  // Sem nome, sigla, texto institucional ou logotipo: nenhuma indicação
+  // de onde a avaliação foi realizada.
+  writeText(data.exam.name, { fontSize: 13, bold: true });
+  writeText(`Disciplina: ${data.discipline?.name ?? '—'}`, { fontSize: 10, color: [85, 85, 85] });
+  if (data.professors.length > 0) {
+    writeText(
+      `${data.professors.length > 1 ? 'Professores' : 'Professor(a)'}: ${data.professors.join(' / ')}`,
+      { fontSize: 10, color: [51, 51, 51] },
+    );
   }
   if (data.exam.semester) {
     writeText(`Semestre: ${data.exam.semester}${data.exam.academic_year ? ` / ${data.exam.academic_year}` : ''}`, { fontSize: 10, color: [51, 51, 51] });

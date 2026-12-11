@@ -366,7 +366,7 @@ export function PdfCenterPage() {
                     <p className="mt-1 text-xs text-navy-500">
                       A otimizada é o padrão de impressão: bolhas maiores (9mm),
                       mais espaço entre as questões e moldura de enquadramento — feita para a leitura
-                      pelo celular ser mais exata. A oficial é o modelo da instituição. O conteúdo e o QR são os mesmos.
+                      pelo celular ser mais exata. A oficial é o modelo tradicional. O conteúdo e o QR são os mesmos.
                     </p>
                     <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Variante da folha de respostas">
                       {(['celular', 'oficial'] as const).map((v) => (

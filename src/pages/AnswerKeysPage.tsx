@@ -20,6 +20,7 @@ import type {
   DiscursiveCriterion,
   Discipline,
   Exam,
+  ExamProfessor,
   ExamQuestion,
   Question,
 } from '@/types/database';
@@ -57,6 +58,7 @@ function formatExamDate(value: string | null): string {
 export function AnswerKeysPage() {
   const [exams, setExams] = useState<Exam[]>([]);
   const [disciplines, setDisciplines] = useState<Discipline[]>([]);
+  const [professorsByExam, setProfessorsByExam] = useState<Record<string, string[]>>({});
   const [selectedExamId, setSelectedExamId] = useState('');
   const [questions, setQuestions] = useState<QuestionWithKey[]>([]);
   const [loadingExams, setLoadingExams] = useState(true);
@@ -73,9 +75,10 @@ export function AnswerKeysPage() {
   useEffect(() => {
     async function loadExams() {
       setLoadingExams(true);
-      const [examsRes, discsRes] = await Promise.all([
+      const [examsRes, discsRes, profsRes] = await Promise.all([
         supabase.from('exams').select('*').order('created_at', { ascending: false }),
         supabase.from('disciplines').select('*').order('name'),
+        supabase.from('exam_professors').select('*').order('created_at', { ascending: true }),
       ]);
       if (examsRes.error) {
         setError(examsRes.error.message);
@@ -85,6 +88,17 @@ export function AnswerKeysPage() {
         if (list.length > 0) setSelectedExamId(list[0].id);
       }
       if (!discsRes.error) setDisciplines((discsRes.data ?? []) as Discipline[]);
+      if (!profsRes.error) {
+        const map: Record<string, string[]> = {};
+        for (const prof of (profsRes.data ?? []) as ExamProfessor[]) {
+          if (!prof.professor_name) continue;
+          map[prof.exam_id] = map[prof.exam_id] ?? [];
+          if (!map[prof.exam_id].includes(prof.professor_name)) {
+            map[prof.exam_id].push(prof.professor_name);
+          }
+        }
+        setProfessorsByExam(map);
+      }
       setLoadingExams(false);
     }
     loadExams();
@@ -206,6 +220,16 @@ export function AnswerKeysPage() {
   const disciplineName = selectedExam?.discipline_id
     ? disciplines.find((d) => d.id === selectedExam.discipline_id)?.name ?? '—'
     : '—';
+  // Todos os professores: responsável + incluídos, sem duplicar.
+  const selectedProfessors = selectedExam
+    ? [
+        ...new Set(
+          [selectedExam.professor_name, ...(professorsByExam[selectedExam.id] ?? [])].filter(
+            (name): name is string => Boolean(name),
+          ),
+        ),
+      ]
+    : [];
 
   const filtered = useMemo(() => {
     if (!search.trim()) return questions;
@@ -456,6 +480,12 @@ export function AnswerKeysPage() {
                 {selectedExam.semester ? ` · ${selectedExam.semester}` : ''}
                 {selectedExam.exam_date ? ` · ${formatExamDate(selectedExam.exam_date)}` : ''} · Nota
                 máxima: {selectedExam.max_score}
+              </p>
+            )}
+            {selectedExam && selectedProfessors.length > 0 && (
+              <p className="mt-1 text-xs font-medium text-navy-700">
+                {selectedProfessors.length > 1 ? 'Professores' : 'Professor(a)'}:{' '}
+                {selectedProfessors.join(' / ')}
               </p>
             )}
           </div>
