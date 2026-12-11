@@ -24,7 +24,7 @@ import {
   KeyRound,
   Users,
 } from 'lucide-react';
-import type { QuestionItem, GeneratedQuestion, Question, Alternative } from '@/types/database';
+import type { QuestionItem, GeneratedQuestion, Question, Alternative, ReceivedQuestion } from '@/types/database';
 import { loadSettings, saveSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
 import {
   extractTextFromFile,
@@ -42,6 +42,12 @@ import {
   parseGabaritoLines,
   buildImportedQuestions,
 } from '@/lib/exam-pdf-import';
+import {
+  parseAnswerKeyText,
+  extractEmbeddedKeySection,
+  mergeAnswerKeys,
+  applyAnswerKey,
+} from '@/lib/received-answer-key';
 
 /**
  * Origem das questões da prova. As origens se combinam: cada uma acrescenta
@@ -73,9 +79,6 @@ type ManualQuestion = {
   difficulty: 'facil' | 'intermediaria' | 'avancada';
   score: string;
 };
-
-/** Questão lida do material recebido (colegas), já na forma de revisão. */
-type ReceivedQuestion = GeneratedQuestion & { has_answer_key: boolean };
 
 /** Proposta da IA para completar o gabarito de uma questão sem resposta. */
 type KeyProposal = {
@@ -241,6 +244,12 @@ export function QuestionGenerationPanel({
   });
   const toggleOrigin = (origin: QuestionOrigin) =>
     setOrigins((prev) => ({ ...prev, [origin]: !prev[origin] }));
+
+  /** Liga a origem manual e rola até o formulário, para completar as faltantes. */
+  const handleCompleteManually = () => {
+    setOrigins((prev) => ({ ...prev, manual: true }));
+    setManualScrollPending(true);
+  };
   const [manualQuestions, setManualQuestions] = useState<ManualQuestion[]>([]);
   const [addingManual, setAddingManual] = useState(false);
 
@@ -252,6 +261,27 @@ export function QuestionGenerationPanel({
   const [receivedError, setReceivedError] = useState<string | null>(null);
   const [received, setReceived] = useState<ReceivedQuestion[] | null>(null);
   const [receivedWarnings, setReceivedWarnings] = useState<string[]>([]);
+
+  // Gabarito enviado junto com as questões: colado, em arquivo separado ou
+  // embutido no mesmo arquivo das questões.
+  const [receivedAnswerKeyText, setReceivedAnswerKeyText] = useState('');
+  const [receivedAnswerKeyFileName, setReceivedAnswerKeyFileName] = useState<string | null>(null);
+  const [extractingAnswerKey, setExtractingAnswerKey] = useState(false);
+  // Discursiva recebida: formulário para inserir uma a uma, direto nas pendentes.
+  const [recvDiscContent, setRecvDiscContent] = useState('');
+  const [recvDiscExpected, setRecvDiscExpected] = useState('');
+  const [recvDiscScore, setRecvDiscScore] = useState('1');
+  const [recvDiscDifficulty, setRecvDiscDifficulty] = useState<'facil' | 'intermediaria' | 'avancada'>('intermediaria');
+  const [recvDiscError, setRecvDiscError] = useState<string | null>(null);
+  // "Completar manualmente": abre a seção manual e rola até ela.
+  const manualSectionRef = useRef<HTMLDivElement | null>(null);
+  const [manualScrollPending, setManualScrollPending] = useState(false);
+  useEffect(() => {
+    if (manualScrollPending && origins.manual && manualSectionRef.current) {
+      manualSectionRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      setManualScrollPending(false);
+    }
+  }, [manualScrollPending, origins.manual]);
 
   // Gabarito do professor: quais questões salvas já têm resposta registrada.
   const [answerKeyMap, setAnswerKeyMap] = useState<Map<string, { correct_label: string | null; expected_answer: string | null }>>(new Map());
@@ -832,6 +862,71 @@ export function QuestionGenerationPanel({
   };
 
   /**
+   * Extrai o texto do arquivo só com o gabarito e cola no campo "Gabarito
+   * enviado". O cruzamento com as questões é feito em "Ler questões com IA",
+   * por número/ordem, nos dois formatos (múltipla escolha e discursiva).
+   */
+  const handleReceivedAnswerKeyFile = async (file: File | null) => {
+    if (!file) return;
+    if (!/\.(pdf|docx|txt|md)$/i.test(file.name)) {
+      setReceivedError('Formato não suportado. Use PDF, DOCX ou TXT.');
+      return;
+    }
+    setExtractingAnswerKey(true);
+    setReceivedError(null);
+    try {
+      const text = await extractTextFromFile(file);
+      if (!text) {
+        setReceivedError(`Não foi possível extrair texto de ${file.name}. Verifique se o arquivo tem texto selecionável.`);
+        return;
+      }
+      setReceivedAnswerKeyText((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
+      setReceivedAnswerKeyFileName(file.name);
+    } catch (err) {
+      setReceivedError(err instanceof Error ? err.message : `Erro ao ler ${file.name}.`);
+    } finally {
+      setExtractingAnswerKey(false);
+    }
+  };
+
+  /**
+   * Insere uma discursiva recebida (uma a uma) direto no conjunto pendente,
+   * com selo de origem "Material recebido". A resposta esperada é opcional:
+   * informada, a questão já entra com gabarito (salvo em answer_keys ao
+   * salvar a prova); sem ela, entra como "sem gabarito" e pode ser
+   * completada com IA depois.
+   */
+  const handleAddReceivedDiscursive = () => {
+    const content = recvDiscContent.trim();
+    if (!content) {
+      setRecvDiscError('Digite o enunciado da questão discursiva.');
+      return;
+    }
+    setRecvDiscError(null);
+    const expected = recvDiscExpected.trim();
+    const question: ReceivedQuestion = {
+      index: 0,
+      type: 'discursiva',
+      content,
+      expected_answer: expected,
+      correction_criteria: '',
+      difficulty: recvDiscDifficulty,
+      score: recvDiscScore.trim() || '1',
+      source: 'material-recebido',
+      has_answer_key: expected.length > 0,
+      ...(expected.length > 0 ? { answerKeySource: 'enviado' as const } : {}),
+    };
+    const [withIndex] = assignIndices([question]);
+    setGenerated((prev) => [...prev, withIndex]);
+    setRecvDiscContent('');
+    setRecvDiscExpected('');
+    setSuccess(
+      'Discursiva recebida adicionada à prova. Revise abaixo e clique em "Salvar todas as questões".' +
+        (expected ? '' : ' Ela está sem gabarito — use "Completar gabarito com IA" depois.'),
+    );
+  };
+
+  /**
    * Normaliza uma questão lida do material recebido: sempre 5 alternativas
    * (A–E) e NUNCA força uma correta — sem resposta detectável, a questão
    * entra como "sem gabarito" e pode ser completada com IA depois.
@@ -919,9 +1014,33 @@ export function QuestionGenerationPanel({
       if (parsed.length === 0) {
         throw new Error('A IA não encontrou nenhuma questão no texto enviado.');
       }
-      setReceived(parsed);
-      const warnings = Array.isArray(data?.warnings) ? [...(data.warnings as string[])] : [];
-      const withoutKey = parsed.filter((q) => !q.has_answer_key).length;
+      // Gabarito enviado: o campo colado (ou o arquivo do gabarito) tem
+      // prioridade; a seção de gabarito embutida no mesmo arquivo das
+      // questões completa o que faltar. O cruzamento é determinístico, por
+      // número/ordem, e vale para objetiva (letra) e discursiva (resposta
+      // escrita). Entradas sem questão correspondente viram aviso.
+      const sentKeyText = receivedAnswerKeyText.trim();
+      let sentKey = sentKeyText ? parseAnswerKeyText(sentKeyText) : null;
+      const embeddedSection = extractEmbeddedKeySection(text);
+      if (embeddedSection) {
+        const embeddedKey = parseAnswerKeyText(embeddedSection);
+        sentKey = sentKey ? mergeAnswerKeys(sentKey, embeddedKey) : embeddedKey;
+      }
+      let withKey = parsed;
+      let keyWarnings: string[] = [];
+      if (sentKey && (sentKey.objectives.size > 0 || sentKey.discursives.size > 0)) {
+        const applied = applyAnswerKey(parsed, sentKey);
+        withKey = applied.questions;
+        keyWarnings = applied.warnings;
+      } else if (sentKey) {
+        keyWarnings = sentKey.warnings;
+      }
+      setReceived(withKey);
+      const warnings = [
+        ...(Array.isArray(data?.warnings) ? [...(data.warnings as string[])] : []),
+        ...keyWarnings,
+      ];
+      const withoutKey = withKey.filter((q) => !q.has_answer_key).length;
       if (withoutKey > 0) {
         warnings.push(
           `${withoutKey} ${withoutKey === 1 ? 'questão está' : 'questões estão'} sem gabarito — você poderá completar com IA depois de adicionar.`,
@@ -963,6 +1082,8 @@ export function QuestionGenerationPanel({
     setReceivedWarnings([]);
     setReceivedText('');
     setReceivedFileName(null);
+    setReceivedAnswerKeyText('');
+    setReceivedAnswerKeyFileName(null);
     setSuccess(`${count} questão(ões) do material recebido adicionada(s) à prova. Revise abaixo e clique em "Salvar todas as questões".`);
   };
 
@@ -1648,6 +1769,39 @@ export function QuestionGenerationPanel({
             style={{ width: `${questionItems.length > 0 ? Math.min(100, Math.round((totalInExam / questionItems.length) * 100)) : 0}%` }}
           />
         </div>
+        {totalInExam < questionItems.length && (
+          <div className="mt-4 border-t border-navy-100 pt-4">
+            <p className="text-sm text-navy-600">
+              Faltam {questionItems.length - totalInExam} questão(ões) para completar a prova. Complete o restante:
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={(e) => void handleGenerate(remainingAiItems, e)}
+                disabled={generating || remainingAiItems.length === 0}
+                className="btn-primary"
+                title={remainingAiItems.length === 0 ? 'As questões faltantes são discursivas — complete manualmente.' : undefined}
+              >
+                <Sparkles size={18} />
+                Completar o restante por IA
+              </button>
+              <button
+                type="button"
+                onClick={handleCompleteManually}
+                disabled={generating}
+                className="btn-secondary"
+              >
+                <PenLine size={18} />
+                Completar manualmente
+              </button>
+            </div>
+            {remainingAiItems.length === 0 && (
+              <p className="mt-2 text-xs text-navy-500">
+                As faltantes são discursivas e a origem manual está ligada — a IA gera só as objetivas restantes.
+              </p>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Origem das questões: 4 botões independentes, qualquer combinação vale */}
@@ -1800,8 +1954,10 @@ export function QuestionGenerationPanel({
             <h3 className="font-display text-base font-semibold text-navy-900">Material recebido (questões de colegas)</h3>
             <p className="mt-1 text-sm text-navy-500">
               Cole o texto das questões enviadas por colegas ou envie o arquivo (PDF, DOCX ou TXT).
-              A IA separa as questões, identifica as alternativas e o gabarito quando estiver marcado.
-              Questões sem resposta entram como "sem gabarito" — você revisa e completa depois.
+              A IA separa as questões e identifica as alternativas. O gabarito pode vir junto: em
+              arquivo separado, no mesmo arquivo das questões ou colado no campo "Gabarito enviado"
+              abaixo — o app casa cada resposta com a questão pelo número. Questões sem resposta
+              entram como "sem gabarito" — você revisa e completa depois.
             </p>
           </div>
         </div>
@@ -1817,10 +1973,25 @@ export function QuestionGenerationPanel({
           />
         </div>
 
+        <div className="mt-4">
+          <label className="label-field">Gabarito enviado (opcional)</label>
+          <textarea
+            value={receivedAnswerKeyText}
+            onChange={(e) => setReceivedAnswerKeyText(e.target.value)}
+            rows={4}
+            className="input-field"
+            placeholder={'Cole aqui o gabarito que veio com as questões...\n\nMúltipla escolha: 1-B, 2-D, 3-A\nou: 1. B  2. D  3. A\n\nDiscursiva: 1. <resposta esperada>  2. <resposta esperada>'}
+          />
+          <p className="mt-1 text-xs text-navy-400">
+            Vale também enviar o gabarito em arquivo separado, ou tudo num só arquivo — o app separa o
+            gabarito e casa cada resposta com a questão pelo número.
+          </p>
+        </div>
+
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <label className="btn-secondary inline-flex cursor-pointer">
             <Upload size={16} />
-            {extractingReceived ? 'Extraindo texto...' : receivedFileName ?? 'Enviar arquivo (PDF, DOCX, TXT)'}
+            {extractingReceived ? 'Extraindo texto...' : receivedFileName ?? 'Arquivo de questões (PDF, DOCX, TXT)'}
             <input
               type="file"
               accept=".pdf,.docx,.txt,.md"
@@ -1832,10 +2003,24 @@ export function QuestionGenerationPanel({
               }}
             />
           </label>
+          <label className="btn-secondary inline-flex cursor-pointer">
+            <Upload size={16} />
+            {extractingAnswerKey ? 'Extraindo texto...' : receivedAnswerKeyFileName ?? 'Arquivo do gabarito (PDF, DOCX, TXT)'}
+            <input
+              type="file"
+              accept=".pdf,.docx,.txt,.md"
+              className="hidden"
+              disabled={extractingAnswerKey}
+              onChange={(e) => {
+                void handleReceivedAnswerKeyFile(e.target.files?.[0] ?? null);
+                e.target.value = '';
+              }}
+            />
+          </label>
           <button
             type="button"
             onClick={() => void handleParseReceived()}
-            disabled={parsingReceived || extractingReceived || !receivedText.trim()}
+            disabled={parsingReceived || extractingReceived || extractingAnswerKey || !receivedText.trim()}
             className="btn-primary"
           >
             {parsingReceived ? <Loader2 size={18} className="animate-spin" /> : <FileSearch size={18} />}
@@ -1866,6 +2051,9 @@ export function QuestionGenerationPanel({
                     Questão {qi + 1} · {q.type === 'objetiva' ? 'Objetiva' : 'Discursiva'}
                   </p>
                   <div className="flex items-center gap-2">
+                    {q.answerKeySource === 'enviado' && (
+                      <span className="badge bg-teal-100 text-teal-700">Gabarito enviado</span>
+                    )}
                     {!q.has_answer_key && (
                       <span className="badge bg-amber-100 text-amber-700">Sem gabarito</span>
                     )}
@@ -1971,6 +2159,8 @@ export function QuestionGenerationPanel({
                 onClick={() => {
                   setReceived(null);
                   setReceivedWarnings([]);
+                  setReceivedAnswerKeyText('');
+                  setReceivedAnswerKeyFileName(null);
                 }}
                 className="btn-secondary"
               >
@@ -1979,6 +2169,68 @@ export function QuestionGenerationPanel({
             </div>
           </div>
         )}
+
+        {/* Discursiva recebida: inserir uma a uma, direto nas pendentes */}
+        <div className="mt-5 border-t border-navy-100 pt-4">
+          <h4 className="font-display text-sm font-semibold text-navy-900">Inserir discursiva recebida</h4>
+          <p className="mt-1 text-sm text-navy-500">
+            Recebeu uma questão discursiva solta de um colega? Digite o enunciado e, se ele mandou a
+            resposta, cole a resposta esperada — ela já entra com gabarito. Sem resposta, a questão
+            entra como "sem gabarito" e pode ser completada com IA depois.
+          </p>
+          <label className="mt-3 block text-xs font-medium text-navy-500">
+            Enunciado
+            <textarea
+              value={recvDiscContent}
+              onChange={(e) => setRecvDiscContent(e.target.value)}
+              rows={3}
+              className="input-field mt-1 w-full"
+              placeholder="Digite o enunciado da questão discursiva recebida..."
+            />
+          </label>
+          <label className="mt-2 block text-xs font-medium text-navy-500">
+            Resposta esperada (gabarito enviado — opcional)
+            <textarea
+              value={recvDiscExpected}
+              onChange={(e) => setRecvDiscExpected(e.target.value)}
+              rows={3}
+              className="input-field mt-1 w-full"
+              placeholder="Resposta que o colega enviou como gabarito..."
+            />
+          </label>
+          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            <label className="block text-xs font-medium text-navy-500">
+              Nota (pontos)
+              <input
+                type="number"
+                min={0}
+                step="0.5"
+                value={recvDiscScore}
+                onChange={(e) => setRecvDiscScore(e.target.value)}
+                className="input-field mt-1 w-full"
+              />
+            </label>
+            <label className="block text-xs font-medium text-navy-500">
+              Dificuldade
+              <select
+                value={recvDiscDifficulty}
+                onChange={(e) => setRecvDiscDifficulty(e.target.value as 'facil' | 'intermediaria' | 'avancada')}
+                className="input-field mt-1 w-full"
+              >
+                <option value="facil">Fácil</option>
+                <option value="intermediaria">Média</option>
+                <option value="avancada">Difícil</option>
+              </select>
+            </label>
+          </div>
+          {recvDiscError && <p className="mt-2 text-sm text-red-600">{recvDiscError}</p>}
+          <div className="mt-3">
+            <button type="button" onClick={handleAddReceivedDiscursive} className="btn-secondary">
+              <Plus size={16} />
+              Adicionar discursiva à prova
+            </button>
+          </div>
+        </div>
       </div>
       )}
 
@@ -2144,7 +2396,7 @@ export function QuestionGenerationPanel({
 
       {/* Questões do professor (manual): objetivas e discursivas */}
       {origins.manual && !generating && (
-        <div className="card p-5">
+        <div ref={manualSectionRef} className="card p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">

@@ -206,6 +206,18 @@ export type GeneratedAlternative = {
  */
 export type QuestionSource = 'ia' | 'material-recebido' | 'manual' | 'importado-pdf';
 
+/**
+ * Questão lida do material recebido (colegas), já na forma de revisão:
+ * GeneratedQuestion + selo de gabarito. `answerKeySource: 'enviado'` marca
+ * as que tiveram o gabarito casado com o gabarito enviado (campo colado,
+ * arquivo separado ou seção embutida no texto) — e não apenas detectado
+ * pela IA no texto das questões.
+ */
+export type ReceivedQuestion = GeneratedQuestion & {
+  has_answer_key: boolean;
+  answerKeySource?: 'enviado';
+};
+
 export type GeneratedObjective = {
   index: number;
   type: 'objetiva';
