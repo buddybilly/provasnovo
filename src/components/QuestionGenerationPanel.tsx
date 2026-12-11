@@ -244,6 +244,11 @@ export function QuestionGenerationPanel({
   };
   const [manualQuestions, setManualQuestions] = useState<ManualQuestion[]>([]);
   const [addingManual, setAddingManual] = useState(false);
+  // Avisos da seção manual aparecem AO LADO do formulário (o banner geral
+  // fica no topo da tela, longe de quem está escrevendo — o professor
+  // clicava, nada parecia acontecer e a questão não contava).
+  const [manualError, setManualError] = useState<string | null>(null);
+  const [manualNotice, setManualNotice] = useState<string | null>(null);
 
   // Material recebido (questões prontas de colegas): texto colado ou arquivo.
   const [receivedText, setReceivedText] = useState('');
@@ -497,6 +502,9 @@ export function QuestionGenerationPanel({
 
   /** Contador da prova: salvas + pendentes vs. configuradas, por tipo. */
   const totalInExam = savedQuestions.length + generated.length;
+  /** Manuais já digitadas no formulário, mas ainda NÃO adicionadas à prova
+   *  (não entram no contador até tocar em "Adicionar à prova"). */
+  const manualTypedCount = manualQuestions.filter((m) => m.content.trim()).length;
   const objInExam = coveredCount('objetiva');
   const discInExam = coveredCount('discursiva');
 
@@ -1520,87 +1528,104 @@ export function QuestionGenerationPanel({
    * sem alternativa correta marcada entra como "sem gabarito" e pode ser
    * completada com IA depois.
    */
-  const handleAddManual = () => {
+  /**
+   * Valida as manuais digitadas e monta as questões prontas para entrar na
+   * prova. Erro diz exatamente qual questão e qual campo falta.
+   */
+  const buildManualToAdd = (): { toAdd: GeneratedQuestion[]; filled: ManualQuestion[] } | { error: string } => {
     const filled = manualQuestions.filter((m) => m.content.trim());
     if (filled.length === 0) {
-      setError('Preencha ao menos o enunciado de uma questão antes de adicionar.');
-      return;
+      return { error: 'Você ainda não digitou nenhuma questão manual. Escreva o enunciado e toque neste botão para ela entrar na prova.' };
     }
-    const incompleteDisc = filled.filter((m) => m.type === 'discursiva' && !m.expected_answer.trim());
-    if (incompleteDisc.length > 0) {
-      setError('Preencha a resposta esperada de todas as questões discursivas que deseja adicionar.');
-      return;
+    const badDisc = filled.find((m) => m.type === 'discursiva' && !m.expected_answer.trim());
+    if (badDisc) {
+      return { error: `Falta a "Resposta esperada" da questão manual ${badDisc.index} (discursiva). Preencha esse campo e toque de novo em "Adicionar à prova" — sem isso ela não entra nem conta.` };
     }
-    const incompleteObj = filled.filter(
+    const badObj = filled.find(
       (m) => m.type === 'objetiva' && m.alternatives.filter((a) => a.text.trim()).length < 2,
     );
-    if (incompleteObj.length > 0) {
-      setError('Cada questão objetiva precisa de ao menos 2 alternativas preenchidas.');
+    if (badObj) {
+      return { error: `A questão manual ${badObj.index} (objetiva) precisa de ao menos 2 alternativas preenchidas. Complete e toque de novo em "Adicionar à prova".` };
+    }
+    const toAdd: GeneratedQuestion[] = filled.map((m) => {
+      if (m.type === 'discursiva') {
+        return {
+          index: m.index,
+          type: 'discursiva',
+          content: m.content.trim(),
+          expected_answer: m.expected_answer.trim(),
+          correction_criteria: m.correction_criteria.trim(),
+          difficulty: m.difficulty,
+          score: m.score,
+          source: 'manual',
+        } as GeneratedQuestion;
+      }
+      const alternatives = ['A', 'B', 'C', 'D', 'E'].map((label) => {
+        const found = m.alternatives.find((a) => a.label === label);
+        return {
+          label,
+          text: found?.text.trim() ?? '',
+          is_correct: m.correctLabel === label && Boolean(found?.text.trim()),
+        };
+      });
+      return {
+        index: m.index,
+        type: 'objetiva',
+        content: m.content.trim(),
+        alternatives,
+        justification: m.justification.trim(),
+        difficulty: m.difficulty,
+        score: m.score,
+        source: 'manual',
+      } as GeneratedQuestion;
+    });
+    return { toAdd, filled };
+  };
+
+  const clearManualForms = (filled: ManualQuestion[]) => {
+    setManualQuestions((prev) =>
+      prev.map((m) =>
+        filled.some((f) => f.key === m.key)
+          ? {
+              ...m,
+              content: '',
+              alternatives: m.type === 'objetiva' ? emptyManualAlternatives() : [],
+              correctLabel: '',
+              justification: '',
+              expected_answer: '',
+              correction_criteria: '',
+            }
+          : m,
+      ),
+    );
+  };
+
+  const handleAddManual = () => {
+    const built = buildManualToAdd();
+    if ('error' in built) {
+      setManualError(built.error);
+      setManualNotice(null);
+      setError(built.error);
       return;
     }
     setAddingManual(true);
     setError(null);
     setSuccess(null);
+    setManualError(null);
     try {
-      const toAdd: GeneratedQuestion[] = filled.map((m) => {
-        if (m.type === 'discursiva') {
-          return {
-            index: m.index,
-            type: 'discursiva',
-            content: m.content.trim(),
-            expected_answer: m.expected_answer.trim(),
-            correction_criteria: m.correction_criteria.trim(),
-            difficulty: m.difficulty,
-            score: m.score,
-            source: 'manual',
-          } as GeneratedQuestion;
-        }
-        // Completa as 5 alternativas (A–E), como nas questões da IA — as
-        // não preenchidas ficam em branco.
-        const alternatives = ['A', 'B', 'C', 'D', 'E'].map((label) => {
-          const found = m.alternatives.find((a) => a.label === label);
-          return {
-            label,
-            text: found?.text.trim() ?? '',
-            is_correct: m.correctLabel === label && Boolean(found?.text.trim()),
-          };
-        });
-        return {
-          index: m.index,
-          type: 'objetiva',
-          content: m.content.trim(),
-          alternatives,
-          justification: m.justification.trim(),
-          difficulty: m.difficulty,
-          score: m.score,
-          source: 'manual',
-        } as GeneratedQuestion;
-      });
-      const withIndices = addToExam(toAdd);
+      const withIndices = addToExam(built.toAdd);
       const withoutKey = withIndices.filter(
         (q) => q.type === 'objetiva' && !q.alternatives.some((a) => a.is_correct),
       ).length;
-      setManualQuestions((prev) =>
-        prev.map((m) =>
-          filled.some((f) => f.key === m.key)
-            ? {
-                ...m,
-                content: '',
-                alternatives: m.type === 'objetiva' ? emptyManualAlternatives() : [],
-                correctLabel: '',
-                justification: '',
-                expected_answer: '',
-                correction_criteria: '',
-              }
-            : m,
-        ),
-      );
-      setSuccess(
-        `${withIndices.length} questão(ões) manual(is) adicionada(s) à prova. Revise abaixo e clique em "Salvar todas as questões".` +
-          (withoutKey > 0
-            ? ` ${withoutKey} ${withoutKey === 1 ? 'está' : 'estão'} sem gabarito — use "Completar gabarito com IA" depois.`
-            : ''),
-      );
+      clearManualForms(built.filled);
+      const msg =
+        `${withIndices.length} questão(ões) manual(is) adicionada(s) à prova — agora elas contam no contador lá em cima. ` +
+        'Para gravar de vez, toque em "Salvar todas as questões".' +
+        (withoutKey > 0
+          ? ` ${withoutKey} ${withoutKey === 1 ? 'está' : 'estão'} sem gabarito — use "Completar gabarito com IA" depois.`
+          : '');
+      setManualNotice(msg);
+      setSuccess(msg);
     } finally {
       setAddingManual(false);
     }
@@ -1832,6 +1857,18 @@ export function QuestionGenerationPanel({
       setShowComplementChooser(false);
       return;
     }
+    if (manualTypedCount > 0) {
+      // Manual digitada ainda não conta: gerar agora faria a IA criar
+      // também esses itens e a manual sobraria/duplicaria.
+      const msg =
+        `Você digitou ${manualTypedCount} questão(ões) manual(is) que ainda não entraram na prova. ` +
+        'Toque em "Adicionar à prova" na seção "Escrever eu mesmo" primeiro — aí a IA completa só o que faltar.';
+      setError(msg);
+      setManualError(msg);
+      setShowComplementChooser(false);
+      manualSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     void handleGenerate(items, e, opts);
   };
 
@@ -1918,6 +1955,12 @@ export function QuestionGenerationPanel({
         `${pendingReviewCount} questão(ões) estão na revisão, ainda não entraram na prova e serão perdidas`,
       );
     }
+    if (manualTypedCount > 0) {
+      problems.push(
+        `${manualTypedCount} questão(ões) manual(is) digitada(s) ainda NÃO entraram na prova e serão perdidas ` +
+          '(toque em Cancelar e depois em "Adicionar à prova" na seção "Escrever eu mesmo")',
+      );
+    }
     if (problems.length > 0) {
       const ok = window.confirm(
         `Atenção: ${problems.join('; ')}.\n\nEntregar a avaliação mesmo assim?`,
@@ -1944,17 +1987,34 @@ export function QuestionGenerationPanel({
 
   const handleSaveAll = async (e?: ReactMouseEvent) => {
     e?.preventDefault();
+    // Manuais digitadas e ainda não adicionadas entram junto no salvamento:
+    // "Salvar todas as questões" tem que salvar TODAS, inclusive as que o
+    // professor acabou de escrever no formulário.
+    let manualBuilt: { toAdd: GeneratedQuestion[]; filled: ManualQuestion[] } | null = null;
+    if (manualTypedCount > 0) {
+      const built = buildManualToAdd();
+      if ('error' in built) {
+        setError(built.error);
+        setManualError(built.error);
+        manualSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+      manualBuilt = built;
+    }
     setSaving(true);
     setError(null);
     setSuccess(null);
 
     try {
+      const manualWithIndices = manualBuilt ? assignIndices(manualBuilt.toAdd) : [];
+      const allPending = [...generated, ...manualWithIndices];
       const existingContents = savedQuestions.map((q) => q.content);
-      const toSave = generated.filter((gq) => !existingContents.includes(gq.content));
+      const toSave = allPending.filter((gq) => !existingContents.includes(gq.content));
 
       if (toSave.length === 0) {
         setSuccess('Todas as questões já estão salvas.');
         setGenerated([]);
+        if (manualBuilt) clearManualForms(manualBuilt.filled);
         setSaving(false);
         return;
       }
@@ -1962,7 +2022,7 @@ export function QuestionGenerationPanel({
       await saveQuestionsToDB(toSave);
 
       await supabase.from('exams').update({ status: 'aplicada' }).eq('id', examId);
-      const skipped = generated.length - toSave.length;
+      const skipped = allPending.length - toSave.length;
       setSuccess(
         `${toSave.length} questão(ões) salva(s) com sucesso!` +
           (skipped > 0
@@ -1970,6 +2030,11 @@ export function QuestionGenerationPanel({
             : ''),
       );
       setGenerated([]);
+      if (manualBuilt) {
+        clearManualForms(manualBuilt.filled);
+        setManualNotice(null);
+        setManualError(null);
+      }
       await loadSavedQuestions();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Erro ao salvar questões';
@@ -2261,6 +2326,14 @@ export function QuestionGenerationPanel({
         `Você tem ${pendingReviewCount} questão(ões) na revisão que ainda não entraram na prova. ` +
         'Toque em "Adicionar à prova" para elas contarem.';
       action = { label: 'Adicionar à prova', onClick: addAllPendingReview };
+    } else if (manualTypedCount > 0) {
+      message =
+        `Você digitou ${manualTypedCount} questão(ões) manual(is) que ainda não entraram na prova — ` +
+        'por isso o contador não subiu. Toque no botão ao lado para elas contarem.';
+      action = {
+        label: `Adicionar ${manualTypedCount} manual(is) à prova`,
+        onClick: handleAddManual,
+      };
     } else if (totalInExam === 0) {
       message =
         'Comece pelo número 1: insira as questões que você já tem (de colegas ou escritas por você). ' +
@@ -2390,6 +2463,12 @@ export function QuestionGenerationPanel({
             <p className="mt-1 text-base text-navy-600">
               {objInExam} objetiva(s) · {discInExam} discursiva(s) — {savedQuestions.length} salva(s) + {generated.length} pendente(s) para salvar.
             </p>
+            {manualTypedCount > 0 && (
+              <p className="mt-1 text-base font-semibold text-amber-700">
+                + {manualTypedCount} questão(ões) manual(is) digitada(s) ainda NÃO adicionada(s) — toque em
+                "Adicionar à prova" (seção "Escrever eu mesmo" ou barra "Próximo passo" abaixo) para contarem aqui.
+              </p>
+            )}
           </div>
           {totalInExam > questionItems.length && (
             <span className="badge bg-amber-100 text-amber-700">Acima do configurado</span>
@@ -3199,8 +3278,9 @@ export function QuestionGenerationPanel({
                   Escrever eu mesmo
                 </h3>
                 <p className="text-sm text-navy-500">
-                  {manualQuestions.filter((m) => m.content.trim()).length} de {manualQuestions.length} preenchida(s).
-                  Elas entram no conjunto pendente e são salvas com as demais.
+                  {manualTypedCount} de {manualQuestions.length} preenchida(s).
+                  Digitar não basta: depois de escrever, toque no botão grande
+                  "Adicionar à prova" no fim desta seção para a questão entrar na prova e contar no contador.
                 </p>
               </div>
             </div>
@@ -3346,12 +3426,34 @@ export function QuestionGenerationPanel({
             </div>
           )}
 
-          <div className="mt-4 flex justify-end">
-            <button type="button" onClick={handleAddManual} disabled={addingManual} className="btn-primary">
-              {addingManual ? <Loader2 size={18} className="animate-spin" /> : <Plus size={18} />}
-              Adicionar à prova
-            </button>
-          </div>
+          {manualError && (
+            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-base font-medium text-red-700">
+              <AlertCircle size={20} className="mt-0.5 shrink-0" />
+              <span>{manualError}</span>
+            </div>
+          )}
+          {manualNotice && !manualError && (
+            <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-base font-medium text-teal-700">
+              <CheckCircle2 size={20} className="mt-0.5 shrink-0" />
+              <span>{manualNotice}</span>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={handleAddManual}
+            disabled={addingManual}
+            className="btn-primary mt-4 w-full justify-center px-6 py-4 text-lg"
+          >
+            {addingManual ? <Loader2 size={20} className="animate-spin" /> : <Plus size={20} />}
+            {manualTypedCount > 0
+              ? `Adicionar as ${manualTypedCount} questão(ões) manual(is) à prova`
+              : 'Adicionar à prova'}
+          </button>
+          <p className="mt-2 text-center text-sm text-navy-500">
+            {manualTypedCount > 0
+              ? 'Ao tocar, elas entram na prova, o contador lá em cima sobe e ficam prontas para "Salvar todas as questões".'
+              : 'Escreva o enunciado acima e toque aqui para a questão entrar na prova e contar no contador.'}
+          </p>
         </div>
       )}
 

@@ -71,7 +71,10 @@ const typeLabels: Record<string, string> = {
 
 function normalizeQuestion(raw: Record<string, unknown>, expectedItem?: QuestionItem): GeneratedQuestion {
   const type = (raw.type as string) === 'discursiva' ? 'discursiva' : 'objetiva';
-  const index = typeof raw.index === 'number' ? raw.index : expectedItem?.index ?? 0;
+  // O índice NUNCA vem da IA: o modelo costuma renumerar as questões
+  // (1, 2, 3...), e esses índices colidem com os itens já configurados.
+  // Mesmo conserto já aplicado em QuestionGenerationPanel.
+  const index = expectedItem?.index ?? (typeof raw.index === 'number' ? raw.index : 0);
   const difficulty = ['facil', 'intermediaria', 'avancada'].includes(raw.difficulty as string)
     ? (raw.difficulty as 'facil' | 'intermediaria' | 'avancada')
     : expectedItem?.difficulty ?? 'intermediaria';
@@ -440,10 +443,13 @@ export function QuestionBankAssembly({
           throw new Error('Resposta inválida da IA');
         }
 
-        const batchQuestions = (data.questions as Record<string, unknown>[]).map((raw, j) => {
-          const item = batch[j] ?? batch[batch.length - 1];
-          return normalizeQuestion(raw, item);
-        });
+        // Excedente da IA é descartado (nunca mapeado para o último item,
+        // o que duplicava índice) e questão com tipo trocado também —
+        // ela continua faltando e pode ser gerada de novo.
+        const batchQuestions = (data.questions as Record<string, unknown>[])
+          .slice(0, batch.length)
+          .map((raw, j) => normalizeQuestion(raw, batch[j]))
+          .filter((q, j) => q.type === batch[j].type);
         allGenerated.push(...batchQuestions);
       }
 
