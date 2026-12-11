@@ -1,0 +1,464 @@
+import { createClient } from "npm:@supabase/supabase-js@2";
+import type { User } from "npm:@supabase/supabase-js@2";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
+};
+
+interface KeyQuestion {
+  /** Referência opaca do frontend ('pending:<index>' ou 'saved:<id>'). */
+  ref: string;
+  questionContent: string;
+  type: "objetiva" | "discursiva";
+  alternatives?: { label: string; text: string }[];
+  score?: string;
+}
+
+interface KeyRequest {
+  examId: string;
+  provider?: "gemini" | "groq" | "openrouter" | "nvidia";
+  questions: KeyQuestion[];
+}
+
+interface KeyAnswer {
+  ref: string;
+  correct_label?: string;
+  justification?: string;
+  expected_answer?: string;
+  correction_criteria?: string;
+}
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function errorResponse(message: string, status: number): Response {
+  return jsonResponse({ error: message }, status);
+}
+
+export function buildPrompt(disciplineName: string, questions: KeyQuestion[]): string {
+  const list = questions
+    .map((q) => {
+      const header = `- ref "${q.ref}" · ${q.type === "objetiva" ? "Objetiva" : "Discursiva"} · ${q.score ?? "?"} pontos\n  Enunciado: ${q.questionContent}`;
+      if (q.type === "objetiva" && q.alternatives && q.alternatives.length > 0) {
+        const alts = q.alternatives
+          .map((a) => `    ${a.label}) ${a.text}`)
+          .join("\n");
+        return `${header}\n  Alternativas:\n${alts}`;
+      }
+      return header;
+    })
+    .join("\n\n");
+
+  return `Você é um professor de Odontologia montando o gabarito de uma prova acadêmica. Para cada questão abaixo, pesquise a resposta correta com rigor acadêmico e responda em português brasileiro.
+
+${disciplineName ? `Disciplina: ${disciplineName}\n\n` : ""}Questões sem gabarito:
+${list}
+
+Regras:
+- Para cada questão objetiva, indique a alternativa correta (A–E) e uma justificativa curta explicando por que ela está certa.
+- Para cada questão discursiva, escreva a resposta esperada completa e os critérios de correção (o que vale ponto).
+- Responda TODAS as questões, na mesma ordem, usando o mesmo "ref" de cada uma.
+- Não altere os enunciados nem as alternativas.
+
+Retorne um JSON válido no seguinte formato:
+{
+  "answers": [
+    {
+      "ref": "<mesmo ref da questão>",
+      "correct_label": "<A|B|C|D|E — só para objetivas>",
+      "justification": "<justificativa da resposta correta — só para objetivas>",
+      "expected_answer": "<resposta esperada — só para discursivas>",
+      "correction_criteria": "<critérios de correção — só para discursivas>"
+    }
+  ]
+}
+
+Retorne apenas o JSON, sem texto adicional.`;
+}
+
+/** Extrai o JSON de uma resposta que pode vir pura, com cercas ```json ou com texto ao redor. */
+function extractJson(content: string): unknown {
+  const trimmed = content.trim();
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
+    if (fenced) return JSON.parse(fenced[1].trim());
+    const start = trimmed.indexOf("{");
+    const end = trimmed.lastIndexOf("}");
+    if (start !== -1 && end > start) return JSON.parse(trimmed.slice(start, end + 1));
+    throw new Error("Não foi possível extrair JSON da resposta");
+  }
+}
+
+function normalizeAnswers(raw: unknown, questions: KeyQuestion[]): KeyAnswer[] {
+  const obj = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const list = Array.isArray(obj.answers) ? obj.answers : [];
+  const byRef = new Map(questions.map((q) => [q.ref, q]));
+  const out: KeyAnswer[] = [];
+  for (const item of list) {
+    if (typeof item !== "object" || item === null) continue;
+    const a = item as Record<string, unknown>;
+    const ref = typeof a.ref === "string" ? a.ref : "";
+    const question = byRef.get(ref);
+    if (!question) continue;
+    if (question.type === "objetiva") {
+      const label = typeof a.correct_label === "string" ? a.correct_label.toUpperCase() : "";
+      if (!["A", "B", "C", "D", "E"].includes(label)) continue;
+      out.push({
+        ref,
+        correct_label: label,
+        justification: typeof a.justification === "string" ? a.justification : "",
+      });
+    } else {
+      const expected = typeof a.expected_answer === "string" ? a.expected_answer : "";
+      if (!expected.trim()) continue;
+      out.push({
+        ref,
+        expected_answer: expected,
+        correction_criteria: typeof a.correction_criteria === "string" ? a.correction_criteria : "",
+      });
+    }
+  }
+  return out;
+}
+
+async function callGemini(prompt: string, questions: KeyQuestion[]): Promise<KeyAnswer[]> {
+  const apiKey = Deno.env.get("GEMINI_API_KEY");
+  if (!apiKey) {
+    throw new Error("GEMINI_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um professor de Odontologia montando gabaritos que retorna apenas JSON válido.";
+
+  const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+  let lastError = "";
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    for (const model of models) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          system_instruction: {
+            parts: [{ text: systemInstruction }],
+          },
+          contents: [
+            {
+              role: "user",
+              parts: [{ text: prompt }],
+            },
+          ],
+          generation_config: {
+            temperature: 0.2,
+            response_mime_type: "application/json",
+          },
+        }),
+      });
+
+      if (response.status === 503) {
+        lastError = `Modelo ${model} sobrecarregado (503), tentativa ${attempt + 1}`;
+        continue;
+      }
+
+      if (!response.ok) {
+        const errText = await response.text();
+        lastError = `Gemini API error ${response.status}: ${errText}`;
+        continue;
+      }
+
+      const data = await response.json();
+      const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (!content) {
+        lastError = "Resposta vazia do Gemini";
+        continue;
+      }
+
+      try {
+        return normalizeAnswers(extractJson(content), questions);
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : "Resposta inválida do Gemini";
+        continue;
+      }
+    }
+
+    if (attempt < 1) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+
+  throw new Error(lastError || "Nenhum modelo Gemini disponível");
+}
+
+async function callGroq(prompt: string, model: string, questions: KeyQuestion[]): Promise<KeyAnswer[]> {
+  const apiKey = Deno.env.get("GROQ_API_KEY");
+  if (!apiKey) {
+    throw new Error("GROQ_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um professor de Odontologia montando gabaritos que retorna apenas JSON válido.";
+
+  const url = "https://api.groq.com/openai/v1/chat/completions";
+
+  let lastError = "";
+  // Até 3 tentativas: o plano gratuito do Groq limita a 8000 tokens/min.
+  // O erro 429 informa em quantos segundos tentar de novo ("try again in
+  // 9.435s"): respeitar esse tempo é o que faz a chamada passar.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: model,
+          messages: [
+            { role: "system", content: systemInstruction },
+            { role: "user", content: prompt },
+          ],
+          temperature: 0.2,
+          max_tokens: 8192,
+          response_format: { type: "json_object" },
+        }),
+      });
+
+      if (!response.ok) {
+        const errText = await response.text();
+        lastError = `Groq API error ${response.status}: ${errText}`;
+        if (response.status === 429 && attempt < 2) {
+          const m = errText.match(/try again in ([\d.]+)s/i);
+          const secs = m ? parseFloat(m[1]) : 10;
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.min(30000, Math.ceil(secs + 2) * 1000)),
+          );
+          continue;
+        }
+        throw new Error(lastError);
+      }
+
+      const data = await response.json();
+      const content = data.choices?.[0]?.message?.content;
+      if (!content) {
+        lastError = "Resposta vazia do Groq";
+        continue;
+      }
+
+      return normalizeAnswers(extractJson(content), questions);
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Groq API error")) throw err;
+      lastError = err instanceof Error ? err.message : "Erro desconhecido do Groq";
+    }
+  }
+
+  throw new Error(lastError || "Nenhuma resposta válida do Groq");
+}
+
+async function callOpenRouter(prompt: string, model: string, questions: KeyQuestion[]): Promise<KeyAnswer[]> {
+  const apiKey = Deno.env.get("OPENROUTER_API_KEY");
+  if (!apiKey) {
+    throw new Error("OPENROUTER_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um professor de Odontologia montando gabaritos que retorna apenas JSON válido.";
+
+  const url = "https://openrouter.ai/api/v1/chat/completions";
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Authorization": `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model: model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.2,
+      max_tokens: 8192,
+      response_format: { type: "json_object" },
+    }),
+  });
+
+  if (!response.ok) {
+    const errText = await response.text();
+    throw new Error(`OpenRouter API error ${response.status}: ${errText}`);
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("Resposta vazia do OpenRouter");
+  }
+
+  return normalizeAnswers(extractJson(content), questions);
+}
+
+async function callNvidia(prompt: string, model: string, questions: KeyQuestion[]): Promise<KeyAnswer[]> {
+  const apiKey = Deno.env.get("NVIDIA_API_KEY");
+  if (!apiKey) {
+    throw new Error("NVIDIA_API_KEY não configurada");
+  }
+
+  const systemInstruction =
+    "Você é um professor de Odontologia montando gabaritos que retorna apenas JSON válido.";
+
+  // NVIDIA NIM (build.nvidia.com) — nível gratuito, sem cartão, API
+  // compatível com OpenAI. O suporte a response_format JSON não foi
+  // confirmado — se a API recusar, tenta de novo sem ele e extrai o JSON.
+  const url = "https://integrate.api.nvidia.com/v1/chat/completions";
+
+  const doCall = async (withJsonFormat: boolean) => {
+    const body: Record<string, unknown> = {
+      model,
+      messages: [
+        { role: "system", content: systemInstruction },
+        { role: "user", content: prompt },
+      ],
+      temperature: 0.2,
+      max_tokens: 8192,
+    };
+    if (withJsonFormat) body.response_format = { type: "json_object" };
+    return await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+  };
+
+  let response = await doCall(true);
+  if (!response.ok) {
+    const errText = await response.text();
+    if (response.status === 400 && /response_format|json/i.test(errText)) {
+      response = await doCall(false);
+      if (!response.ok) {
+        throw new Error(`NVIDIA API error ${response.status}: ${await response.text()}`);
+      }
+    } else {
+      throw new Error(`NVIDIA API error ${response.status}: ${errText}`);
+    }
+  }
+
+  const data = await response.json();
+  const content = data.choices?.[0]?.message?.content;
+  if (!content) {
+    throw new Error("Resposta vazia da NVIDIA");
+  }
+
+  return normalizeAnswers(extractJson(content), questions);
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 200, headers: corsHeaders });
+  }
+
+  if (req.method !== "POST") {
+    return errorResponse("Método não permitido", 405);
+  }
+
+  try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!supabaseUrl || !serviceRoleKey) {
+      return errorResponse("Configuração do servidor incompleta", 500);
+    }
+
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader) {
+      return errorResponse("Token de autenticação ausente", 401);
+    }
+
+    const supabase = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+    const { data: userData, error: userError } = await supabase.auth.getUser(
+      authHeader.replace("Bearer ", ""),
+    );
+
+    if (userError || !userData.user) {
+      return errorResponse("Usuário não autenticado", 401);
+    }
+
+    const user: User = userData.user;
+
+    const body: KeyRequest = await req.json();
+
+    const questions = Array.isArray(body.questions) ? body.questions : [];
+    if (!body.examId || questions.length === 0) {
+      return errorResponse("Parâmetros inválidos: examId e questions são obrigatórios", 400);
+    }
+
+    const { data: exam, error: examError } = await supabase
+      .from("exams")
+      .select("id, name, user_id, discipline_id")
+      .eq("id", body.examId)
+      .maybeSingle();
+
+    if (examError || !exam) {
+      return errorResponse("Avaliação não encontrada", 404);
+    }
+
+    if (exam.user_id !== user.id) {
+      return errorResponse("Acesso negado", 403);
+    }
+
+    let disciplineName = "";
+    if (exam.discipline_id) {
+      const { data: discipline } = await supabase
+        .from("disciplines")
+        .select("name")
+        .eq("id", exam.discipline_id)
+        .maybeSingle();
+      disciplineName = (discipline?.name as string | undefined) ?? "";
+    }
+
+    // Padrão Groq (mesmo padrão do painel); o painel sempre envia o
+    // provedor escolhido pelo professor.
+    const provider = body.provider ?? "groq";
+    const prompt = buildPrompt(disciplineName, questions);
+
+    let answers: KeyAnswer[];
+
+    if (provider === "groq") {
+      const groqModel = Deno.env.get("GROQ_MODEL") || "openai/gpt-oss-120b";
+      answers = await callGroq(prompt, groqModel, questions);
+    } else if (provider === "openrouter") {
+      const openrouterModel =
+        Deno.env.get("OPENROUTER_MODEL") || "meta-llama/llama-3.3-70b-instruct:free";
+      answers = await callOpenRouter(prompt, openrouterModel, questions);
+    } else if (provider === "nvidia") {
+      const nvidiaModel =
+        Deno.env.get("NVIDIA_MODEL") || "nvidia/nemotron-3.5-lightning";
+      answers = await callNvidia(prompt, nvidiaModel, questions);
+    } else {
+      answers = await callGemini(prompt, questions);
+    }
+
+    // A função apenas propõe; nada é salvo aqui. O gabarito só entra no
+    // banco após o professor revisar e aplicar cada resposta no frontend.
+    return jsonResponse({ answers, provider });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Erro desconhecido";
+    console.error("[complete-answer-key]", message);
+    return errorResponse(message, 500);
+  }
+});

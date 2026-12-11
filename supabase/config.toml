@@ -6,3 +6,9 @@ verify_jwt = true
 
 [functions.create-user]
 verify_jwt = true
+
+[functions.parse-questions]
+verify_jwt = true
+
+[functions.complete-answer-key]
+verify_jwt = true

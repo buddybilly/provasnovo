@@ -197,6 +197,15 @@ export type GeneratedAlternative = {
   is_correct: boolean;
 };
 
+/**
+ * De onde veio uma questão pendente na montagem da prova. A IA gera ('ia'),
+ * o colega envia pronta ('material-recebido'), o professor escreve
+ * ('manual') ou ela vem do PDF importado ('importado-pdf'). Serve para o
+ * painel saber quais questões pendentes a IA pode regenerar e quais estão
+ * sem gabarito. Não é salvo no banco.
+ */
+export type QuestionSource = 'ia' | 'material-recebido' | 'manual' | 'importado-pdf';
+
 export type GeneratedObjective = {
   index: number;
   type: 'objetiva';
@@ -205,6 +214,7 @@ export type GeneratedObjective = {
   justification: string;
   difficulty: string;
   score: string;
+  source?: QuestionSource;
 };
 
 export type GeneratedDiscursive = {
@@ -215,6 +225,7 @@ export type GeneratedDiscursive = {
   correction_criteria: string;
   difficulty: string;
   score: string;
+  source?: QuestionSource;
 };
 
 export type GeneratedQuestion = GeneratedObjective | GeneratedDiscursive;

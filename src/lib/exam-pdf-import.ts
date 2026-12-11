@@ -415,6 +415,7 @@ export function buildImportedQuestions(
       justification: answer?.text ?? '',
       difficulty: 'intermediaria',
       score: String(obj.score),
+      source: 'importado-pdf',
     });
   }
 
@@ -434,6 +435,7 @@ export function buildImportedQuestions(
       correction_criteria: [subPointsText, answer?.criteria ?? ''].filter(Boolean).join('\n'),
       difficulty: 'intermediaria',
       score: String(disc.score),
+      source: 'importado-pdf',
     });
   }
 

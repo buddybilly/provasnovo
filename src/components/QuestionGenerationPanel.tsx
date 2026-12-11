@@ -20,6 +20,9 @@ import {
   FileUp,
   Plus,
   BookOpen,
+  FileSearch,
+  KeyRound,
+  Users,
 } from 'lucide-react';
 import type { QuestionItem, GeneratedQuestion, Question, Alternative } from '@/types/database';
 import { loadSettings, saveSettings, PROVIDER_LABELS, type AiProvider } from '@/lib/settings';
@@ -40,16 +43,51 @@ import {
   buildImportedQuestions,
 } from '@/lib/exam-pdf-import';
 
-type GenerationMode = 'ia' | 'manual';
+/**
+ * Origem das questões da prova. As origens se combinam: cada uma acrescenta
+ * questões ao mesmo conjunto (pendentes + salvas) da avaliação.
+ * - ia: a IA gera as questões conforme a configuração.
+ * - received: questões prontas enviadas por colegas (texto colado ou arquivo).
+ * - material: material de base enviado; a IA gera as questões só dele.
+ * - manual: o professor escreve as questões, objetivas ou discursivas.
+ */
+type QuestionOrigin = 'ia' | 'received' | 'material' | 'manual';
 
-type ManualDiscursive = {
+const ORIGIN_OPTIONS: { key: QuestionOrigin; icon: typeof Sparkles; title: string; desc: string }[] = [
+  { key: 'ia', icon: Sparkles, title: '100% por IA', desc: 'A IA gera as questões conforme a configuração.' },
+  { key: 'received', icon: Users, title: 'Material recebido', desc: 'Questões prontas de colegas: cole o texto ou envie o arquivo.' },
+  { key: 'material', icon: BookOpen, title: 'Material a enviar', desc: 'Envie apostilas e slides: a IA gera as questões só desse material.' },
+  { key: 'manual', icon: PenLine, title: 'Manual', desc: 'Você escreve as questões, objetivas ou discursivas.' },
+];
+
+type ManualQuestion = {
   key: string;
   index: number;
+  type: 'objetiva' | 'discursiva';
   content: string;
+  alternatives: { label: string; text: string }[];
+  correctLabel: string;
+  justification: string;
   expected_answer: string;
   correction_criteria: string;
   difficulty: 'facil' | 'intermediaria' | 'avancada';
   score: string;
+};
+
+/** Questão lida do material recebido (colegas), já na forma de revisão. */
+type ReceivedQuestion = GeneratedQuestion & { has_answer_key: boolean };
+
+/** Proposta da IA para completar o gabarito de uma questão sem resposta. */
+type KeyProposal = {
+  /** 'pending:<index>' para pendentes, 'saved:<questionId>' para salvas. */
+  ref: string;
+  questionContent: string;
+  type: 'objetiva' | 'discursiva';
+  correct_label: string;
+  justification: string;
+  expected_answer: string;
+  correction_criteria: string;
+  applied: boolean;
 };
 
 type Props = {
@@ -103,6 +141,7 @@ function normalizeQuestion(raw: Record<string, unknown>, expectedItem?: Question
       correction_criteria: typeof raw.correction_criteria === 'string' ? raw.correction_criteria : '',
       difficulty,
       score,
+      source: 'ia',
     } as GeneratedQuestion;
   }
 
@@ -131,6 +170,7 @@ function normalizeQuestion(raw: Record<string, unknown>, expectedItem?: Question
     justification: typeof raw.justification === 'string' ? raw.justification : '',
     difficulty,
     score,
+    source: 'ia',
   } as GeneratedQuestion;
 }
 
@@ -180,6 +220,7 @@ export function QuestionGenerationPanel({
   const [editExpectedAnswer, setEditExpectedAnswer] = useState('');
   const [editCriteria, setEditCriteria] = useState('');
   const [batchProgress, setBatchProgress] = useState<BatchProgress>({ current: 0, total: 0, phase: 'idle' });
+  const [generatingTotal, setGeneratingTotal] = useState(0);
   const [partialError, setPartialError] = useState<string | null>(null);
   const [provider, setProvider] = useState<AiProvider>(() => loadSettings().aiProvider);
 
@@ -190,10 +231,34 @@ export function QuestionGenerationPanel({
   };
   const [saveProgress, setSaveProgress] = useState<{ current: number; total: number } | null>(null);
 
-  // Modo de geração: "100% por IA" (padrão) ou "Discursivas do professor".
-  const [generationMode, setGenerationMode] = useState<GenerationMode>('ia');
-  const [manualDiscursive, setManualDiscursive] = useState<ManualDiscursive[]>([]);
-  const [savingManual, setSavingManual] = useState(false);
+  // Origem das questões: as origens se combinam — cada uma acrescenta
+  // questões ao mesmo conjunto da prova. Padrão: só "100% por IA".
+  const [origins, setOrigins] = useState<Record<QuestionOrigin, boolean>>({
+    ia: true,
+    received: false,
+    material: false,
+    manual: false,
+  });
+  const toggleOrigin = (origin: QuestionOrigin) =>
+    setOrigins((prev) => ({ ...prev, [origin]: !prev[origin] }));
+  const [manualQuestions, setManualQuestions] = useState<ManualQuestion[]>([]);
+  const [addingManual, setAddingManual] = useState(false);
+
+  // Material recebido (questões prontas de colegas): texto colado ou arquivo.
+  const [receivedText, setReceivedText] = useState('');
+  const [receivedFileName, setReceivedFileName] = useState<string | null>(null);
+  const [extractingReceived, setExtractingReceived] = useState(false);
+  const [parsingReceived, setParsingReceived] = useState(false);
+  const [receivedError, setReceivedError] = useState<string | null>(null);
+  const [received, setReceived] = useState<ReceivedQuestion[] | null>(null);
+  const [receivedWarnings, setReceivedWarnings] = useState<string[]>([]);
+
+  // Gabarito do professor: quais questões salvas já têm resposta registrada.
+  const [answerKeyMap, setAnswerKeyMap] = useState<Map<string, { correct_label: string | null; expected_answer: string | null }>>(new Map());
+  const [completingKeys, setCompletingKeys] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+  const [keyProposals, setKeyProposals] = useState<KeyProposal[] | null>(null);
+  const [applyingKeys, setApplyingKeys] = useState(false);
 
   // Material de base enviado pelo professor (PDF, PPTX, DOCX, TXT, MD).
   const [materials, setMaterials] = useState<SourceMaterialFile[]>([]);
@@ -234,17 +299,84 @@ export function QuestionGenerationPanel({
     () => sortedQuestionItems.filter((i) => i.type === 'discursiva'),
     [sortedQuestionItems],
   );
-  /** Itens enviados à IA: no modo manual, só as objetivas. */
-  const aiItems = generationMode === 'manual' ? objectiveItems : sortedQuestionItems;
+  /** Quantas questões de cada tipo já estão na prova (salvas + pendentes). */
+  const coveredCount = useCallback(
+    (type: 'objetiva' | 'discursiva') =>
+      savedQuestions.filter((q) => q.question_type === type).length +
+      generated.filter((g) => g.type === type).length,
+    [savedQuestions, generated],
+  );
+
+  /**
+   * Itens que a IA ainda precisa gerar: os itens configurados ainda não
+   * cobertos por questões salvas ou pendentes (de qualquer origem). Quando a
+   * origem manual está ligada, o professor escreve as discursivas — a IA
+   * gera só as objetivas restantes.
+   */
+  const remainingAiItems = useMemo(() => {
+    const coveredObj = coveredCount('objetiva');
+    const coveredDisc = coveredCount('discursiva');
+    const remaining = sortedQuestionItems.filter((item) => {
+      const itemsOfType = item.type === 'objetiva' ? objectiveItems : discursiveItems;
+      const pos = itemsOfType.findIndex((i) => i.index === item.index);
+      return pos >= (item.type === 'objetiva' ? coveredObj : coveredDisc);
+    });
+    return origins.manual ? remaining.filter((i) => i.type === 'objetiva') : remaining;
+  }, [sortedQuestionItems, objectiveItems, discursiveItems, coveredCount, origins.manual]);
+
+  /** Itens das questões pendentes que vieram da IA (para "Gerar novamente"). */
+  const aiPendingItems = useMemo(() => {
+    const aiIndices = new Set(generated.filter((g) => g.source === 'ia').map((g) => g.index));
+    return sortedQuestionItems.filter((i) => aiIndices.has(i.index));
+  }, [generated, sortedQuestionItems]);
+
+  /** Contador da prova: salvas + pendentes vs. configuradas, por tipo. */
+  const totalInExam = savedQuestions.length + generated.length;
+  const objInExam = coveredCount('objetiva');
+  const discInExam = coveredCount('discursiva');
+
+  /**
+   * Dá a cada questão nova o índice do primeiro item configurado do tipo
+   * dela ainda não coberto; se não houver item livre, usa o próximo número
+   * após o maior índice usado. Preenche nota e dificuldade com as do item
+   * quando a questão não traz as suas (material recebido sem pontuação).
+   * Evita colisão de índices dentro do lote e com as pendentes existentes.
+   */
+  const assignIndices = useCallback(
+    (qs: GeneratedQuestion[]): GeneratedQuestion[] => {
+      const covered: Record<'objetiva' | 'discursiva', number> = {
+        objetiva: coveredCount('objetiva'),
+        discursiva: coveredCount('discursiva'),
+      };
+      let maxIndex = Math.max(0, ...questionItems.map((i) => i.index), ...generated.map((g) => g.index));
+      return qs.map((q) => {
+        const itemsOfType = sortedQuestionItems.filter((i) => i.type === q.type);
+        const pos = covered[q.type]++;
+        const item = itemsOfType[pos];
+        const index = item ? item.index : ++maxIndex;
+        return {
+          ...q,
+          index,
+          score: q.score && q.score.trim() ? q.score : item?.score ?? q.score,
+          difficulty: q.difficulty && q.difficulty.trim() ? q.difficulty : item?.difficulty ?? q.difficulty,
+        } as GeneratedQuestion;
+      });
+    },
+    [coveredCount, questionItems, generated, sortedQuestionItems],
+  );
 
   // Pré-preenche uma questão discursiva manual para cada item discursivo configurado.
   useEffect(() => {
-    setManualDiscursive((prev) => {
+    setManualQuestions((prev) => {
       if (prev.length > 0) return prev;
       return discursiveItems.map((item) => ({
         key: `manual-${item.index}`,
         index: item.index,
+        type: 'discursiva' as const,
         content: '',
+        alternatives: [],
+        correctLabel: '',
+        justification: '',
         expected_answer: '',
         correction_criteria: '',
         difficulty: item.difficulty,
@@ -292,6 +424,9 @@ export function QuestionGenerationPanel({
           ?.distribution?.source_material_files;
         if (!cancelled && Array.isArray(fromDb) && fromDb.length > 0) {
           setMaterials(fromDb);
+          // Material já salvo nesta avaliação: a origem "Material a enviar"
+          // começa ligada, como antes (o material sempre valia na geração).
+          setOrigins((prev) => ({ ...prev, material: true }));
           return;
         }
       } catch { /* ignora e tenta o localStorage */ }
@@ -300,7 +435,10 @@ export function QuestionGenerationPanel({
         const raw = localStorage.getItem(materialStorageKey);
         if (raw) {
           const parsed = JSON.parse(raw) as SourceMaterialFile[];
-          if (Array.isArray(parsed) && parsed.length > 0) setMaterials(parsed);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setMaterials(parsed);
+            setOrigins((prev) => ({ ...prev, material: true }));
+          }
         }
       } catch { /* ignora */ }
     })();
@@ -397,9 +535,23 @@ export function QuestionGenerationPanel({
     setLoadingSaved(false);
   }, [examId]);
 
+  /** Gabaritos já registrados nesta avaliação, por questão. */
+  const loadAnswerKeys = useCallback(async () => {
+    const { data } = await supabase
+      .from('answer_keys')
+      .select('question_id, correct_label, expected_answer')
+      .eq('exam_id', examId);
+    const map = new Map<string, { correct_label: string | null; expected_answer: string | null }>();
+    for (const row of (data ?? []) as { question_id: string; correct_label: string | null; expected_answer: string | null }[]) {
+      map.set(row.question_id, { correct_label: row.correct_label, expected_answer: row.expected_answer });
+    }
+    setAnswerKeyMap(map);
+  }, [examId]);
+
   useEffect(() => {
     loadSavedQuestions();
-  }, [loadSavedQuestions]);
+    loadAnswerKeys();
+  }, [loadSavedQuestions, loadAnswerKeys]);
 
   const sortedGenerated = useMemo(() => {
     return [...generated].sort((a, b) => {
@@ -645,7 +797,7 @@ export function QuestionGenerationPanel({
       );
       return;
     }
-    setGenerated((prev) => [...prev, ...imported]);
+    setGenerated((prev) => [...prev, ...assignIndices(imported)]);
     setImported(null);
     setImportWarnings([]);
     setImportExamFile(null);
@@ -653,19 +805,415 @@ export function QuestionGenerationPanel({
     setSuccess(`${imported.length} questão(ões) importada(s) do PDF. Revise abaixo e clique em "Salvar todas as questões".`);
   };
 
-  const updateManual = (key: string, patch: Partial<ManualDiscursive>) => {
-    setManualDiscursive((prev) => prev.map((m) => (m.key === key ? { ...m, ...patch } : m)));
+  // ---------- Material recebido (questões prontas de colegas) ----------
+
+  /** Extrai o texto do arquivo enviado e cola no campo de texto, para revisar antes de enviar à IA. */
+  const handleReceivedFile = async (file: File | null) => {
+    if (!file) return;
+    if (!/\.(pdf|docx|txt|md)$/i.test(file.name)) {
+      setReceivedError('Formato não suportado. Use PDF, DOCX ou TXT.');
+      return;
+    }
+    setExtractingReceived(true);
+    setReceivedError(null);
+    try {
+      const text = await extractTextFromFile(file);
+      if (!text) {
+        setReceivedError(`Não foi possível extrair texto de ${file.name}. Verifique se o arquivo tem texto selecionável.`);
+        return;
+      }
+      setReceivedText((prev) => (prev.trim() ? `${prev.trim()}\n\n${text}` : text));
+      setReceivedFileName(file.name);
+    } catch (err) {
+      setReceivedError(err instanceof Error ? err.message : `Erro ao ler ${file.name}.`);
+    } finally {
+      setExtractingReceived(false);
+    }
   };
 
-  const addManualDiscursive = () => {
-    const nextIndex = Math.max(0, ...manualDiscursive.map((m) => m.index), ...sortedQuestionItems.map((i) => i.index)) + 1;
-    const fallback = discursiveItems[0];
-    setManualDiscursive((prev) => [
+  /**
+   * Normaliza uma questão lida do material recebido: sempre 5 alternativas
+   * (A–E) e NUNCA força uma correta — sem resposta detectável, a questão
+   * entra como "sem gabarito" e pode ser completada com IA depois.
+   */
+  const normalizeReceivedQuestion = (raw: Record<string, unknown>): ReceivedQuestion => {
+    const type = raw.type === 'discursiva' ? 'discursiva' : 'objetiva';
+    const content = typeof raw.content === 'string' ? raw.content : '';
+    const difficulty = typeof raw.difficulty === 'string' ? raw.difficulty : '';
+    const score = typeof raw.score === 'string' || typeof raw.score === 'number' ? String(raw.score) : '';
+    if (type === 'discursiva') {
+      const expected = typeof raw.expected_answer === 'string' ? raw.expected_answer : '';
+      return {
+        index: 0,
+        type: 'discursiva',
+        content,
+        expected_answer: expected,
+        correction_criteria: typeof raw.correction_criteria === 'string' ? raw.correction_criteria : '',
+        difficulty,
+        score,
+        source: 'material-recebido',
+        has_answer_key: expected.trim().length > 0,
+      } as ReceivedQuestion;
+    }
+    const rawAlts = Array.isArray(raw.alternatives) ? raw.alternatives : [];
+    const labels = ['A', 'B', 'C', 'D', 'E'];
+    const alternatives = labels.map((label) => {
+      const found = rawAlts.find(
+        (a) => typeof a === 'object' && a !== null && (a as { label?: string }).label === label,
+      ) as { label?: string; text?: string; is_correct?: boolean } | undefined;
+      return {
+        label,
+        text: typeof found?.text === 'string' ? found.text : '',
+        is_correct: Boolean(found?.is_correct),
+      };
+    });
+    return {
+      index: 0,
+      type: 'objetiva',
+      content,
+      alternatives,
+      justification: typeof raw.justification === 'string' ? raw.justification : '',
+      difficulty,
+      score,
+      source: 'material-recebido',
+      has_answer_key: alternatives.some((a) => a.is_correct),
+    } as ReceivedQuestion;
+  };
+
+  /** Envia o texto colado/enviado para a edge function parse-questions. */
+  const handleParseReceived = async () => {
+    const text = receivedText.trim();
+    if (!text) {
+      setReceivedError('Cole o texto das questões ou envie um arquivo (PDF, DOCX ou TXT).');
+      return;
+    }
+    setParsingReceived(true);
+    setReceivedError(null);
+    setReceived(null);
+    setReceivedWarnings([]);
+    try {
+      const { data, error: invokeError } = await supabase.functions.invoke('parse-questions', {
+        body: { examId, text: text.slice(0, 20000), provider },
+      });
+      if (invokeError) {
+        let detail = invokeError.message;
+        const ctx = (invokeError as { context?: Response }).context;
+        if (ctx) {
+          try {
+            const errBody = await ctx.json();
+            detail = errBody?.error ?? detail;
+          } catch { /* not json */ }
+        }
+        throw new Error(detail);
+      }
+      const rawQuestions = (data?.questions ?? []) as Record<string, unknown>[];
+      if (!Array.isArray(rawQuestions) || rawQuestions.length === 0) {
+        throw new Error('A IA não encontrou nenhuma questão no texto enviado. Verifique se o texto contém enunciados com alternativas ou questões abertas.');
+      }
+      // Índices temporários (1, 2, 3...) só para a revisão; os definitivos
+      // são dados em "Adicionar à prova".
+      const parsed = rawQuestions
+        .map(normalizeReceivedQuestion)
+        .filter((q) => q.content.trim())
+        .map((q, i) => ({ ...q, index: i + 1 }));
+      if (parsed.length === 0) {
+        throw new Error('A IA não encontrou nenhuma questão no texto enviado.');
+      }
+      setReceived(parsed);
+      const warnings = Array.isArray(data?.warnings) ? [...(data.warnings as string[])] : [];
+      const withoutKey = parsed.filter((q) => !q.has_answer_key).length;
+      if (withoutKey > 0) {
+        warnings.push(
+          `${withoutKey} ${withoutKey === 1 ? 'questão está' : 'questões estão'} sem gabarito — você poderá completar com IA depois de adicionar.`,
+        );
+      }
+      setReceivedWarnings(warnings);
+    } catch (err) {
+      setReceivedError(err instanceof Error ? err.message : 'Erro ao ler as questões.');
+    } finally {
+      setParsingReceived(false);
+    }
+  };
+
+  const updateReceived = (index: number, patch: Partial<ReceivedQuestion>) => {
+    setReceived((prev) => prev?.map((q) => (q.index === index ? { ...q, ...patch } as ReceivedQuestion : q)) ?? null);
+  };
+
+  const setReceivedCorrect = (index: number, label: string) => {
+    setReceived((prev) =>
+      prev?.map((q) => {
+        if (q.index !== index || q.type !== 'objetiva') return q;
+        const alternatives = q.alternatives.map((a) => ({ ...a, is_correct: a.label === label }));
+        return { ...q, alternatives, has_answer_key: true };
+      }) ?? null,
+    );
+  };
+
+  const removeReceived = (index: number) => {
+    setReceived((prev) => prev?.filter((q) => q.index !== index) ?? null);
+  };
+
+  /** Acrescenta as questões recebidas (já revisadas) ao conjunto pendente. */
+  const handleAddReceived = () => {
+    if (!received || received.length === 0) return;
+    const withIndices = assignIndices(received);
+    setGenerated((prev) => [...prev, ...withIndices]);
+    const count = withIndices.length;
+    setReceived(null);
+    setReceivedWarnings([]);
+    setReceivedText('');
+    setReceivedFileName(null);
+    setSuccess(`${count} questão(ões) do material recebido adicionada(s) à prova. Revise abaixo e clique em "Salvar todas as questões".`);
+  };
+
+  // ---------- Completar gabarito com IA ----------
+
+  /** Questões da prova (pendentes + salvas) sem gabarito. */
+  const missingKeyQuestions = useMemo(() => {
+    const pending = generated
+      .filter(
+        (g) =>
+          (g.type === 'objetiva' && !g.alternatives.some((a) => a.is_correct)) ||
+          (g.type === 'discursiva' && !(g.expected_answer ?? '').trim()),
+      )
+      .map((g) => ({
+        ref: `pending:${g.index}`,
+        questionContent: g.content,
+        type: g.type,
+        alternatives: g.type === 'objetiva'
+          ? g.alternatives.map((a) => ({ label: a.label, text: a.text }))
+          : undefined,
+        score: g.score,
+      }));
+    const saved = savedQuestions
+      .filter((q) => {
+        if (q.question_type === 'objetiva') return !(q.alternatives ?? []).some((a) => a.is_correct);
+        const key = answerKeyMap.get(q.id);
+        return !(key?.expected_answer ?? '').trim();
+      })
+      .map((q) => ({
+        ref: `saved:${q.id}`,
+        questionContent: q.content,
+        type: q.question_type,
+        alternatives: q.question_type === 'objetiva'
+          ? (q.alternatives ?? []).map((a) => ({ label: a.label, text: a.text }))
+          : undefined,
+        score: String(q.score),
+      }));
+    return [...pending, ...saved];
+  }, [generated, savedQuestions, answerKeyMap]);
+
+  /** Pede à edge function complete-answer-key as respostas das questões sem gabarito. */
+  const handleCompleteKeys = async () => {
+    if (missingKeyQuestions.length === 0) return;
+    setCompletingKeys(true);
+    setKeyError(null);
+    setKeyProposals(null);
+    try {
+      const { data, error: invokeError } = await supabase.functions.invoke('complete-answer-key', {
+        body: { examId, provider, questions: missingKeyQuestions },
+      });
+      if (invokeError) {
+        let detail = invokeError.message;
+        const ctx = (invokeError as { context?: Response }).context;
+        if (ctx) {
+          try {
+            const errBody = await ctx.json();
+            detail = errBody?.error ?? detail;
+          } catch { /* not json */ }
+        }
+        throw new Error(detail);
+      }
+      const answers = (data?.answers ?? []) as Record<string, unknown>[];
+      if (!Array.isArray(answers) || answers.length === 0) {
+        throw new Error('A IA não retornou nenhuma resposta.');
+      }
+      const proposals: KeyProposal[] = answers.map((a) => {
+        const ref = typeof a.ref === 'string' ? a.ref : '';
+        const base = missingKeyQuestions.find((m) => m.ref === ref);
+        return {
+          ref,
+          questionContent: base?.questionContent ?? '',
+          type: base?.type ?? 'objetiva',
+          correct_label: typeof a.correct_label === 'string' ? a.correct_label : '',
+          justification: typeof a.justification === 'string' ? a.justification : '',
+          expected_answer: typeof a.expected_answer === 'string' ? a.expected_answer : '',
+          correction_criteria: typeof a.correction_criteria === 'string' ? a.correction_criteria : '',
+          applied: false,
+        };
+      });
+      setKeyProposals(proposals);
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Erro ao completar o gabarito.');
+    } finally {
+      setCompletingKeys(false);
+    }
+  };
+
+  const updateProposal = (ref: string, patch: Partial<KeyProposal>) => {
+    setKeyProposals((prev) => prev?.map((p) => (p.ref === ref ? { ...p, ...patch } : p)) ?? null);
+  };
+
+  /**
+   * Aplica uma proposta aceita: na pendente (só o estado — o banco só
+   * recebe em "Salvar todas as questões") ou na salva (escreve em
+   * alternatives/answer_keys). Antes de escrever, confere de novo se a
+   * questão continua sem gabarito — nunca sobrescreve um gabarito existente.
+   */
+  const applyProposal = async (proposal: KeyProposal): Promise<boolean> => {
+    if (proposal.type === 'objetiva' && !proposal.correct_label) return false;
+    if (proposal.type === 'discursiva' && !proposal.expected_answer.trim()) return false;
+    const [kind, id] = proposal.ref.split(':');
+    try {
+      if (kind === 'pending') {
+        const index = Number(id);
+        setGenerated((prev) =>
+          prev.map((g) => {
+            if (g.index !== index) return g;
+            if (g.type === 'objetiva') {
+              return {
+                ...g,
+                alternatives: g.alternatives.map((a) => ({ ...a, is_correct: a.label === proposal.correct_label })),
+                justification: proposal.justification,
+              };
+            }
+            return {
+              ...g,
+              expected_answer: proposal.expected_answer,
+              correction_criteria: proposal.correction_criteria,
+            };
+          }),
+        );
+        return true;
+      }
+      const questionId = id;
+      const { data: existingKey } = await supabase
+        .from('answer_keys')
+        .select('id, correct_label, expected_answer')
+        .eq('exam_id', examId)
+        .eq('question_id', questionId)
+        .maybeSingle();
+      const existing = existingKey as { id: string; correct_label: string | null; expected_answer: string | null } | null;
+      if (proposal.type === 'objetiva') {
+        if (existing?.correct_label) return false;
+        const { error: clearError } = await supabase
+          .from('alternatives')
+          .update({ is_correct: false })
+          .eq('question_id', questionId);
+        if (clearError) throw new Error(clearError.message);
+        const { error: markError } = await supabase
+          .from('alternatives')
+          .update({ is_correct: true, justification: proposal.justification || null })
+          .eq('question_id', questionId)
+          .eq('label', proposal.correct_label);
+        if (markError) throw new Error(markError.message);
+        if (existing) {
+          const { error: updError } = await supabase
+            .from('answer_keys')
+            .update({ correct_label: proposal.correct_label })
+            .eq('id', existing.id);
+          if (updError) throw new Error(updError.message);
+        } else {
+          const { error: insError } = await supabase.from('answer_keys').insert({
+            exam_id: examId,
+            question_id: questionId,
+            correct_label: proposal.correct_label,
+          });
+          if (insError) throw new Error(insError.message);
+        }
+      } else {
+        if (existing?.expected_answer?.trim()) return false;
+        if (existing) {
+          const { error: updError } = await supabase
+            .from('answer_keys')
+            .update({ expected_answer: proposal.expected_answer, correction_criteria: proposal.correction_criteria })
+            .eq('id', existing.id);
+          if (updError) throw new Error(updError.message);
+        } else {
+          const { error: insError } = await supabase.from('answer_keys').insert({
+            exam_id: examId,
+            question_id: questionId,
+            expected_answer: proposal.expected_answer,
+            correction_criteria: proposal.correction_criteria,
+          });
+          if (insError) throw new Error(insError.message);
+        }
+      }
+      await loadSavedQuestions();
+      await loadAnswerKeys();
+      return true;
+    } catch (err) {
+      setKeyError(err instanceof Error ? err.message : 'Erro ao aplicar a resposta.');
+      return false;
+    }
+  };
+
+  const applyOneProposal = async (ref: string) => {
+    const proposal = keyProposals?.find((p) => p.ref === ref);
+    if (!proposal || proposal.applied) return;
+    setApplyingKeys(true);
+    const ok = await applyProposal(proposal);
+    setApplyingKeys(false);
+    if (ok) {
+      setKeyProposals((prev) => prev?.map((p) => (p.ref === ref ? { ...p, applied: true } : p)) ?? null);
+    } else {
+      setKeyError('Essa questão já tinha gabarito — nada foi sobrescrito.');
+    }
+  };
+
+  const applyAllProposals = async () => {
+    if (!keyProposals) return;
+    setApplyingKeys(true);
+    const appliedRefs = new Set<string>();
+    let skipped = 0;
+    for (const proposal of keyProposals) {
+      if (proposal.applied) {
+        appliedRefs.add(proposal.ref);
+        continue;
+      }
+      const ok = await applyProposal(proposal);
+      if (ok) appliedRefs.add(proposal.ref);
+      else skipped++;
+    }
+    setApplyingKeys(false);
+    setKeyProposals((prev) => prev?.map((p) => (appliedRefs.has(p.ref) ? { ...p, applied: true } : p)) ?? null);
+    if (skipped > 0) {
+      setKeyError(`${skipped} ${skipped === 1 ? 'questão já tinha' : 'questões já tinham'} gabarito — nada foi sobrescrito.`);
+    } else {
+      setSuccess('Gabarito aplicado a todas as questões revisadas.');
+    }
+  };
+
+  const updateManual = (key: string, patch: Partial<ManualQuestion>) => {
+    setManualQuestions((prev) => prev.map((m) => (m.key === key ? { ...m, ...patch } : m)));
+  };
+
+  const updateManualAlternative = (key: string, label: string, text: string) => {
+    setManualQuestions((prev) =>
+      prev.map((m) =>
+        m.key === key
+          ? { ...m, alternatives: m.alternatives.map((a) => (a.label === label ? { ...a, text } : a)) }
+          : m,
+      ),
+    );
+  };
+
+  const emptyManualAlternatives = () =>
+    ['A', 'B', 'C', 'D', 'E'].map((label) => ({ label, text: '' }));
+
+  const addManualQuestion = (type: 'objetiva' | 'discursiva') => {
+    const nextIndex = Math.max(0, ...manualQuestions.map((m) => m.index), ...sortedQuestionItems.map((i) => i.index)) + 1;
+    const fallback = type === 'discursiva' ? discursiveItems[0] : objectiveItems[0];
+    setManualQuestions((prev) => [
       ...prev,
       {
         key: `manual-extra-${Date.now()}`,
         index: nextIndex,
+        type,
         content: '',
+        alternatives: type === 'objetiva' ? emptyManualAlternatives() : [],
+        correctLabel: '',
+        justification: '',
         expected_answer: '',
         correction_criteria: '',
         difficulty: 'intermediaria',
@@ -674,74 +1222,133 @@ export function QuestionGenerationPanel({
     ]);
   };
 
-  const deleteManualDiscursive = (key: string) => {
-    setManualDiscursive((prev) => prev.filter((m) => m.key !== key));
+  const deleteManualQuestion = (key: string) => {
+    setManualQuestions((prev) => prev.filter((m) => m.key !== key));
   };
 
-  /** Salva as discursivas manuais preenchidas exatamente como as geradas pela IA. */
-  const handleSaveManual = async () => {
-    const filled = manualDiscursive.filter((m) => m.content.trim());
+  /**
+   * Acrescenta as questões manuais preenchidas ao conjunto pendente — elas
+   * são salvas junto com as demais em "Salvar todas as questões". Objetiva
+   * sem alternativa correta marcada entra como "sem gabarito" e pode ser
+   * completada com IA depois.
+   */
+  const handleAddManual = () => {
+    const filled = manualQuestions.filter((m) => m.content.trim());
     if (filled.length === 0) {
-      setError('Preencha ao menos o enunciado de uma questão discursiva antes de salvar.');
+      setError('Preencha ao menos o enunciado de uma questão antes de adicionar.');
       return;
     }
-    const incomplete = filled.filter((m) => !m.expected_answer.trim());
-    if (incomplete.length > 0) {
-      setError('Preencha a resposta esperada de todas as questões discursivas que deseja salvar.');
+    const incompleteDisc = filled.filter((m) => m.type === 'discursiva' && !m.expected_answer.trim());
+    if (incompleteDisc.length > 0) {
+      setError('Preencha a resposta esperada de todas as questões discursivas que deseja adicionar.');
       return;
     }
-    setSavingManual(true);
+    const incompleteObj = filled.filter(
+      (m) => m.type === 'objetiva' && m.alternatives.filter((a) => a.text.trim()).length < 2,
+    );
+    if (incompleteObj.length > 0) {
+      setError('Cada questão objetiva precisa de ao menos 2 alternativas preenchidas.');
+      return;
+    }
+    setAddingManual(true);
     setError(null);
     setSuccess(null);
     try {
-      const toSave: GeneratedQuestion[] = filled.map((m) => ({
-        index: m.index,
-        type: 'discursiva',
-        content: m.content.trim(),
-        expected_answer: m.expected_answer.trim(),
-        correction_criteria: m.correction_criteria.trim(),
-        difficulty: m.difficulty,
-        score: m.score,
-      } as GeneratedQuestion));
-      await saveQuestionsToDB(toSave);
-      setSuccess(`${toSave.length} questão(ões) discursiva(s) salva(s) com sucesso!`);
-      setManualDiscursive((prev) =>
-        prev.map((m) => (filled.some((f) => f.key === m.key) ? { ...m, content: '', expected_answer: '', correction_criteria: '' } : m)),
+      const toAdd: GeneratedQuestion[] = filled.map((m) => {
+        if (m.type === 'discursiva') {
+          return {
+            index: m.index,
+            type: 'discursiva',
+            content: m.content.trim(),
+            expected_answer: m.expected_answer.trim(),
+            correction_criteria: m.correction_criteria.trim(),
+            difficulty: m.difficulty,
+            score: m.score,
+            source: 'manual',
+          } as GeneratedQuestion;
+        }
+        // Completa as 5 alternativas (A–E), como nas questões da IA — as
+        // não preenchidas ficam em branco.
+        const alternatives = ['A', 'B', 'C', 'D', 'E'].map((label) => {
+          const found = m.alternatives.find((a) => a.label === label);
+          return {
+            label,
+            text: found?.text.trim() ?? '',
+            is_correct: m.correctLabel === label && Boolean(found?.text.trim()),
+          };
+        });
+        return {
+          index: m.index,
+          type: 'objetiva',
+          content: m.content.trim(),
+          alternatives,
+          justification: m.justification.trim(),
+          difficulty: m.difficulty,
+          score: m.score,
+          source: 'manual',
+        } as GeneratedQuestion;
+      });
+      const withIndices = assignIndices(toAdd);
+      setGenerated((prev) => [...prev, ...withIndices]);
+      const withoutKey = withIndices.filter(
+        (q) => q.type === 'objetiva' && !q.alternatives.some((a) => a.is_correct),
+      ).length;
+      setManualQuestions((prev) =>
+        prev.map((m) =>
+          filled.some((f) => f.key === m.key)
+            ? {
+                ...m,
+                content: '',
+                alternatives: m.type === 'objetiva' ? emptyManualAlternatives() : [],
+                correctLabel: '',
+                justification: '',
+                expected_answer: '',
+                correction_criteria: '',
+              }
+            : m,
+        ),
       );
-      await loadSavedQuestions();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao salvar questões discursivas');
+      setSuccess(
+        `${withIndices.length} questão(ões) manual(is) adicionada(s) à prova. Revise abaixo e clique em "Salvar todas as questões".` +
+          (withoutKey > 0
+            ? ` ${withoutKey} ${withoutKey === 1 ? 'está' : 'estão'} sem gabarito — use "Completar gabarito com IA" depois.`
+            : ''),
+      );
     } finally {
-      setSavingManual(false);
+      setAddingManual(false);
     }
   };
 
-  const handleGenerate = async (e?: ReactMouseEvent) => {
+  /**
+   * Gera com IA as questões dos itens informados. Preserva as pendentes de
+   * outras origens; só substitui as pendentes da IA que estão sendo
+   * regeneradas (mesmo índice).
+   */
+  const handleGenerate = async (items: QuestionItem[], e?: ReactMouseEvent) => {
     e?.preventDefault();
     e?.stopPropagation();
+    if (items.length === 0) {
+      setError('Não há questões restantes para gerar com IA. Confira o contador acima.');
+      return;
+    }
     setGenerating(true);
+    setGeneratingTotal(items.length);
     setError(null);
     setPartialError(null);
     setSuccess(null);
-    setGenerated([]);
 
-    if (aiItems.length === 0) {
-      setError(
-        generationMode === 'manual'
-          ? 'Nenhuma questão objetiva configurada. Preencha as questões discursivas abaixo ou volte para a configuração.'
-          : 'Nenhuma questão configurada.',
-      );
-      setGenerating(false);
-      return;
-    }
+    // Pendentes que ficam: tudo, menos as da IA que serão regeneradas.
+    const regenIndices = new Set(items.map((i) => i.index));
+    const preserved = generatedRef.current.filter(
+      (g) => !(g.source === 'ia' && regenIndices.has(g.index)),
+    );
 
-    const batches = createBatches(aiItems);
+    const batches = createBatches(items);
     const totalBatches = batches.length;
     const allGenerated: GeneratedQuestion[] = [];
-    // O material é distribuído entre os lotes: cada lote recebe um trecho
-    // diferente do conteúdo, para que todos os arquivos sejam usados como
-    // fonte das questões (antes, só os primeiros 12000 caracteres chegavam).
-    const materialChunks = splitSourceMaterialForBatches(materialsRef.current, totalBatches);
+    // O material só vale quando a origem "Material a enviar" está ligada.
+    const activeMaterials = origins.material ? materialsRef.current : [];
+    const materialChunks = splitSourceMaterialForBatches(activeMaterials, totalBatches);
 
     try {
       for (let batchIdx = 0; batchIdx < totalBatches; batchIdx++) {
@@ -757,6 +1364,7 @@ export function QuestionGenerationPanel({
 
         const existingContents = [
           ...savedQuestions.map((q) => q.content),
+          ...preserved.map((q) => q.content),
           ...allGenerated.map((q) => q.content),
         ];
 
@@ -800,16 +1408,16 @@ export function QuestionGenerationPanel({
           return normalizeQuestion(raw, item);
         });
         allGenerated.push(...batchQuestions);
-        setGenerated([...allGenerated]);
+        setGenerated([...preserved, ...allGenerated]);
       }
 
       setBatchProgress({ current: 0, total: 0, phase: 'idle' });
 
-      if (allGenerated.length === aiItems.length) {
+      if (allGenerated.length === items.length) {
         setSuccess(`${allGenerated.length} questões geradas em ${totalBatches} lote(s). Revise antes de salvar.`);
       } else if (allGenerated.length > 0) {
         setPartialError(
-          `Geração parcial: ${allGenerated.length} de ${aiItems.length} questões geradas. Você pode salvar as geradas ou tentar novamente.`,
+          `Geração parcial: ${allGenerated.length} de ${items.length} questões geradas. Você pode salvar as geradas ou tentar novamente.`,
         );
       } else {
         setError('A IA não conseguiu gerar nenhuma questão. Tente novamente.');
@@ -897,7 +1505,7 @@ export function QuestionGenerationPanel({
           existingQuestions: existingContents,
           provider,
           strictMaterial,
-          ...(sourceMaterial ? { sourceMaterial } : {}),
+          ...(origins.material && sourceMaterial ? { sourceMaterial } : {}),
         },
       });
 
@@ -972,7 +1580,7 @@ export function QuestionGenerationPanel({
 
   const hasGenerated = generated.length > 0;
   const hasSaved = savedQuestions.length > 0;
-  const totalBatches = Math.ceil(aiItems.length / BATCH_SIZE);
+  const totalBatches = Math.ceil(remainingAiItems.length / BATCH_SIZE);
   const progressPercent = batchProgress.total > 0
     ? Math.round(((batchProgress.current - (batchProgress.phase === 'generating' ? 0.5 : 0)) / batchProgress.total) * 100)
     : 0;
@@ -1019,71 +1627,77 @@ export function QuestionGenerationPanel({
         </div>
       )}
 
-      {/* Modo de geração */}
+      {/* Contador da prova: soma as questões de todas as origens */}
       <div className="card p-5">
-        <h3 className="font-display text-base font-semibold text-navy-900">Como as questões serão criadas?</h3>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="font-display text-base font-semibold text-navy-900">
+              Questões na prova: {totalInExam} de {questionItems.length}
+            </h3>
+            <p className="mt-1 text-sm text-navy-500">
+              {objInExam} objetiva(s) · {discInExam} discursiva(s) — {savedQuestions.length} salva(s) + {generated.length} pendente(s).
+            </p>
+          </div>
+          {totalInExam > questionItems.length && (
+            <span className="badge bg-amber-100 text-amber-700">Acima do configurado</span>
+          )}
+        </div>
+        <div className="mt-3 h-2 overflow-hidden rounded-full bg-navy-100">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-teal-500 to-teal-600 transition-all duration-500"
+            style={{ width: `${questionItems.length > 0 ? Math.min(100, Math.round((totalInExam / questionItems.length) * 100)) : 0}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Origem das questões: 4 botões independentes, qualquer combinação vale */}
+      <div className="card p-5">
+        <h3 className="font-display text-base font-semibold text-navy-900">Origem das questões</h3>
         <p className="mt-1 text-sm text-navy-500">
-          Escolha o modo antes de gerar. O material de base, quando enviado, vale para os dois modos.
+          Ligue uma ou mais origens — cada uma acrescenta questões à mesma prova. Toque para ligar ou desligar;
+          cada origem ligada mostra a sua seção abaixo.
         </p>
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <button
-            type="button"
-            onClick={() => setGenerationMode('ia')}
-            disabled={generating}
-            className={`rounded-xl border-2 p-4 text-left transition-colors ${
-              generationMode === 'ia'
-                ? 'border-teal-600 bg-teal-50/50'
-                : 'border-navy-200 bg-white hover:border-navy-300'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <Sparkles size={18} className="text-teal-600" />
-              <span className="font-display font-semibold text-navy-900">100% por IA</span>
-              {generationMode === 'ia' && <CheckCircle2 size={16} className="ml-auto text-teal-600" />}
-            </div>
-            <p className="mt-2 text-sm text-navy-600">
-              A IA gera todas as questões: múltipla escolha e discursivas, conforme a configuração.
-            </p>
-          </button>
-          <button
-            type="button"
-            onClick={() => setGenerationMode('manual')}
-            disabled={generating}
-            className={`rounded-xl border-2 p-4 text-left transition-colors ${
-              generationMode === 'manual'
-                ? 'border-teal-600 bg-teal-50/50'
-                : 'border-navy-200 bg-white hover:border-navy-300'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              <PenLine size={18} className="text-teal-600" />
-              <span className="font-display font-semibold text-navy-900">Discursivas do professor</span>
-              {generationMode === 'manual' && <CheckCircle2 size={16} className="ml-auto text-teal-600" />}
-            </div>
-            <p className="mt-2 text-sm text-navy-600">
-              Você escreve as questões discursivas. A IA gera apenas as de múltipla escolha.
-            </p>
-          </button>
+          {ORIGIN_OPTIONS.map(({ key, icon: Icon, title, desc }) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => toggleOrigin(key)}
+              disabled={generating}
+              className={`rounded-xl border-2 p-4 text-left transition-colors ${
+                origins[key]
+                  ? 'border-teal-600 bg-teal-50/50'
+                  : 'border-navy-200 bg-white hover:border-navy-300'
+              }`}
+            >
+              <div className="flex items-center gap-2">
+                <Icon size={18} className="text-teal-600" />
+                <span className="font-display font-semibold text-navy-900">{title}</span>
+                {origins[key] && <CheckCircle2 size={16} className="ml-auto text-teal-600" />}
+              </div>
+              <p className="mt-2 text-sm text-navy-600">{desc}</p>
+            </button>
+          ))}
         </div>
-        {generationMode === 'manual' && discursiveItems.length === 0 && (
+        {!origins.ia && !origins.received && !origins.material && !origins.manual && (
           <p className="mt-3 text-sm text-amber-700">
-            Nenhuma questão discursiva foi configurada para esta avaliação. Volte para a configuração e
-            aumente o número de discursivas, ou use o modo 100% por IA.
+            Nenhuma origem ligada. Ligue ao menos uma origem para montar a prova.
           </p>
         )}
       </div>
 
-      {/* Material de base */}
+      {/* Material a enviar: a IA gera as questões só desse material */}
+      {origins.material && (
       <div className="card p-5">
         <div className="flex items-start gap-3">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
             <BookOpen size={20} />
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="font-display text-base font-semibold text-navy-900">Material de base (opcional)</h3>
+            <h3 className="font-display text-base font-semibold text-navy-900">Material a enviar (IA gera do material)</h3>
             <p className="mt-1 text-sm text-navy-500">
               Envie apostilas, slides ou textos com o conteúdo específico da prova (PDF, PPTX, DOCX, TXT ou MD).
-              A IA usará apenas esse material como fonte das questões, nos dois modos. O texto é extraído no
+              A IA usará apenas esse material como fonte das questões. O texto é extraído no
               seu navegador e o material fica salvo nesta avaliação.
             </p>
           </div>
@@ -1173,6 +1787,200 @@ export function QuestionGenerationPanel({
           </div>
         )}
       </div>
+      )}
+
+      {/* Material recebido (questões prontas de colegas) */}
+      {origins.received && (
+      <div className="card p-5">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
+            <FileSearch size={20} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h3 className="font-display text-base font-semibold text-navy-900">Material recebido (questões de colegas)</h3>
+            <p className="mt-1 text-sm text-navy-500">
+              Cole o texto das questões enviadas por colegas ou envie o arquivo (PDF, DOCX ou TXT).
+              A IA separa as questões, identifica as alternativas e o gabarito quando estiver marcado.
+              Questões sem resposta entram como "sem gabarito" — você revisa e completa depois.
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-4">
+          <label className="label-field">Texto das questões</label>
+          <textarea
+            value={receivedText}
+            onChange={(e) => setReceivedText(e.target.value)}
+            rows={8}
+            className="input-field"
+            placeholder={'Cole aqui as questões recebidas...\n\nEx.:\n1) Qual a principal causa de alveolite?\nA) ...\nB) ...\nGabarito: B'}
+          />
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <label className="btn-secondary inline-flex cursor-pointer">
+            <Upload size={16} />
+            {extractingReceived ? 'Extraindo texto...' : receivedFileName ?? 'Enviar arquivo (PDF, DOCX, TXT)'}
+            <input
+              type="file"
+              accept=".pdf,.docx,.txt,.md"
+              className="hidden"
+              disabled={extractingReceived}
+              onChange={(e) => {
+                void handleReceivedFile(e.target.files?.[0] ?? null);
+                e.target.value = '';
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            onClick={() => void handleParseReceived()}
+            disabled={parsingReceived || extractingReceived || !receivedText.trim()}
+            className="btn-primary"
+          >
+            {parsingReceived ? <Loader2 size={18} className="animate-spin" /> : <FileSearch size={18} />}
+            {parsingReceived ? 'Lendo questões...' : 'Ler questões com IA'}
+          </button>
+        </div>
+        {receivedError && <p className="mt-2 text-sm text-red-600">{receivedError}</p>}
+
+        {receivedWarnings.length > 0 && (
+          <div className="mt-3 space-y-1 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3">
+            {receivedWarnings.map((w, i) => (
+              <p key={i} className="text-sm text-amber-700">{w}</p>
+            ))}
+          </div>
+        )}
+
+        {received && received.length > 0 && (
+          <div className="mt-4 space-y-4">
+            <p className="text-sm font-medium text-navy-900">
+              {received.filter((q) => q.type === 'objetiva').length} objetiva(s) +{' '}
+              {received.filter((q) => q.type === 'discursiva').length} discursiva(s) lida(s) do material.
+              Confira o gabarito antes de adicionar.
+            </p>
+            {received.map((q, qi) => (
+              <div key={q.index} className="rounded-lg border border-navy-100 bg-navy-50/50 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="text-sm font-medium text-navy-900">
+                    Questão {qi + 1} · {q.type === 'objetiva' ? 'Objetiva' : 'Discursiva'}
+                  </p>
+                  <div className="flex items-center gap-2">
+                    {!q.has_answer_key && (
+                      <span className="badge bg-amber-100 text-amber-700">Sem gabarito</span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => removeReceived(q.index)}
+                      className="rounded-lg p-1.5 text-navy-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                      title="Remover desta leitura"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                </div>
+                <label className="mt-2 block text-xs font-medium text-navy-500">
+                  Enunciado
+                  <textarea
+                    value={q.content}
+                    onChange={(e) => updateReceived(q.index, { content: e.target.value })}
+                    rows={3}
+                    className="input-field mt-1 w-full"
+                  />
+                </label>
+                {q.type === 'objetiva' ? (
+                  <>
+                    <div className="mt-3 space-y-1.5">
+                      {q.alternatives.map((a) => (
+                        <div key={a.label} className="flex items-start gap-2">
+                          <input
+                            type="radio"
+                            name={`received-correct-${q.index}`}
+                            checked={a.is_correct}
+                            onChange={() => setReceivedCorrect(q.index, a.label)}
+                            className="mt-2.5 h-4 w-4 shrink-0 accent-teal-600"
+                            title="Marcar como correta"
+                          />
+                          <span className="mt-2.5 w-5 shrink-0 text-sm font-semibold text-navy-700">{a.label}</span>
+                          <textarea
+                            value={a.text}
+                            onChange={(e) => {
+                              const next = q.alternatives.map((alt) =>
+                                alt.label === a.label ? { ...alt, text: e.target.value } : alt,
+                              );
+                              updateReceived(q.index, { alternatives: next });
+                            }}
+                            rows={1}
+                            className="input-field flex-1"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <label className="mt-3 block text-xs font-medium text-navy-500">
+                      Justificativa
+                      <textarea
+                        value={q.justification}
+                        onChange={(e) => updateReceived(q.index, { justification: e.target.value })}
+                        rows={2}
+                        className="input-field mt-1 w-full"
+                      />
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label className="mt-3 block text-xs font-medium text-navy-500">
+                      Resposta esperada
+                      <textarea
+                        value={q.expected_answer}
+                        onChange={(e) => updateReceived(q.index, { expected_answer: e.target.value })}
+                        rows={3}
+                        className="input-field mt-1 w-full"
+                      />
+                    </label>
+                    <label className="mt-2 block text-xs font-medium text-navy-500">
+                      Critérios de correção
+                      <textarea
+                        value={q.correction_criteria}
+                        onChange={(e) => updateReceived(q.index, { correction_criteria: e.target.value })}
+                        rows={2}
+                        className="input-field mt-1 w-full"
+                      />
+                    </label>
+                  </>
+                )}
+                <label className="mt-3 block text-xs font-medium text-navy-500">
+                  Nota (pontos)
+                  <input
+                    type="number"
+                    min={0}
+                    step="0.5"
+                    value={q.score}
+                    onChange={(e) => updateReceived(q.index, { score: e.target.value })}
+                    className="input-field mt-1 w-32"
+                  />
+                </label>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={handleAddReceived} className="btn-primary">
+                <Plus size={18} />
+                Adicionar à prova
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReceived(null);
+                  setReceivedWarnings([]);
+                }}
+                className="btn-secondary"
+              >
+                Descartar leitura
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+      )}
 
       {/* Importar questões de PDF (prova + gabarito) */}
       <div className="card p-5">
@@ -1334,8 +2142,8 @@ export function QuestionGenerationPanel({
         )}
       </div>
 
-      {/* Discursivas do professor */}
-      {generationMode === 'manual' && !generating && (
+      {/* Questões do professor (manual): objetivas e discursivas */}
+      {origins.manual && !generating && (
         <div className="card p-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -1344,35 +2152,43 @@ export function QuestionGenerationPanel({
               </div>
               <div>
                 <h3 className="font-display text-base font-semibold text-navy-900">
-                  Questões discursivas do professor
+                  Questões do professor (manual)
                 </h3>
                 <p className="text-sm text-navy-500">
-                  {manualDiscursive.filter((m) => m.content.trim()).length} de {manualDiscursive.length} preenchida(s).
-                  Elas são salvas como as questões geradas pela IA.
+                  {manualQuestions.filter((m) => m.content.trim()).length} de {manualQuestions.length} preenchida(s).
+                  Elas entram no conjunto pendente e são salvas com as demais.
                 </p>
               </div>
             </div>
-            <button type="button" onClick={addManualDiscursive} className="btn-secondary">
-              <Plus size={16} />
-              Adicionar discursiva
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <button type="button" onClick={() => addManualQuestion('objetiva')} className="btn-secondary">
+                <Plus size={16} />
+                Adicionar objetiva
+              </button>
+              <button type="button" onClick={() => addManualQuestion('discursiva')} className="btn-secondary">
+                <Plus size={16} />
+                Adicionar discursiva
+              </button>
+            </div>
           </div>
 
-          {manualDiscursive.length === 0 ? (
+          {manualQuestions.length === 0 ? (
             <p className="mt-4 text-sm text-navy-500">
-              Nenhuma questão discursiva. Clique em “Adicionar discursiva” para criar uma.
+              Nenhuma questão manual. Clique em “Adicionar objetiva” ou “Adicionar discursiva” para criar uma.
             </p>
           ) : (
             <div className="mt-4 space-y-4">
-              {manualDiscursive.map((m) => (
+              {manualQuestions.map((m) => (
                 <div key={m.key} className="space-y-3 rounded-xl border border-navy-100 bg-navy-50/40 p-4">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="badge bg-navy-900 text-white">Questão {m.index} — Discursiva</span>
+                    <span className="badge bg-navy-900 text-white">
+                      Questão {m.index} — {m.type === 'objetiva' ? 'Objetiva' : 'Discursiva'}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => deleteManualDiscursive(m.key)}
+                      onClick={() => deleteManualQuestion(m.key)}
                       className="rounded-lg p-1.5 text-navy-400 transition-colors hover:bg-red-50 hover:text-red-600"
-                      title="Excluir questão discursiva"
+                      title="Excluir questão manual"
                     >
                       <Trash2 size={16} />
                     </button>
@@ -1384,29 +2200,78 @@ export function QuestionGenerationPanel({
                       onChange={(e) => updateManual(m.key, { content: e.target.value })}
                       rows={3}
                       className="input-field"
-                      placeholder="Digite o enunciado da questão discursiva..."
+                      placeholder={
+                        m.type === 'objetiva'
+                          ? 'Digite o enunciado da questão objetiva...'
+                          : 'Digite o enunciado da questão discursiva...'
+                      }
                     />
                   </div>
-                  <div>
-                    <label className="label-field">Resposta esperada *</label>
-                    <textarea
-                      value={m.expected_answer}
-                      onChange={(e) => updateManual(m.key, { expected_answer: e.target.value })}
-                      rows={3}
-                      className="input-field"
-                      placeholder="Resposta que o aluno deve apresentar..."
-                    />
-                  </div>
-                  <div>
-                    <label className="label-field">Critérios de correção</label>
-                    <textarea
-                      value={m.correction_criteria}
-                      onChange={(e) => updateManual(m.key, { correction_criteria: e.target.value })}
-                      rows={2}
-                      className="input-field"
-                      placeholder="Ex.: citar 3 sinais clínicos (1 ponto cada)..."
-                    />
-                  </div>
+                  {m.type === 'objetiva' ? (
+                    <>
+                      <div>
+                        <label className="label-field">Alternativas * (preencha ao menos 2 e marque a correta)</label>
+                        <div className="space-y-2">
+                          {m.alternatives.map((a) => (
+                            <div key={a.label} className="flex items-start gap-2">
+                              <input
+                                type="radio"
+                                name={`manual-correct-${m.key}`}
+                                checked={m.correctLabel === a.label}
+                                onChange={() => updateManual(m.key, { correctLabel: a.label })}
+                                className="mt-2.5 h-4 w-4 shrink-0 accent-teal-600"
+                                title="Marcar como correta"
+                              />
+                              <span className="mt-2.5 w-5 shrink-0 text-sm font-semibold text-navy-700">{a.label}</span>
+                              <textarea
+                                value={a.text}
+                                onChange={(e) => updateManualAlternative(m.key, a.label, e.target.value)}
+                                rows={1}
+                                className="input-field flex-1"
+                                placeholder={`Alternativa ${a.label}`}
+                              />
+                            </div>
+                          ))}
+                        </div>
+                        <p className="mt-1 text-xs text-navy-400">
+                          Sem alternativa marcada, a questão entra como "sem gabarito" e pode ser completada com IA depois.
+                        </p>
+                      </div>
+                      <div>
+                        <label className="label-field">Justificativa (opcional)</label>
+                        <textarea
+                          value={m.justification}
+                          onChange={(e) => updateManual(m.key, { justification: e.target.value })}
+                          rows={2}
+                          className="input-field"
+                          placeholder="Por que a alternativa correta está certa..."
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div>
+                        <label className="label-field">Resposta esperada *</label>
+                        <textarea
+                          value={m.expected_answer}
+                          onChange={(e) => updateManual(m.key, { expected_answer: e.target.value })}
+                          rows={3}
+                          className="input-field"
+                          placeholder="Resposta que o aluno deve apresentar..."
+                        />
+                      </div>
+                      <div>
+                        <label className="label-field">Critérios de correção</label>
+                        <textarea
+                          value={m.correction_criteria}
+                          onChange={(e) => updateManual(m.key, { correction_criteria: e.target.value })}
+                          rows={2}
+                          className="input-field"
+                          placeholder="Ex.: citar 3 sinais clínicos (1 ponto cada)..."
+                        />
+                      </div>
+                    </>
+                  )}
                   <div className="grid gap-3 sm:grid-cols-2">
                     <div>
                       <label className="label-field">Nota</label>
@@ -1423,7 +2288,7 @@ export function QuestionGenerationPanel({
                       <label className="label-field">Dificuldade</label>
                       <select
                         value={m.difficulty}
-                        onChange={(e) => updateManual(m.key, { difficulty: e.target.value as ManualDiscursive['difficulty'] })}
+                        onChange={(e) => updateManual(m.key, { difficulty: e.target.value as ManualQuestion['difficulty'] })}
                         className="input-field"
                       >
                         <option value="facil">Fácil</option>
@@ -1438,39 +2303,29 @@ export function QuestionGenerationPanel({
           )}
 
           <div className="mt-4 flex justify-end">
-            <button type="button" onClick={() => void handleSaveManual()} disabled={savingManual} className="btn-primary">
-              {savingManual ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
-              Salvar discursivas na avaliação
+            <button type="button" onClick={handleAddManual} disabled={addingManual} className="btn-primary">
+              {addingManual ? <Loader2 size={18} className="animate-spin" /> : <Plus size={18} />}
+              Adicionar à prova
             </button>
           </div>
         </div>
       )}
 
-      {!hasGenerated && !generating && (
+      {origins.ia && remainingAiItems.length > 0 && !generating && (
         <div className="card p-8 text-center">
           <Sparkles size={40} className="mx-auto text-teal-500" />
           <h3 className="mt-3 font-display text-lg font-semibold text-navy-900">
-            {generationMode === 'manual'
-              ? 'Gerar apenas as questões de múltipla escolha'
-              : 'Gerar questões com inteligência artificial'}
+            Gerar questões com inteligência artificial
           </h3>
           <p className="mt-2 max-w-lg mx-auto text-sm text-navy-500">
-            {generationMode === 'manual' ? (
-              <>
-                A IA criará {aiItems.length} questão(ões) objetiva(s) de Odontologia respeitando a disciplina,
-                os conteúdos, a dificuldade e a pontuação que você configurou.
-                As questões discursivas são as que você escreveu acima
-                {materials.length > 0 ? ' e a IA usará o material de base enviado como fonte' : ''}.
-              </>
-            ) : (
-              <>
-                A IA criará {questionItems.length} questão(ões) de Odontologia respeitando a disciplina,
-                os conteúdos, a dificuldade e a pontuação que você configurou.
-                {materials.length > 0
-                  ? ' O material de base enviado será usado como fonte das questões.'
-                  : ''}
-              </>
-            )}
+            A IA criará {remainingAiItems.length} questão(ões) de Odontologia respeitando a disciplina,
+            os conteúdos, a dificuldade e a pontuação que você configurou.
+            {origins.manual
+              ? ' As discursivas são as que você escreveu na seção manual.'
+              : ''}
+            {origins.material && materials.length > 0
+              ? ' O material de base enviado será usado como fonte das questões.'
+              : ''}
             {' '}A geração é feita em lotes de até {BATCH_SIZE} questões para garantir estabilidade.
             Você poderá editar, excluir e regenerar cada questão individualmente antes de salvar.
           </p>
@@ -1530,11 +2385,25 @@ export function QuestionGenerationPanel({
                 </button>
               </div>
             </div>
-            <button type="button" onClick={handleGenerate} disabled={aiItems.length === 0} className="btn-primary mt-1">
+            <button type="button" onClick={(e) => void handleGenerate(remainingAiItems, e)} className="btn-primary mt-1">
               <Sparkles size={18} />
-              Gerar {aiItems.length} questão(ões) {generationMode === 'manual' ? 'objetiva(s)' : ''} com {PROVIDER_LABELS[provider]}
+              Gerar {remainingAiItems.length} questão(ões) com {PROVIDER_LABELS[provider]}
             </button>
           </div>
+        </div>
+      )}
+
+      {!hasGenerated && !hasSaved && !generating && (!origins.ia || remainingAiItems.length === 0) && (
+        <div className="card p-8 text-center">
+          <ListChecks size={40} className="mx-auto text-teal-500" />
+          <h3 className="mt-3 font-display text-lg font-semibold text-navy-900">
+            Monte a prova pelas origens acima
+          </h3>
+          <p className="mt-2 max-w-lg mx-auto text-sm text-navy-500">
+            Ligue "100% por IA" para gerar, "Material recebido" para aproveitar questões de colegas,
+            "Material a enviar" para gerar do seu material ou "Manual" para escrever as questões.
+            Você também pode importar questões de um PDF na seção abaixo.
+          </p>
         </div>
       )}
 
@@ -1549,7 +2418,7 @@ export function QuestionGenerationPanel({
                 : 'A IA está gerando as questões...'}
           </p>
           <p className="mt-1 text-xs text-navy-400">
-            {generated.length} de {aiItems.length} questões geradas
+            {generated.filter((g) => g.source === 'ia').length} de {generatingTotal} questões geradas
           </p>
           {batchProgress.total > 0 && (
             <div className="mt-4 h-2 w-64 overflow-hidden rounded-full bg-navy-100">
@@ -1639,7 +2508,12 @@ export function QuestionGenerationPanel({
                   NVIDIA NIM
                 </button>
               </div>
-              <button type="button" onClick={handleGenerate} className="btn-secondary">
+              <button
+                type="button"
+                onClick={(e) => void handleGenerate(aiPendingItems, e)}
+                disabled={aiPendingItems.length === 0}
+                className="btn-secondary"
+              >
                 <RefreshCw size={16} />
                 Gerar novamente
               </button>
@@ -1771,6 +2645,19 @@ export function QuestionGenerationPanel({
                         <span className="badge bg-amber-50 text-amber-700">
                           {gq.score} ponto(s)
                         </span>
+                        {gq.source && gq.source !== 'ia' && (
+                          <span className="badge bg-navy-100 text-navy-700">
+                            {gq.source === 'material-recebido'
+                              ? 'Material recebido'
+                              : gq.source === 'manual'
+                                ? 'Manual'
+                                : 'PDF importado'}
+                          </span>
+                        )}
+                        {((gq.type === 'objetiva' && !gq.alternatives.some((a) => a.is_correct)) ||
+                          (gq.type === 'discursiva' && !(gq.expected_answer ?? '').trim())) && (
+                          <span className="badge bg-amber-100 text-amber-700">Sem gabarito</span>
+                        )}
                       </div>
                       <div className="flex gap-1">
                         <button
@@ -1839,6 +2726,135 @@ export function QuestionGenerationPanel({
             ))}
           </div>
         </>
+      )}
+
+      {/* Completar gabarito com IA: só as questões sem resposta */}
+      {missingKeyQuestions.length > 0 && !generating && (
+        <div className="card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-teal-500 to-teal-700 text-white shadow-sm">
+                <KeyRound size={20} />
+              </div>
+              <div>
+                <h3 className="font-display text-base font-semibold text-navy-900">Gabarito do professor</h3>
+                <p className="text-sm text-navy-500">
+                  {missingKeyQuestions.length} {missingKeyQuestions.length === 1 ? 'questão está' : 'questões estão'} sem gabarito.
+                  A IA pesquisa a resposta e propõe o gabarito — você revisa e aplica.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleCompleteKeys()}
+              disabled={completingKeys}
+              className="btn-primary"
+            >
+              {completingKeys ? <Loader2 size={18} className="animate-spin" /> : <KeyRound size={18} />}
+              {completingKeys ? 'Pesquisando respostas...' : 'Completar gabarito com IA'}
+            </button>
+          </div>
+          {keyError && <p className="mt-3 text-sm text-red-600">{keyError}</p>}
+
+          {keyProposals && keyProposals.length > 0 && (
+            <div className="mt-4 space-y-4">
+              <p className="text-sm font-medium text-navy-900">
+                Revise as respostas propostas e aplique as que estiverem certas. Nada é salvo antes de você aplicar.
+              </p>
+              {keyProposals.map((p) => (
+                <div key={p.ref} className="rounded-lg border border-navy-100 bg-navy-50/50 p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className="text-sm font-medium text-navy-900">
+                      {p.type === 'objetiva' ? 'Objetiva' : 'Discursiva'} · {p.questionContent.slice(0, 120)}
+                      {p.questionContent.length > 120 ? '…' : ''}
+                    </p>
+                    {p.applied && <span className="badge bg-teal-100 text-teal-700">Aplicado</span>}
+                  </div>
+                  {p.type === 'objetiva' ? (
+                    <>
+                      <label className="mt-3 block text-xs font-medium text-navy-500">
+                        Alternativa correta proposta
+                        <select
+                          value={p.correct_label}
+                          onChange={(e) => updateProposal(p.ref, { correct_label: e.target.value })}
+                          className="input-field mt-1 w-40"
+                          disabled={p.applied}
+                        >
+                          <option value="">Escolher…</option>
+                          {['A', 'B', 'C', 'D', 'E'].map((label) => (
+                            <option key={label} value={label}>{label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="mt-2 block text-xs font-medium text-navy-500">
+                        Justificativa
+                        <textarea
+                          value={p.justification}
+                          onChange={(e) => updateProposal(p.ref, { justification: e.target.value })}
+                          rows={2}
+                          className="input-field mt-1 w-full"
+                          disabled={p.applied}
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <>
+                      <label className="mt-3 block text-xs font-medium text-navy-500">
+                        Resposta esperada proposta
+                        <textarea
+                          value={p.expected_answer}
+                          onChange={(e) => updateProposal(p.ref, { expected_answer: e.target.value })}
+                          rows={3}
+                          className="input-field mt-1 w-full"
+                          disabled={p.applied}
+                        />
+                      </label>
+                      <label className="mt-2 block text-xs font-medium text-navy-500">
+                        Critérios de correção
+                        <textarea
+                          value={p.correction_criteria}
+                          onChange={(e) => updateProposal(p.ref, { correction_criteria: e.target.value })}
+                          rows={2}
+                          className="input-field mt-1 w-full"
+                          disabled={p.applied}
+                        />
+                      </label>
+                    </>
+                  )}
+                  <div className="mt-3">
+                    <button
+                      type="button"
+                      onClick={() => void applyOneProposal(p.ref)}
+                      disabled={
+                        p.applied ||
+                        applyingKeys ||
+                        (p.type === 'objetiva' ? !p.correct_label : !p.expected_answer.trim())
+                      }
+                      className="btn-secondary"
+                    >
+                      {p.applied ? <CheckCircle2 size={16} /> : <Save size={16} />}
+                      {p.applied ? 'Aplicado' : 'Aplicar esta resposta'}
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void applyAllProposals()}
+                  disabled={applyingKeys || keyProposals.every((p) => p.applied)}
+                  className="btn-primary"
+                >
+                  {applyingKeys ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
+                  Aplicar todas
+                </button>
+                <button type="button" onClick={() => setKeyProposals(null)} className="btn-secondary">
+                  Descartar propostas
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
       )}
 
       {hasSaved && !generating && (
