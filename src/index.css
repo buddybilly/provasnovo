@@ -347,8 +347,8 @@
    o bastante para distinguir a v3.1 de folhas antigas na mão. */
 .omr-m-version {
   position: absolute;
-  left: 6mm;
-  top: 234.5mm;
+  right: 6mm;
+  top: 57mm;
   font-size: 16px;
   font-weight: bold;
   letter-spacing: 1px;
@@ -367,7 +367,7 @@
   right: 5.9mm;
 }
 .omr-m-logo {
-  height: 11mm;
+  height: 8mm;
   display: flex;
   align-items: center;
   /* Reserva a faixa do QR (34mm + 5,9mm de afastamento da borda +
@@ -388,7 +388,7 @@
   font-weight: bold;
   letter-spacing: 0.5px;
   line-height: 1.2;
-  margin: 2mm 0 1mm;
+  margin: 1mm 0 0.5mm;
   /* Título centralizado só na área livre, fora da faixa do QR. */
   padding-right: 43.9mm;
   box-sizing: border-box;
@@ -397,13 +397,13 @@
   text-align: center;
   font-size: 10px;
   font-weight: bold;
-  margin: 0 0 2mm;
+  margin: 0 0 1mm;
   padding-right: 43.9mm;
   box-sizing: border-box;
 }
 .omr-m-idbox {
   border: 1.5px solid #000;
-  height: 30mm;
+  height: 28mm;
   box-sizing: border-box;
   margin-bottom: 2mm;
   /* A caixa termina antes do QR: nenhuma borda, linha ou texto passa
@@ -415,7 +415,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 7.5mm;
+  height: 7mm;
   box-sizing: border-box;
   padding: 0 8px;
   border-bottom: 1.5px solid #000;
@@ -447,8 +447,8 @@
 }
 .omr-m-values p {
   margin: 0;
-  font-size: 11px;
-  line-height: 1.25;
+  font-size: 10.5px;
+  line-height: 1.18;
 }
 .omr-m-values-title {
   font-weight: bold;
@@ -499,7 +499,7 @@
   box-sizing: border-box;
 }
 .omr-m-attention {
-  margin: 2mm 0 1.5mm;
+  margin: 7.5mm 0 1.5mm;
   font-size: 11px;
   line-height: 1.15;
 }

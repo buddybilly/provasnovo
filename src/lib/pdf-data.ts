@@ -113,6 +113,20 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     (q) => q.order_index,
   ).map((q, position) => ({ ...q, order_index: position }));
 
+  // SEM VALORES QUEBRADOS (regra do professor, 2026-12-12): avaliação
+  // antiga pode ter valor fracionado gravado (ex.: discursivas 833,33 =
+  // 4.999,98 num total de 10.000). Na impressão, cada bloco é convertido
+  // para inteiros somando exatamente o total do bloco (+1 nas primeiras).
+  for (const type of ['objetiva', 'discursiva'] as const) {
+    const group = orderedQuestions.filter((q) => q.question_type === type);
+    if (group.length && group.some((q) => !Number.isInteger(q.exam_score))) {
+      const total = Math.round(group.reduce((a, q) => a + q.exam_score, 0));
+      const base = Math.floor(total / group.length);
+      const rest = total - base * group.length;
+      group.forEach((q, i) => { q.exam_score = base + (i < rest ? 1 : 0); });
+    }
+  }
+
   const objectiveCount = orderedQuestions.filter((q) => q.question_type === 'objetiva').length;
   const discursiveCount = orderedQuestions.filter((q) => q.question_type === 'discursiva').length;
 
@@ -169,7 +183,7 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     questions: orderedQuestions,
     objectiveCount,
     discursiveCount,
-    maxScore: Number(exam.max_score),
+    maxScore: Math.round(Number(exam.max_score)),
     header,
     institution,
     classRoom,

@@ -149,7 +149,7 @@ function ObjectiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQu
         <span className="pdf-q-number">Questão {number}</span>
         <div className="pdf-q-meta">
           {showDifficulty && <span className="pdf-q-difficulty">{difficultyLabels[q.difficulty] ?? q.difficulty}</span>}
-          <span className="pdf-q-score">({q.exam_score.toFixed(2).replace('.', ',')} pontos)</span>
+          <span className="pdf-q-score">({Math.round(q.exam_score).toLocaleString('pt-BR')} pontos)</span>
         </div>
       </div>
       <p className="pdf-q-content">{q.content}</p>
@@ -186,7 +186,7 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
         <span className="pdf-q-number">Questão {number}</span>
         <div className="pdf-q-meta">
           {showDifficulty && <span className="pdf-q-difficulty">{difficultyLabels[q.difficulty] ?? q.difficulty}</span>}
-          <span className="pdf-q-score">({q.exam_score.toFixed(2).replace('.', ',')} pontos)</span>
+          <span className="pdf-q-score">({Math.round(q.exam_score).toLocaleString('pt-BR')} pontos)</span>
         </div>
       </div>
       <p className="pdf-q-content">{q.content}</p>
@@ -235,21 +235,40 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
  * e a primeira bolha (7mm) tem o centro a 132,8mm. Não altere essas
  * medidas sem atualizar o processador.
  */
-function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
+
+/**
+ * A grade OMR é calibrada para 20 objetivas por folha (2 colunas × 10).
+ * Quantidade diferente DESCONFIGURAVA a folha (2026-12-12): 24 objetivas
+ * vazavam da moldura e da página; 16 deixavam a moldura vazia com as
+ * discursivas dentro dela. Correção: paginar de 20 em 20 e completar a
+ * última folha com linhas vazias (sem número nem bolha) até 10 por
+ * coluna — geometria, moldura e calibragem intactas em qualquer total.
+ */
+function objectiveChunks(objectiveQuestions: PdfQuestion[]): PdfQuestion[][] {
+  const chunks: PdfQuestion[][] = [];
+  for (let i = 0; i < Math.max(objectiveQuestions.length, 1); i += 20) {
+    chunks.push(objectiveQuestions.slice(i, i + 20));
+  }
+  return chunks;
+}
+
+function InstitutionalAnswerSheetPage({ data, filledCorrect = false, chunk, chunkStart, isLast, pageNum }: { data: PdfExamData; filledCorrect?: boolean; chunk: PdfQuestion[]; chunkStart: number; isLast: boolean; pageNum: number }) {
   const { exam } = data;
 
   const ordered = orderedQuestions(data);
   const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
   const discursiveQuestions = ordered.filter((q) => q.question_type === 'discursiva');
   const cols = 2;
-  const perCol = Math.ceil(objectiveQuestions.length / cols);
-  const colData: PdfQuestion[][] = [];
+  const perCol = 10;
+  const colData: (PdfQuestion | null)[][] = [];
   for (let c = 0; c < cols; c++) {
-    colData.push(objectiveQuestions.slice(c * perCol, (c + 1) * perCol));
+    const col: (PdfQuestion | null)[] = chunk.slice(c * perCol, (c + 1) * perCol);
+    while (col.length < perCol) col.push(null);
+    colData.push(col);
   }
 
   const fmt = (n: number) =>
-    n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+    Math.round(n).toLocaleString('pt-BR');
   const objScores = objectiveQuestions.map((q) => q.exam_score);
   const objTotal = objScores.reduce((a, b) => a + b, 0);
   const objEach =
@@ -344,7 +363,8 @@ function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfEx
             </thead>
             <tbody>
               {col.map((q, qi) => {
-                const qIndex = ci * perCol + qi + 1;
+                const qIndex = chunkStart + ci * perCol + qi + 1;
+                if (!q) return (<tr key={`vazia-${ci}-${qi}`}><td className="omr-sheet-numcol" />{['A','B','C','D','E'].map((label) => <td key={label} />)}</tr>);
                 return (
                   <tr key={q.id}>
                     <td className="omr-sheet-numcol">{qIndex}</td>
@@ -370,7 +390,7 @@ function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfEx
         <p>As respostas discursivas devem ser registradas nos espaços próprios da avaliação.</p>
       </div>
 
-      {discursiveQuestions.length > 0 && (
+      {isLast && discursiveQuestions.length > 0 && (
         <div className="omr-sheet-discursive">
           <p className="omr-sheet-discursive-title">QUESTÕES DISCURSIVAS</p>
           <div className={discursiveQuestions.length > 2 ? 'omr-sheet-discursive-grid' : undefined}>
@@ -388,10 +408,17 @@ function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfEx
 
       <div className="omr-sheet-footer">
         <span>{exam.name}</span>
-        <span>Folha de respostas – Página 1</span>
+        <span>Folha de respostas – Página {pageNum}</span>
       </div>
     </div>
   );
+}
+
+function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
+  const chunks = objectiveChunks(orderedQuestions(data).filter((q) => q.question_type === 'objetiva'));
+  return (<>{chunks.map((chunk, i) => (
+    <InstitutionalAnswerSheetPage key={i} data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+  ))}</>);
 }
 
 const CARTAO_MOBILE_VERSION = '3.0';
@@ -406,21 +433,23 @@ const CARTAO_MOBILE_VERSION = '3.0';
  * linhas 13mm, passo 14mm, marcadores em L de 14mm, preto/branco puro
  * e moldura de enquadramento para alinhar na leitura ao vivo.
  */
-function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
+function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, chunk, chunkStart, isLast, pageNum }: { data: PdfExamData; filledCorrect?: boolean; chunk: PdfQuestion[]; chunkStart: number; isLast: boolean; pageNum: number }) {
   const { exam } = data;
 
   const ordered = orderedQuestions(data);
   const objectiveQuestions = ordered.filter((q) => q.question_type === 'objetiva');
   const discursiveQuestions = ordered.filter((q) => q.question_type === 'discursiva');
   const cols = 2;
-  const perCol = Math.ceil(objectiveQuestions.length / cols);
-  const colData: PdfQuestion[][] = [];
+  const perCol = 10;
+  const colData: (PdfQuestion | null)[][] = [];
   for (let c = 0; c < cols; c++) {
-    colData.push(objectiveQuestions.slice(c * perCol, (c + 1) * perCol));
+    const col: (PdfQuestion | null)[] = chunk.slice(c * perCol, (c + 1) * perCol);
+    while (col.length < perCol) col.push(null);
+    colData.push(col);
   }
 
   const fmt = (n: number) =>
-    n.toLocaleString('pt-BR', { maximumFractionDigits: 2 });
+    Math.round(n).toLocaleString('pt-BR');
   const objScores = objectiveQuestions.map((q) => q.exam_score);
   const objTotal = objScores.reduce((a, b) => a + b, 0);
   const objEach =
@@ -530,7 +559,8 @@ function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: Pdf
             </thead>
             <tbody>
               {col.map((q, qi) => {
-                const qIndex = ci * perCol + qi + 1;
+                const qIndex = chunkStart + ci * perCol + qi + 1;
+                if (!q) return (<tr key={`vazia-${ci}-${qi}`}><td className="omr-m-numcol" />{['A','B','C','D','E'].map((label) => <td key={label} />)}</tr>);
                 return (
                   <tr key={q.id}>
                     <td className="omr-m-numcol">{qIndex}</td>
@@ -556,7 +586,7 @@ function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: Pdf
         <p>As respostas discursivas devem ser registradas nos espaços próprios da avaliação.</p>
       </div>
 
-      {discursiveQuestions.length > 0 && (
+      {isLast && discursiveQuestions.length > 0 && (
         <div className="omr-m-discursive">
           <p className="omr-m-discursive-title">QUESTÕES DISCURSIVAS</p>
           <div className={discursiveQuestions.length > 2 ? 'omr-m-discursive-grid' : undefined}>
@@ -574,10 +604,17 @@ function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: Pdf
 
       <div className="omr-m-footer">
         <span>{exam.name}</span>
-        <span>Página 1</span>
+        <span>Página {pageNum}</span>
       </div>
     </div>
   );
+}
+
+function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
+  const chunks = objectiveChunks(orderedQuestions(data).filter((q) => q.question_type === 'objetiva'));
+  return (<>{chunks.map((chunk, i) => (
+    <MobileOptimizedAnswerSheetPage key={i} data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+  ))}</>);
 }
 
 function ExamPaper({ data, sheetVariant = 'celular' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
@@ -599,7 +636,7 @@ function ExamPaper({ data, sheetVariant = 'celular' }: { data: PdfExamData; shee
           <strong>Instruções:</strong> Leia atentamente cada questão. Para questões objetivas, marque
           apenas uma alternativa. Para questões discursivas, escreva sua resposta nos campos indicados.
           As questões de múltipla escolha vêm primeiro e as discursivas no final. Não é permitido o uso de calculadora. Total de questões: {data.questions.length}
-          ({data.objectiveCount} objetivas, {data.discursiveCount} discursivas). Nota máxima: {data.maxScore.toFixed(2).replace('.', ',')}.
+          ({data.objectiveCount} objetivas, {data.discursiveCount} discursivas). Nota máxima: {Math.round(data.maxScore).toLocaleString('pt-BR')} pontos.
         </p>
       </div>
       <div className="pdf-questions-list">
@@ -669,12 +706,12 @@ function AnswerKeyPaper({ data }: { data: PdfExamData }) {
                 <td>Objetiva</td>
                 <td>{difficultyLabels[q.difficulty] ?? q.difficulty}</td>
                 <td className="pdf-summary-answer">{q.answer_key?.correct_label ?? '—'}</td>
-                <td>{q.exam_score.toFixed(2).replace('.', ',')}</td>
+                <td>{Math.round(q.exam_score).toLocaleString('pt-BR')}</td>
               </tr>
             ))}
             <tr className="pdf-summary-total">
               <td colSpan={4}>Nota máxima da avaliação (objetivas + discursivas)</td>
-              <td>{data.maxScore.toFixed(2).replace('.', ',')}</td>
+              <td>{Math.round(data.maxScore).toLocaleString('pt-BR')}</td>
             </tr>
           </tbody>
         </table>
