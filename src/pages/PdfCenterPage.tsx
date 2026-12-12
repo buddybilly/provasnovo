@@ -19,7 +19,7 @@ import {
   ScanLine,
 } from 'lucide-react';
 
-type DocType = 'prova' | 'gabarito' | 'cartao';
+type DocType = 'prova' | 'gabarito' | 'cartao' | 'gabarito-folha';
 
 type DocConfig = {
   type: DocType;
@@ -49,6 +49,15 @@ const docConfigs: DocConfig[] = [
     color: 'text-red-700',
     bgColor: 'bg-red-50',
     borderColor: 'border-red-300',
+  },
+  {
+    type: 'gabarito-folha',
+    label: 'Folha com Respostas Corretas (Gabarito)',
+    description: 'A folha de respostas já preenchida: bolhas pretas nas alternativas corretas de cada questão objetiva. Para conferência e correção. Confidencial — não distribuir aos alunos.',
+    icon: FileCheck,
+    color: 'text-green-700',
+    bgColor: 'bg-green-50',
+    borderColor: 'border-green-300',
   },
   {
     type: 'cartao',
@@ -172,7 +181,7 @@ export function PdfCenterPage() {
         </div>
         <div>
           <h1 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">Central de PDFs</h1>
-          <p className="text-sm text-navy-500">Geração de prova, gabarito e cartão-resposta em formato A4.</p>
+          <p className="text-sm text-navy-500">Geração de prova, gabarito, folha com respostas corretas e cartão-resposta em formato A4.</p>
         </div>
       </div>
 
@@ -244,7 +253,7 @@ export function PdfCenterPage() {
               <p className="mb-4 text-sm text-navy-500">
                 Cada documento é gerado separadamente. Você pode visualizar antes de baixar.
               </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 {docConfigs.map((cfg) => {
                   const Icon = cfg.icon;
                   const isActive = selectedDoc === cfg.type;
@@ -338,7 +347,7 @@ export function PdfCenterPage() {
                   </div>
                 </div>
 
-                {selectedDoc === 'gabarito' && (
+                {(selectedDoc === 'gabarito' || selectedDoc === 'gabarito-folha') && (
                   <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
                     <AlertCircle size={14} className="mt-0.5 shrink-0" />
                     <span>
@@ -357,7 +366,7 @@ export function PdfCenterPage() {
                   </div>
                 )}
 
-                {(selectedDoc === 'prova' || selectedDoc === 'cartao') && (
+                {(selectedDoc === 'prova' || selectedDoc === 'cartao' || selectedDoc === 'gabarito-folha') && (
                   <div className="mt-4 rounded-lg border border-navy-100 bg-navy-50/50 p-4">
                     <p className="flex items-center gap-2 text-sm font-semibold text-navy-900">
                       <ScanLine size={16} className="text-teal-600" />

@@ -1318,3 +1318,6 @@
   }
   html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 }
+
+/* Bolha assinalada na folha com respostas corretas (gabarito preenchido) */
+.omr-bubble-filled { background: #000 !important; }

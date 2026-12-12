@@ -4,7 +4,7 @@ import type { PdfExamData, PdfQuestion } from '@/lib/pdf-data';
 import type { OmrSheetVariant } from '@/lib/omr-layout';
 import { sortQuestionsByMethodology } from '@/lib/question-order';
 
-type DocType = 'prova' | 'gabarito' | 'cartao';
+type DocType = 'prova' | 'gabarito' | 'cartao' | 'gabarito-folha';
 
 type Props = {
   data: PdfExamData;
@@ -26,6 +26,11 @@ const difficultyLabels: Record<string, string> = {
  */
 function orderedQuestions(data: PdfExamData): PdfQuestion[] {
   return sortQuestionsByMethodology(data.questions, (q) => q.question_type, (q) => q.order_index);
+}
+
+/** Alternativa correta da questão (gabarito), ou null se não houver. */
+function correctLabel(q: PdfQuestion): string | null {
+  return q.answer_key?.correct_label ?? q.alternatives.find((a) => a.is_correct)?.label ?? null;
 }
 
 function formatDate(dateStr: string | null): string {
@@ -230,7 +235,7 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
  * e a primeira bolha (7mm) tem o centro a 132,8mm. Não altere essas
  * medidas sem atualizar o processador.
  */
-function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
+function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
   const { exam } = data;
 
   const ordered = orderedQuestions(data);
@@ -278,7 +283,7 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
             título, caixa de identificação, QR nem a grade de bolhas. */}
         <div className="omr-sheet-logo" aria-hidden="true" />
 
-        <h2 className="omr-sheet-title">FOLHA DE RESPOSTAS – AVALIAÇÃO</h2>
+        <h2 className="omr-sheet-title">{filledCorrect ? 'FOLHA DE RESPOSTAS – GABARITO' : 'FOLHA DE RESPOSTAS – AVALIAÇÃO'}</h2>
 
         <div className="omr-sheet-idbox">
           <div className="omr-sheet-idrow">
@@ -345,7 +350,7 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
                     <td className="omr-sheet-numcol">{qIndex}</td>
                     {['A', 'B', 'C', 'D', 'E'].map((label) => (
                       <td key={label}>
-                        <span className="omr-sheet-bubble" />
+                        <span className={`omr-sheet-bubble${filledCorrect && correctLabel(q) === label ? ' omr-bubble-filled' : ''}`} />
                       </td>
                     ))}
                   </tr>
@@ -401,7 +406,7 @@ const CARTAO_MOBILE_VERSION = '3.0';
  * linhas 13mm, passo 14mm, marcadores em L de 14mm, preto/branco puro
  * e moldura de enquadramento para alinhar na leitura ao vivo.
  */
-function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
+function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
   const { exam } = data;
 
   const ordered = orderedQuestions(data);
@@ -460,7 +465,7 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
             título, caixa de identificação, QR nem a grade de bolhas. */}
         <div className="omr-m-logo" aria-hidden="true" />
 
-        <h2 className="omr-m-title">FOLHA DE RESPOSTAS – AVALIAÇÃO</h2>
+        <h2 className="omr-m-title">{filledCorrect ? 'FOLHA DE RESPOSTAS – GABARITO' : 'FOLHA DE RESPOSTAS – AVALIAÇÃO'}</h2>
         {/* Sem subtítulo impresso (pedido do professor); o espaço é
             mantido vazio para a caixa de identificação, o QR e a grade
             de bolhas não se moverem um milímetro. */}
@@ -531,7 +536,7 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
                     <td className="omr-m-numcol">{qIndex}</td>
                     {['A', 'B', 'C', 'D', 'E'].map((label) => (
                       <td key={label}>
-                        <span className="omr-m-bubble" />
+                        <span className={`omr-m-bubble${filledCorrect && correctLabel(q) === label ? ' omr-bubble-filled' : ''}`} />
                       </td>
                     ))}
                   </tr>
@@ -783,11 +788,11 @@ function QrCodeBlock({
  * primeira folha da prova — uma única folha para preencher e corrigir.
  * Com sheetVariant 'celular', usa a folha otimizada v3.0.
  */
-function AnswerCard({ data, sheetVariant = 'celular' }: { data: PdfExamData; sheetVariant?: OmrSheetVariant }) {
+function AnswerCard({ data, sheetVariant = 'celular', filledCorrect = false }: { data: PdfExamData; sheetVariant?: OmrSheetVariant; filledCorrect?: boolean }) {
   return sheetVariant === 'celular' ? (
-    <MobileOptimizedAnswerSheet data={data} />
+    <MobileOptimizedAnswerSheet data={data} filledCorrect={filledCorrect} />
   ) : (
-    <InstitutionalAnswerSheet data={data} />
+    <InstitutionalAnswerSheet data={data} filledCorrect={filledCorrect} />
   );
 }
 
@@ -798,6 +803,7 @@ export const ExamPdfDocument = forwardRef<HTMLDivElement, Props>(({ data, docTyp
       {docType === 'prova' && <ExamPaper data={data} sheetVariant={sheetVariant} />}
       {docType === 'gabarito' && <AnswerKeyPaper data={data} />}
       {docType === 'cartao' && <AnswerCard data={data} sheetVariant={sheetVariant} />}
+      {docType === 'gabarito-folha' && <AnswerCard data={data} sheetVariant={sheetVariant} filledCorrect />}
     </div>
   );
 });
