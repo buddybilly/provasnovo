@@ -487,6 +487,17 @@ export function OmrLiveReader({
       }
 
       const result = workerResultToOmrResult(workerResult);
+      // Sem marcadores de canto não há correção de perspectiva: a leitura
+      // sai desalinhada (muitos brancos/duvidosas) e NÃO deve ir para a
+      // revisão como se fosse resultado. Rejeita e pede novo enquadramento
+      // com a folha inteira visível (diagnóstico 2026-12-12: folha de teste
+      // lida com 6 brancos/4 duvidosas por marcadores fora do quadro).
+      if (result.warnings.some((w) => w.includes('Marcadores de canto não encontrados'))) {
+        setError('Não enxerguei os marcadores dos cantos da folha. Afaste um pouco a câmera até a folha inteira aparecer, com a moldura preta completa dentro do quadro, e capture de novo.');
+        setPhase('camera');
+        setFeedback({ status: 'partial', message: 'Marcadores fora do quadro — afaste a câmera e tente de novo.' });
+        return;
+      }
       if (!result.qrPayload) {
         // QR não lido NÃO impede a correção: a avaliação já foi escolhida
         // manualmente e as bolhas foram lidas pela geometria da folha.

@@ -84,6 +84,12 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const batchModeRef = useRef(false);
   batchModeRef.current = batchMode;
   const [pdfData, setPdfData] = useState<PdfExamData | null>(null);
+  const [loadingPdfData, setLoadingPdfData] = useState(false);
+  const [examLoadError, setExamLoadError] = useState<string | null>(null);
+  const [selectHint, setSelectHint] = useState<string | null>(null);
+  const [examReloadTick, setExamReloadTick] = useState(0);
+  const examSelectorRef = useRef<HTMLDivElement>(null);
+  const autoPreselectDone = useRef(false);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageElement, setImageElement] = useState<HTMLImageElement | null>(null);
   const [omrResult, setOmrResult] = useState<OmrResult | null>(null);
@@ -136,18 +142,51 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       .from('exams')
       .select('*')
       .order('created_at', { ascending: false })
-      .then(({ data }) => {
+      .then(({ data, error: examsError }) => {
+        if (examsError) {
+          setExamLoadError(`Não foi possível carregar suas avaliações: ${examsError.message}`);
+        }
         setExams((data as Exam[]) ?? []);
         setLoadingExams(false);
       });
   }, []);
 
+  // Pré-seleciona a avaliação entregue mais recente ao abrir a página, para
+  // o botão "Leitura ao vivo" já nascer habilitado (sem isso ele ficava
+  // desabilitado no topo, longe da lista, sem nenhuma dica do porquê).
+  useEffect(() => {
+    if (loadingExams || autoPreselectDone.current) return;
+    autoPreselectDone.current = true;
+    if (selectedExamId || initialCardExamId) return;
+    const latest = exams.find((e) => ['entregue', 'aplicada', 'corrigida'].includes(e.status));
+    if (latest) setSelectedExamId(latest.id);
+  }, [loadingExams, exams, selectedExamId, initialCardExamId]);
+
   // Load students when exam selected (filter by exam's class if available)
   useEffect(() => {
     if (!selectedExamId) return;
-    loadExamForPdf(selectedExamId).then((data) => {
-      setPdfData(data);
-    });
+    let cancelled = false;
+    setLoadingPdfData(true);
+    setExamLoadError(null);
+    setPdfData(null);
+    loadExamForPdf(selectedExamId)
+      .then((data) => {
+        if (cancelled) return;
+        if (!data) {
+          setExamLoadError('Não foi possível carregar esta avaliação (sem questões vinculadas ou falha de conexão). Toque em "Tentar de novo" ou escolha outra avaliação abaixo.');
+          return;
+        }
+        setPdfData(data);
+        setSelectHint(null);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setExamLoadError(`Erro ao carregar a avaliação: ${err instanceof Error ? err.message : 'falha inesperada'}. Toque em "Tentar de novo".`);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPdfData(false);
+      });
     supabase
       .from('students')
       .select('*')
@@ -155,7 +194,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       .then(({ data }) => {
         setStudents((data as Student[]) ?? []);
       });
-  }, [selectedExamId]);
+    return () => { cancelled = true; };
+  }, [selectedExamId, examReloadTick]);
 
   // Pré-aquece o worker (jsQR + OpenCV) ao entrar na página, para a
   // primeira foto enviada não pagar o download/compilação do WASM (~11 MB).
@@ -207,6 +247,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   );
 
   const handleSelectExam = useCallback((examId: string) => {
+    setSelectHint(null);
+    setExamLoadError(null);
     setSelectedExamId(examId);
     setImagePreview(null);
     setImageElement(null);
@@ -215,6 +257,24 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setError(null);
     setPhase('upload');
   }, []);
+
+  // Botão principal nunca fica morto: sem avaliação carregada, ele leva o
+  // professor até o seletor e explica o que falta, em vez de só desabilitar.
+  const handleLiveReaderClick = useCallback(() => {
+    if (pdfData) {
+      setLiveReaderMode(true);
+      return;
+    }
+    setPhase('select');
+    setSelectHint(
+      loadingPdfData
+        ? 'Carregando a avaliação selecionada... aguarde um instante e toque de novo em "Leitura ao vivo".'
+        : 'Selecione a avaliação abaixo para começar a leitura ao vivo.',
+    );
+    requestAnimationFrame(() => {
+      examSelectorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  }, [pdfData, loadingPdfData]);
 
   const startBatch = useCallback((examId: string) => {
     setSelectedExamId(examId);
@@ -875,12 +935,11 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={() => setLiveReaderMode(true)}
-            disabled={!pdfData}
-            className="btn-primary disabled:opacity-50 disabled:cursor-not-allowed"
+            onClick={handleLiveReaderClick}
+            className="btn-primary px-5 py-3 text-base"
             title={pdfData ? 'Apontar a câmera e ler sem fotografar' : 'Selecione uma avaliação primeiro'}
           >
-            <Video size={16} />
+            {loadingPdfData ? <Loader2 size={18} className="animate-spin" /> : <Video size={18} />}
             Leitura ao vivo
           </button>
           <button
@@ -951,6 +1010,23 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         </div>
       )}
 
+      {examLoadError && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+          <AlertCircle size={18} className="shrink-0" />
+          <span className="flex-1">{examLoadError}</span>
+          {selectedExamId && (
+            <button
+              type="button"
+              onClick={() => setExamReloadTick((t) => t + 1)}
+              className="btn-secondary"
+            >
+              <RefreshCw size={16} />
+              Tentar de novo
+            </button>
+          )}
+        </div>
+      )}
+
       {opencvError && (
         <div className="card border-amber-300 p-5">
           <div className="flex items-start gap-3">
@@ -1003,7 +1079,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
 
       {/* Phase: Select exam */}
       {phase === 'select' && (
-        <div className="card p-5">
+        <div className="card p-5" ref={examSelectorRef}>
           <h3 className="mb-1 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
             <span className="flex h-6 w-6 items-center justify-center rounded-full bg-navy-900 text-xs font-bold text-white">1</span>
             Selecione a avaliação
@@ -1011,6 +1087,22 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           <p className="mb-4 text-sm text-navy-500">
             Apenas avaliações com questões objetivas e gabarito cadastrado podem ser corrigidas por leitura óptica.
           </p>
+          {selectHint && (
+            <p className="mb-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800">
+              <AlertTriangle size={18} className="mt-0.5 shrink-0" />
+              {selectHint}
+            </p>
+          )}
+          {selectedExamId && pdfData && (
+            <p className="mb-4 flex items-start gap-2 rounded-lg border border-teal-200 bg-teal-50 px-4 py-3 text-sm text-teal-800">
+              <CheckCircle2 size={18} className="mt-0.5 shrink-0" />
+              <span>
+                <strong>{exams.find((e) => e.id === selectedExamId)?.name}</strong> já está selecionada
+                ({objectiveCount} questões objetivas). Toque em <strong>"Leitura ao vivo"</strong> no topo
+                para começar, ou escolha outra avaliação abaixo.
+              </span>
+            </p>
+          )}
 
           {/* Identificação por QR: fotografa o QR da folha oficial de respostas
               e inicia a correção em lote dessa avaliação. */}
