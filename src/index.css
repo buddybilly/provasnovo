@@ -125,9 +125,9 @@
   height: 14mm;
   display: flex;
   align-items: center;
-  /* Reserva a faixa do QR (30mm + 4mm de folga): nenhum conteúdo do
-     cabeçalho fica embaixo dele. O QR não se move. */
-  padding-right: 34mm;
+  /* Reserva a faixa do QR (32mm + 4mm de folga): nenhum conteúdo do
+     cabeçalho fica embaixo dele. */
+  padding-right: 36mm;
   box-sizing: border-box;
 }
 .omr-sheet-logo-fallback {
@@ -145,14 +145,14 @@
   line-height: 1.2;
   margin: 6mm 0 2mm;
   /* Título centralizado só na área livre, fora da faixa do QR. */
-  padding-right: 34mm;
+  padding-right: 36mm;
   box-sizing: border-box;
 }
 .omr-sheet-idbox {
   border: 1px solid #666;
   height: 37mm;
   box-sizing: border-box;
-  /* Começa abaixo do QR (que termina a 36mm do topo do cabeçalho):
+  /* Começa abaixo do QR (que termina a 38mm do topo do cabeçalho):
      nenhuma borda, linha ou texto da caixa passa embaixo dele. A
      margem de baixo encolhe na mesma medida, então valores e grade
      não se movem. */
@@ -342,10 +342,9 @@
   height: 11mm;
   display: flex;
   align-items: center;
-  /* Reserva a faixa do QR (30mm + 5,9mm de afastamento da borda +
-     4mm de folga): nenhum conteúdo do cabeçalho fica embaixo dele.
-     O QR não se move. */
-  padding-right: 39.9mm;
+  /* Reserva a faixa do QR (34mm + 5,9mm de afastamento da borda +
+     4mm de folga): nenhum conteúdo do cabeçalho fica embaixo dele. */
+  padding-right: 43.9mm;
   box-sizing: border-box;
 }
 .omr-m-logo-fallback {
@@ -363,7 +362,7 @@
   line-height: 1.2;
   margin: 2mm 0 1mm;
   /* Título centralizado só na área livre, fora da faixa do QR. */
-  padding-right: 39.9mm;
+  padding-right: 43.9mm;
   box-sizing: border-box;
 }
 .omr-m-subtitle {
@@ -371,7 +370,7 @@
   font-size: 10px;
   font-weight: bold;
   margin: 0 0 2mm;
-  padding-right: 39.9mm;
+  padding-right: 43.9mm;
   box-sizing: border-box;
 }
 .omr-m-idbox {
@@ -382,7 +381,7 @@
   /* A caixa termina antes do QR: nenhuma borda, linha ou texto passa
      embaixo dele. Altura e posição vertical intactas, então valores
      e grade não se movem. */
-  margin-right: 39.9mm;
+  margin-right: 43.9mm;
 }
 .omr-m-idrow {
   display: flex;

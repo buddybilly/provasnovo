@@ -9,7 +9,7 @@
  * producing end-to-end validation evidence without requiring physical printing.
  */
 
-import QRCode from 'qrcode-generator';
+import { buildExamQrPayload, examQrMatrix } from '@/lib/exam-qr';
 import type { OmrAnswer } from '@/lib/omr-processor';
 import { OMR_LAYOUTS, type OmrSheetVariant } from '@/lib/omr-layout';
 
@@ -30,10 +30,10 @@ const MM_TO_PX = (mm: number) => Math.round((mm / 25.4) * DPI);
 const PAGE_W = MM_TO_PX(A4_W_MM); // 1240
 const PAGE_H = MM_TO_PX(A4_H_MM); // 1754
 
-const QR_SIZE_MM = 30;
-const QR_PX = MM_TO_PX(QR_SIZE_MM);
-// Posição absoluta do QR nas folhas impressas (igual nas 2 variantes).
-const QR_X = MM_TO_PX(210 - 17.9 - QR_SIZE_MM);
+// Tamanho do QR impresso (zona de silêncio incluída): 34mm na folha
+// otimizada, 32mm na oficial. Posição: topo a 22mm, borda direita a
+// 17,9mm da folha, nas duas variantes.
+const QR_SIZE_MM: Record<OmrSheetVariant, number> = { celular: 34, oficial: 32 };
 const QR_Y = MM_TO_PX(22);
 
 const LABELS = ['A', 'B', 'C', 'D', 'E'];
@@ -95,19 +95,18 @@ export type TestResult = {
 // ─── QR Code rendering ───────────────────────────────────────────────────────
 
 function drawQrCode(ctx: CanvasRenderingContext2D, x: number, y: number, size: number, payload: string) {
-  const qr = QRCode(0, 'M');
-  qr.addData(payload);
-  qr.make();
-  const moduleCount = qr.getModuleCount();
-  const moduleSize = size / moduleCount;
+  const { moduleCount, cells } = examQrMatrix(payload);
+  // Zona de silêncio de 4 módulos dentro do tamanho, igual ao SVG impresso.
+  const moduleSize = size / (moduleCount + 8);
+  const offset = 4 * moduleSize;
 
   ctx.fillStyle = '#000';
   for (let r = 0; r < moduleCount; r++) {
     for (let c = 0; c < moduleCount; c++) {
-      if (qr.isDark(r, c)) {
+      if (cells[r * moduleCount + c]) {
         ctx.fillRect(
-          Math.round(x + c * moduleSize),
-          Math.round(y + r * moduleSize),
+          Math.round(x + offset + c * moduleSize),
+          Math.round(y + offset + r * moduleSize),
           Math.ceil(moduleSize),
           Math.ceil(moduleSize),
         );
@@ -340,16 +339,14 @@ export function generateTestCard(
 
   // QR Code — mesma posição absoluta nas duas variantes (topo 22mm,
   // borda direita a 17,9mm da folha); só a versão muda (2.0 / 3.0).
-  const qrPayload = `ODONTOPROVAS|exam=${examId}|v=${layout.version}`;
-  const qrX = QR_X;
+  const qrPayload = buildExamQrPayload(examId, layout.version);
+  const qrPx = MM_TO_PX(QR_SIZE_MM[variant]);
+  const qrX = MM_TO_PX(210 - 17.9 - QR_SIZE_MM[variant]);
   const qrY = QR_Y;
-  // White background for QR
+  // White background for QR (sem moldura, igual à folha impressa)
   ctx.fillStyle = '#fff';
-  ctx.fillRect(qrX - 2, qrY - 2, QR_PX + 4, QR_PX + 4);
-  ctx.strokeStyle = '#000';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(qrX - 2, qrY - 2, QR_PX + 4, QR_PX + 4);
-  drawQrCode(ctx, qrX, qrY, QR_PX, qrPayload);
+  ctx.fillRect(qrX, qrY, qrPx, qrPx);
+  drawQrCode(ctx, qrX, qrY, qrPx, qrPayload);
 
   // Title
   drawText(ctx, 'CARTÃO-RESPOSTA', g.padLeft, g.padTop + MM_TO_PX(8), `bold ${MM_TO_PX(5)}px Arial`);

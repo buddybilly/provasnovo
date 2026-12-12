@@ -122,11 +122,11 @@ function detectQRInWorker(imageData, jsqrFn) {
   const w = imageData.width, h = imageData.height;
   const mmToPx = (mm) => (mm / 210) * w;
 
-  // QR is in the top-right of the sheet header: 30mm square, right edge at
-  // the content right edge (210 - 17.9mm), top at 22mm. The margin (12mm)
-  // covers the QR even with slight perspective/rotation — and the same
-  // absolute QR position is used by both sheet variants.
-  const qrSize = mmToPx(30);
+  // QR is in the top-right of the sheet header: up to 34mm square
+  // (otimizada; 32mm na oficial, 30mm nas folhas antigas), right edge at
+  // 210 - 17.9mm, top at 22mm. The margin (12mm) covers the QR even with
+  // slight perspective/rotation.
+  const qrSize = mmToPx(34);
   const margin = Math.round(mmToPx(12));
   const qrX = Math.max(0, Math.round(w - mmToPx(17.9) - qrSize - margin));
   const qrY = 0;
@@ -158,7 +158,7 @@ function detectQRInWorker(imageData, jsqrFn) {
   }
 
   // Attempt 4: upscale small QR regions
-  if (qrRegion.width < 300) {
+  if (qrRegion.width < 700) {
     const upscaled = upscaleImage(qrRegion, 2);
     if (upscaled) {
       code = jsqrFn(upscaled.data, upscaled.width, upscaled.height, { inversionAttempts: 'attemptBoth' });
@@ -167,7 +167,7 @@ function detectQRInWorker(imageData, jsqrFn) {
   }
 
   // Attempt 5: 3x upscale (small QR in a distant photo)
-  if (qrRegion.width < 400) {
+  if (qrRegion.width < 500) {
     const upscaled3 = upscaleImage(qrRegion, 3);
     if (upscaled3) {
       code = jsqrFn(upscaled3.data, upscaled3.width, upscaled3.height, { inversionAttempts: 'attemptBoth' });
@@ -241,6 +241,13 @@ function cropImageRegion(imageData, x, y, w, h) {
 }
 
 function parseQRPayload(payload) {
+  // Formato curto (2026-12-12): OP3:<base32 do UUID> / OP2:<base32>.
+  // Cópia da lógica de src/lib/exam-qr.ts — manter sincronizado.
+  const short = /^OP([0-9]):([A-Z2-7]{26})$/.exec(String(payload).trim());
+  if (short) {
+    return { payload, examId: base32ToUuid(short[2]), version: short[1] + '.0' };
+  }
+  // Formato antigo: ODONTOPROVAS|exam=<uuid>|v=<versão>
   const parts = payload.split('|');
   let examId = null, version = null;
   for (const part of parts) {
@@ -252,6 +259,20 @@ function parseQRPayload(payload) {
     if (key === 'v') version = value;
   }
   return { payload, examId, version };
+}
+
+function base32ToUuid(text) {
+  const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = 0, value = 0;
+  const bytes = [];
+  for (const ch of text) {
+    value = (value << 5) | ALPHABET.indexOf(ch);
+    bits += 5;
+    if (bits >= 8) { bytes.push((value >>> (bits - 8)) & 0xff); bits -= 8; }
+  }
+  if (bytes.length !== 16) return null;
+  const hex = bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+  return hex.slice(0,8)+'-'+hex.slice(8,12)+'-'+hex.slice(12,16)+'-'+hex.slice(16,20)+'-'+hex.slice(20);
 }
 
 function enhanceImageForQR(imageData) {

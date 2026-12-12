@@ -1,5 +1,5 @@
 import { forwardRef, useMemo } from 'react';
-import QRCode from 'qrcode-generator';
+import { buildExamQrPayload, examQrMatrix } from '@/lib/exam-qr';
 import type { PdfExamData, PdfQuestion } from '@/lib/pdf-data';
 import type { OmrSheetVariant } from '@/lib/omr-layout';
 import { sortQuestionsByMethodology } from '@/lib/question-order';
@@ -272,7 +272,7 @@ function InstitutionalAnswerSheet({ data }: { data: PdfExamData }) {
             nenhum elemento (posição absoluta dentro do cabeçalho, que tem
             altura fixa), então a grade de bolhas mantém a calibragem exata. */}
         <div className="omr-sheet-qr">
-          <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} sizeMm={30} framed={false} showLabel={false} />
+          <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} sizeMm={32} framed={false} showLabel={false} />
         </div>
         {/* Espaço do antigo logotipo mantido vazio para não deslocar
             título, caixa de identificação, QR nem a grade de bolhas. */}
@@ -444,7 +444,7 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
             a detecção de QR não mudar. A versão no QR identifica a
             variante para o leitor. */}
         <div className="omr-m-qr">
-          <QrCodeBlock examId={exam.id} version={CARTAO_MOBILE_VERSION} sizeMm={30} framed={false} showLabel={false} />
+          <QrCodeBlock examId={exam.id} version={CARTAO_MOBILE_VERSION} sizeMm={34} framed={false} showLabel={false} />
         </div>
         {/* Espaço do antigo logotipo mantido vazio para não deslocar
             título, caixa de identificação, QR nem a grade de bolhas. */}
@@ -709,20 +709,9 @@ function QrCodeBlock({
   framed?: boolean;
   showLabel?: boolean;
 }) {
-  const payload = `ODONTOPROVAS|exam=${examId}|v=${version}`;
-  const { moduleCount, cells } = useMemo(() => {
-    const qr = QRCode(0, 'M');
-    qr.addData(payload);
-    qr.make();
-    const count = qr.getModuleCount();
-    const matrix: boolean[] = [];
-    for (let r = 0; r < count; r++) {
-      for (let c = 0; c < count; c++) {
-        matrix.push(qr.isDark(r, c));
-      }
-    }
-    return { moduleCount: count, cells: matrix };
-  }, [payload]);
+  // Payload curto (OP3:/OP2: + base32 do UUID, 25 módulos) — ver exam-qr.ts.
+  const payload = buildExamQrPayload(examId, version);
+  const { moduleCount, cells } = useMemo(() => examQrMatrix(payload), [payload]);
 
   const cellSize = 28 / moduleCount;
 

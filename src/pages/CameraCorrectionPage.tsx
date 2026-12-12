@@ -55,15 +55,16 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [validationMode, setValidationMode] = useState(false);
   const [physicalTestMode, setPhysicalTestMode] = useState(false);
   const [liveReaderMode, setLiveReaderMode] = useState(false);
-  // Variante da folha a ler: 'auto' detecta pela versão do QR (2.0 oficial
-  // / 3.0 otimizada); forçar 'oficial'/'celular' só se a detecção falhar.
-  // Salva no navegador para as próximas correções.
+  // Variante da folha a ler. PADRÃO: 'celular' (otimizada) — é a folha que
+  // o professor imprime sempre; depender do QR ('auto') fazia a leitura
+  // falhar quando o QR não era reconhecido. Chave v2 de propósito: a
+  // antiga guardava 'auto' gravado automaticamente e manteria o problema.
   const [sheetVariant, setSheetVariant] = useState<OmrVariantMode>(() => {
     try {
-      const saved = localStorage.getItem('omr_correction_variant');
-      return saved === 'oficial' || saved === 'celular' ? saved : 'auto';
+      const saved = localStorage.getItem('omr_correction_variant_v2');
+      return saved === 'oficial' || saved === 'auto' ? saved : 'celular';
     } catch {
-      return 'auto';
+      return 'celular';
     }
   });
   const [phase, setPhase] = useState<Phase>('select');
@@ -113,7 +114,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   // Guarda a variante escolhida para a correção no navegador.
   useEffect(() => {
     try {
-      localStorage.setItem('omr_correction_variant', sheetVariant);
+      localStorage.setItem('omr_correction_variant_v2', sheetVariant);
     } catch {
       // Armazenamento indisponível — a escolha vale só nesta sessão.
     }
@@ -802,6 +803,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           onConfirm={handleLiveConfirm}
           onClose={() => setLiveReaderMode(false)}
           sheetVariant={sheetVariant}
+          onSheetVariantChange={setSheetVariant}
           discursiveQuestions={discursiveQuestions.map((q, i) => ({
             id: q.id,
             number: objectiveCount + i + 1,
@@ -918,12 +920,12 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         <ScanLine size={16} className="shrink-0 text-teal-600" />
         <span className="text-xs font-medium text-navy-700">Folha a ler:</span>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Variante da folha a ler">
-          {(['auto', 'oficial', 'celular'] as const).map((v) => (
+          {(['celular', 'oficial', 'auto'] as const).map((v) => (
             <button
               key={v}
               type="button"
               onClick={() => setSheetVariant(v)}
-              className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition-colors ${
+              className={`rounded-lg border-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
                 sheetVariant === v
                   ? 'border-teal-500 bg-teal-50 text-teal-800'
                   : 'border-navy-200 bg-white text-navy-600 hover:border-teal-300'

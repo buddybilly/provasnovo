@@ -41,9 +41,9 @@
  *     detecção de cantos nem a leitura.
  *   - Margens laterais 12mm (era 17,9mm) e cabeçalho compactado (74mm,
  *     era 104mm): o espaço ganho paga as bolhas e linhas maiores sem
- *     estourar a página A4. O QR continua na MESMA posição absoluta
- *     (topo 22mm, borda direita a 17,9mm da folha) para a detecção de
- *     QR não mudar.
+ *     estourar a página A4. O QR mantém topo a 22mm e borda direita a
+ *     17,9mm da folha; desde 2026-12-12 ele é maior (34mm, payload
+ *     curto de 25 módulos) para a leitura ao vivo resolver.
  *   - 2 colunas × 10 linhas (não 1 coluna × 20): 1 coluna precisaria
  *     de ~13mm × 20 = 260mm só de grade — não cabe em A4 com cabeçalho.
  *     2 colunas mantêm a grade em 139mm e a folha inteira em ~265mm.
@@ -55,7 +55,7 @@ export type OmrSheetVariant = 'oficial' | 'celular';
 export type OmrVariantMode = OmrSheetVariant | 'auto';
 
 export type OmrLayout = {
-  /** Versão do cartão no QR (ODONTOPROVAS|exam=...|v=<version>). */
+  /** Versão do cartão no QR (payload curto OP3:/OP2: — ver exam-qr.ts). */
   version: string;
   /** Margem lateral da folha (mm). */
   padLeftMm: number;

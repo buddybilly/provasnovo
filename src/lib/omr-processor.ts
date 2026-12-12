@@ -23,6 +23,7 @@
  */
 
 import jsQR from 'jsqr';
+import { parseExamQrPayloadDetailed } from '@/lib/exam-qr';
 import {
   OMR_LAYOUTS,
   OMR_ACCEPTED_VERSIONS,
@@ -243,17 +244,8 @@ function loadOpenCV(): Promise<{ module: CvModule }> {
 // ─── QR Code detection ───────────────────────────────────────────────────────
 
 function parseQRPayload(payload: string): { payload: string; examId: string | null; version: string | null } {
-  const parts = payload.split('|');
-  let examId: string | null = null;
-  let version: string | null = null;
-  for (const part of parts) {
-    const eqIdx = part.indexOf('=');
-    if (eqIdx === -1) continue;
-    const key = part.slice(0, eqIdx).trim();
-    const value = part.slice(eqIdx + 1).trim();
-    if (key === 'exam') examId = value;
-    if (key === 'v') version = value;
-  }
+  // Formato curto OP3:/OP2:<base32> e formato antigo ODONTOPROVAS|exam=...|v=...
+  const { examId, version } = parseExamQrPayloadDetailed(payload);
   return { payload, examId, version };
 }
 
@@ -353,6 +345,34 @@ function detectQR(canvas: HTMLCanvasElement): { payload: string | null; examId: 
   if (!ctx) return { payload: null, examId: null, version: null };
 
   const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+
+  // Attempt 0: recorte da região do QR (canto superior direito do
+  // cabeçalho: borda direita a 17,9mm, topo a 22mm, até 34mm de lado),
+  // ampliado 2x/3x — o jsQR resolve muito melhor o QR isolado e maior
+  // do que na folha inteira, principalmente em quadro de vídeo.
+  {
+    const mm = canvas.width / 210;
+    const cx = Math.max(0, Math.round(canvas.width - (17.9 + 34 + 14) * mm));
+    const cw = canvas.width - cx;
+    const ch = Math.min(canvas.height, Math.round((22 + 34 + 14) * mm));
+    if (cw > 40 && ch > 40) {
+      const crop = ctx.getImageData(cx, 0, cw, ch);
+      for (const factor of [1, 2, 3]) {
+        const img = factor === 1 ? crop : upscaleImage(crop, factor);
+        if (!img) continue;
+        const c = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
+        if (c && c.data) return parseQRPayload(c.data);
+      }
+      const cropBlur = blurImage(crop);
+      if (cropBlur) {
+        const up = upscaleImage(cropBlur, 2);
+        if (up) {
+          const c = jsQR(up.data, up.width, up.height, { inversionAttempts: 'attemptBoth' });
+          if (c && c.data) return parseQRPayload(c.data);
+        }
+      }
+    }
+  }
 
   // Attempt 1: original image
   let code = jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });

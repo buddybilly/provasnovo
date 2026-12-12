@@ -103,6 +103,8 @@ type Props = {
    * (2.0 oficial, 3.0 otimizada); 'oficial'/'celular' força a geometria.
    */
   sheetVariant?: OmrVariantMode;
+  /** Troca a variante sem sair da leitura ao vivo (seletor grande no topo). */
+  onSheetVariantChange?: (variant: OmrVariantMode) => void;
 };
 
 type LivePhase = 'idle' | 'camera' | 'processing' | 'review';
@@ -183,7 +185,8 @@ export function OmrLiveReader({
   discursiveQuestions = [],
   gradeDiscursive,
   saveDiscursiveGrade,
-  sheetVariant = 'auto',
+  sheetVariant = 'celular',
+  onSheetVariantChange,
 }: Props) {
   const [phase, setPhase] = useState<LivePhase>('idle');
   const [cameraState, setCameraState] = useState<CameraState>('off');
@@ -477,13 +480,18 @@ export function OmrLiveReader({
       if (!mountedRef.current) return;
 
       if (!workerResult.success) {
-        setError('Não foi possível ler o cartão. Tente novamente com melhor iluminação e enquadramento.');
+        setError('Não foi possível ler o cartão. Confira se em "Folha a ler" está selecionada a folha certa (otimizada p/ celular), alinhe a moldura preta com o quadro e tente de novo.');
         setPhase('camera');
         setFeedback({ status: 'partial', message: 'Leitura falhou. Reposicione o cartão e tente novamente.' });
         return;
       }
 
       const result = workerResultToOmrResult(workerResult);
+      if (!result.qrPayload) {
+        // QR não lido NÃO impede a correção: a avaliação já foi escolhida
+        // manualmente e as bolhas foram lidas pela geometria da folha.
+        setError('O QR Code não foi lido, mas as alternativas foram lidas. Confira as respostas abaixo antes de registrar.');
+      }
       setOmrResult(result);
       setManualAnswers([...result.answers]);
       const corr = correctAnswers(result.answers, gabaritoRef.current);
@@ -933,6 +941,41 @@ export function OmrLiveReader({
         </div>
       </div>
 
+      {/* Folha a ler — seletor grande, sem sair da leitura ao vivo.
+          Padrão: otimizada p/ celular (é a folha impressa). */}
+      <div className="rounded-lg border border-navy-100 bg-navy-50/50 p-3">
+        <p className="mb-2 text-sm font-semibold text-navy-800">Folha a ler:</p>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Variante da folha a ler">
+          {([
+            ['celular', 'Folha otimizada p/ celular'],
+            ['oficial', 'Folha oficial'],
+            ['auto', 'Automática (pelo QR)'],
+          ] as const).map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              disabled={!onSheetVariantChange}
+              onClick={() => onSheetVariantChange?.(v)}
+              style={{ touchAction: 'manipulation' }}
+              className={`rounded-lg border-2 px-4 py-2.5 text-sm font-semibold transition-colors ${
+                sheetVariant === v
+                  ? 'border-teal-500 bg-teal-50 text-teal-800'
+                  : 'border-navy-200 bg-white text-navy-600 hover:border-teal-300'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-navy-500">
+          {sheetVariant === 'celular'
+            ? 'Lendo a folha otimizada — alinhe a moldura preta da folha com o quadro da câmera. Não precisa do QR para ler as bolhas.'
+            : sheetVariant === 'oficial'
+              ? 'Lendo a folha oficial (modelo tradicional).'
+              : 'O leitor tenta identificar a folha pelo QR. Se o QR não for lido, toque em "Folha otimizada p/ celular".'}
+        </p>
+      </div>
+
       {/* Modo: objetivas (OMR) ou discursivas (OCR + IA) */}
       {discursiveQuestions.length > 0 && (
         <div className="flex gap-2">
@@ -1029,7 +1072,7 @@ export function OmrLiveReader({
                 mantém-se o guia genérico anterior. */}
             <div
               className={`relative rounded-lg border-2 border-white/60 ${
-                sheetVariant === 'celular'
+                sheetVariant !== 'oficial'
                   ? 'aspect-[210/297] h-[92%] max-w-[92%]'
                   : 'h-[75%] w-[80%]'
               }`}
@@ -1038,7 +1081,7 @@ export function OmrLiveReader({
               <div className="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-teal-400 rounded-tr-lg" />
               <div className="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-teal-400 rounded-bl-lg" />
               <div className="absolute -bottom-1 -right-1 w-6 h-6 border-b-4 border-r-4 border-teal-400 rounded-br-lg" />
-              {sheetVariant === 'celular' && (
+              {sheetVariant !== 'oficial' && (
                 <p className="absolute -bottom-8 left-1/2 -translate-x-1/2 whitespace-nowrap text-[11px] font-medium text-white/90">
                   Alinhe a moldura preta da folha com este quadro
                 </p>
