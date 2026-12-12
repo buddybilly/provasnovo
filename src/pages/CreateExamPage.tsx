@@ -16,6 +16,7 @@ import {
 import type { Discipline, Institution, ClassRoom, Exam, Profile, ExamProfessor } from '@/types/database';
 import type { NavKey } from '@/components/Sidebar';
 import { CreationSteps } from '@/components/CreationSteps';
+import { formatPoints, parseIntegerScoreInput } from '@/lib/score-distribution';
 
 type Props = {
   examId?: string | null;
@@ -211,12 +212,13 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
     if (!form.exam_date) errors.exam_date = 'Informe a data da prova.';
     if (!form.professor_name.trim()) errors.professor_name = 'Informe o nome do professor.';
 
-    const maxScoreNum = parseFloat(form.max_score);
+    // Nota total aberta (selecionar ou inserir), sempre inteira.
+    const maxScoreNum = parseIntegerScoreInput(form.max_score);
     const maxAllowed = isFinalExam || (existingExam && Number(existingExam.max_score) > 6000) ? 10000 : 6000;
-    if (!form.max_score || isNaN(maxScoreNum) || maxScoreNum <= 0) {
-      errors.max_score = 'Informe uma nota máxima válida.';
+    if (!maxScoreNum || maxScoreNum <= 0) {
+      errors.max_score = 'Informe a nota total em número inteiro de pontos (sem valor quebrado).';
     } else if (maxScoreNum > maxAllowed) {
-      errors.max_score = `A nota máxima é de até ${maxAllowed} pontos.`;
+      errors.max_score = `A nota total é de até ${formatPoints(maxAllowed)} pontos.`;
     }
 
     setFieldErrors(errors);
@@ -243,7 +245,7 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
       class_id: form.class_id || null,
       exam_date: form.exam_date || null,
       professor_name: form.professor_name.trim(),
-      max_score: parseFloat(form.max_score) || 10,
+      max_score: parseIntegerScoreInput(form.max_score) || 10,
     };
 
     if (isEditing && existingExam) {
@@ -301,9 +303,13 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
   }
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Passo 1 de 3 — Identificação */}
-      <CreationSteps current={1} />
+    <div className="animate-fade-in lg:grid lg:grid-cols-[320px_minmax(0,1fr)] lg:items-start lg:gap-6">
+      {/* Timeline fixa na coluna esquerda (guia) / compacta no topo no celular */}
+      <CreationSteps
+        current={1}
+        counters={{ maxScore: parseIntegerScoreInput(form.max_score) ?? undefined }}
+      />
+      <div className="mt-6 min-w-0 space-y-6 lg:mt-0">
 
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
@@ -594,18 +600,52 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
           </div>
 
           <div>
-            <label className="label-field" htmlFor="maxScore">Nota máxima *</label>
+            <label className="label-field" htmlFor="maxScore">
+              Nota total da prova (pontos inteiros) *
+            </label>
             <input
               id="maxScore"
               type="text"
-              inputMode="decimal"
+              inputMode="numeric"
               value={form.max_score}
               onChange={(e) => {
-                setForm({ ...form, max_score: e.target.value });
+                setForm({ ...form, max_score: e.target.value.replace(/\D/g, '') });
                 setFieldErrors((p) => ({ ...p, max_score: '' }));
               }}
-              className={`input-field ${fieldErrors.max_score ? 'border-red-400 focus:border-red-400 focus:ring-red-400/20' : ''}`}
+              className={`input-field text-lg font-bold ${fieldErrors.max_score ? 'border-red-400 focus:border-red-400 focus:ring-red-400/20' : ''}`}
             />
+            <div className="mt-2 flex flex-wrap gap-2">
+              {[10, 100, 1000, 6000, 10000]
+                .filter(
+                  (v) =>
+                    v <=
+                    (isFinalExam || (existingExam && Number(existingExam.max_score) > 6000)
+                      ? 10000
+                      : 6000),
+                )
+                .map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => {
+                      setForm({ ...form, max_score: String(v) });
+                      setFieldErrors((p) => ({ ...p, max_score: '' }));
+                    }}
+                    className={`rounded-lg border-2 px-4 py-2 text-base font-semibold transition-colors ${
+                      form.max_score === String(v)
+                        ? 'border-teal-600 bg-teal-600 text-white'
+                        : 'border-navy-200 bg-white text-navy-700 hover:border-teal-400'
+                    }`}
+                  >
+                    {formatPoints(v)}
+                  </button>
+                ))}
+            </div>
+            <p className="mt-2 text-sm text-navy-500">
+              Selecione um valor ou insira o seu. No passo 2 você define quantas objetivas e
+              discursivas e se as discursivas valem 50% ou 60% da nota — sempre em valores
+              inteiros, sem valor quebrado.
+            </p>
             {fieldErrors.max_score && <p className="mt-1 text-xs text-red-600">{fieldErrors.max_score}</p>}
           </div>
         </div>
@@ -631,6 +671,7 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
           </button>
         </div>
       </form>
+      </div>
     </div>
   );
 }

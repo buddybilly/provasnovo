@@ -1,17 +1,24 @@
-import { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, ListOrdered } from 'lucide-react';
-import { CreationTimeline } from '@/components/CreationTimeline';
+import { Check } from 'lucide-react';
+import { CreationTimeline, type CreationCounters } from '@/components/CreationTimeline';
 
 /**
- * Indicador de progresso da criação de avaliação/exame.
- * Sempre o mesmo nas três telas, para o professor saber onde está:
- * Passo 1 de 3 — Identificação · Passo 2 de 3 — Configuração ·
- * Passo 3 de 3 — Questões. Passos concluídos ganham um ✓ e, quando
- * há para onde voltar, podem ser tocados para voltar.
+ * Guia da construção da avaliação.
+ *
+ * Em telas largas é a COLUNA ESQUERDA fixa (sticky): a linha do tempo
+ * completa fica visível o tempo todo enquanto o professor constrói a
+ * prova à direita, com o estado de cada etapa e os contadores.
+ * No celular vira um bloco compacto no topo (passo atual + contadores),
+ * sem esconder as ações principais.
+ *
+ * Uso: a página envolve o conteúdo em
+ *   <div className="lg:grid lg:grid-cols-[320px_minmax(0,1fr)] lg:items-start lg:gap-6">
+ *     <CreationSteps ... />
+ *     <div className="mt-6 space-y-6 lg:mt-0"> ...conteúdo... </div>
+ *   </div>
  */
 const STEPS = [
   { n: 1, label: 'Identificação' },
-  { n: 2, label: 'Configuração' },
+  { n: 2, label: 'Configuração e valores' },
   { n: 3, label: 'Questões' },
 ] as const;
 
@@ -22,12 +29,11 @@ type Props = {
   onGoIdentification?: () => void;
   /** Voltar para a configuração (só faz sentido no passo 3). */
   onGoConfig?: () => void;
+  /** Contadores ao vivo: questões por tipo, totais e nota total. */
+  counters?: CreationCounters;
 };
 
-export function CreationSteps({ current, onGoIdentification, onGoConfig }: Props) {
-  const [showGuide, setShowGuide] = useState(false);
-  // Etapas da linha do tempo completa correspondentes a cada tela:
-  // identificação = 1, configuração = 2, questões = 3 a 6.
+export function CreationSteps({ current, onGoIdentification, onGoConfig, counters }: Props) {
   const activeTimelineSteps = current === 1 ? [1] : current === 2 ? [2] : [3, 4, 5, 6];
   const handlers: Record<number, (() => void) | undefined> = {
     1: current > 1 ? onGoIdentification : undefined,
@@ -36,24 +42,14 @@ export function CreationSteps({ current, onGoIdentification, onGoConfig }: Props
   };
 
   return (
-    <div className="card p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="font-display text-lg font-bold text-navy-900">
-          Passo {current} de 3 — {STEPS[current - 1].label}
-        </p>
-        <button
-          type="button"
-          onClick={() => setShowGuide((v) => !v)}
-          className="btn-secondary"
-          aria-expanded={showGuide}
-        >
-          <ListOrdered size={18} />
-          {showGuide ? 'Esconder guia completo' : 'Ver guia completo'}
-          {showGuide ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-        </button>
-      </div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        {STEPS.map((step, i) => {
+    <aside className="card p-4 lg:sticky lg:top-6 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:p-5">
+      <p className="font-display text-lg font-bold text-navy-900">
+        Passo {current} de 3 — {STEPS[current - 1].label}
+      </p>
+
+      {/* Passos tocáveis para voltar */}
+      <div className="mt-3 flex flex-wrap items-center gap-2 lg:flex-col lg:items-stretch">
+        {STEPS.map((step) => {
           const done = step.n < current;
           const active = step.n === current;
           const onClick = handlers[step.n];
@@ -67,12 +63,12 @@ export function CreationSteps({ current, onGoIdentification, onGoConfig }: Props
           const content = (
             <>
               {done ? (
-                <span className="flex h-6 w-6 items-center justify-center rounded-full bg-teal-600 text-white">
+                <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-teal-600 text-white">
                   <Check size={15} strokeWidth={3} />
                 </span>
               ) : (
                 <span
-                  className={`flex h-6 w-6 items-center justify-center rounded-full text-sm font-bold ${
+                  className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-sm font-bold ${
                     active ? 'bg-white text-teal-700' : 'bg-white text-navy-500'
                   }`}
                 >
@@ -80,35 +76,46 @@ export function CreationSteps({ current, onGoIdentification, onGoConfig }: Props
                 </span>
               )}
               {step.label}
+              {onClick && <span className="ml-auto text-sm font-normal opacity-70">voltar</span>}
             </>
           );
-          return (
-            <span key={step.n} className="flex items-center gap-2">
-              {i > 0 && <span className="text-navy-300" aria-hidden="true">→</span>}
-              {onClick ? (
-                <button type="button" onClick={onClick} className={classes} title={`Voltar para ${step.label.toLowerCase()}`}>
-                  {content}
-                </button>
-              ) : (
-                <span className={classes}>{content}</span>
-              )}
+          return onClick ? (
+            <button
+              key={step.n}
+              type="button"
+              onClick={onClick}
+              className={classes}
+              title={`Voltar para ${step.label.toLowerCase()}`}
+            >
+              {content}
+            </button>
+          ) : (
+            <span key={step.n} className={classes}>
+              {content}
             </span>
           );
         })}
       </div>
-      <p className="mt-2 text-sm text-navy-500">
-        {current === 1 && 'Preencha os dados da prova e toque no botão verde no fim da tela para continuar.'}
-        {current === 2 && 'Diga quantas questões a prova terá e o valor de cada uma. Depois toque em "Salvar configuração e ir para as questões".'}
-        {current === 3 && 'Insira as questões que você já tem, complemente o que faltar e, no fim, salve e entregue.'}
+
+      <p className="mt-3 text-sm text-navy-500">
+        {current === 1 &&
+          'Preencha os dados da prova e a nota total. Depois toque no botão verde no fim da tela.'}
+        {current === 2 &&
+          'Defina quantidades, nota total e valores inteiros. Discursivas: 50% ou 60% da nota. Depois salve e vá para as questões.'}
+        {current === 3 &&
+          'Insira as questões que você já tem, complemente o que faltar e, no fim, salve e entregue.'}
       </p>
-      {showGuide && (
-        <div className="mt-4 border-t border-navy-100 pt-4">
-          <p className="mb-4 text-base font-bold text-navy-900">
-            Como criar uma avaliação, passo a passo
-          </p>
-          <CreationTimeline activeSteps={activeTimelineSteps} />
-        </div>
-      )}
-    </div>
+
+      {/* Celular: guia compacto no topo */}
+      <div className="mt-4 border-t border-navy-100 pt-4 lg:hidden">
+        <CreationTimeline activeSteps={activeTimelineSteps} counters={counters} compact />
+      </div>
+
+      {/* Telas largas: linha do tempo completa, fixa na coluna esquerda */}
+      <div className="mt-5 hidden border-t border-navy-100 pt-5 lg:block">
+        <p className="mb-4 text-base font-bold text-navy-900">Guia da construção</p>
+        <CreationTimeline activeSteps={activeTimelineSteps} counters={counters} />
+      </div>
+    </aside>
   );
 }

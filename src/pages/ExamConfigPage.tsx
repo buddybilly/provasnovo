@@ -22,12 +22,17 @@ import { QuestionBankAssembly } from '@/components/QuestionBankAssembly';
 import { CreationSteps } from '@/components/CreationSteps';
 import { sortQuestionsByMethodology } from '@/lib/question-order';
 import {
+  blockTotals,
   discursiveScoresForObjectiveTotal,
+  discursiveTotalForObjectiveTotal,
   formatPoints,
-  fromCents,
-  splitTotalWithLastRemainder,
+  isIntegerScore,
+  objectiveTotalForDiscursiveTotal,
+  parseIntegerScoreInput,
+  splitIntegerTotal,
+  suggestedDiscursiveValue,
   suggestedObjectiveValue,
-  toCents,
+  type DiscursivePercent,
 } from '@/lib/score-distribution';
 
 type Props = {
@@ -117,6 +122,12 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   const [genMode, setGenMode] = useState<'ia' | 'banco'>('ia');
   // Se o professor preencheu o valor da objetiva em lote, ele vale ao gerar a tabela.
   const [scoreObjTouched, setScoreObjTouched] = useState(false);
+  // Percentual das discursivas na nota total: 50% (padrão) ou 60%.
+  const [discursivePercent, setDiscursivePercent] = useState<DiscursivePercent>(50);
+  // Nota total editável também nesta tela (selecionar ou inserir).
+  const [maxScoreInput, setMaxScoreInput] = useState('');
+  // Aviso quando ele tenta digitar valor quebrado (não aceitamos).
+  const [valueNotice, setValueNotice] = useState<string | null>(null);
 
   useEffect(() => {
     async function loadData() {
@@ -134,6 +145,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
       const examRecord = examData as Exam;
       setExam({ ...examRecord, max_score: Number(examRecord.max_score) });
+      setMaxScoreInput(String(Math.round(Number(examRecord.max_score) || 0)));
 
       if (examRecord.discipline_id) {
         const { data: discData } = await supabase
@@ -173,6 +185,19 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           num_hard: String(cfg.num_hard ?? 0),
           contents: cfg.contents ?? [],
         });
+        // Percentual já usado nesta avaliação: se as discursivas somam
+        // ~60% da nota, abre em 60%; senão, 50% (padrão).
+        {
+          const items = Array.isArray(cfg.question_items) ? (cfg.question_items as QuestionItem[]) : [];
+          const sumType = (type: string) =>
+            items.filter((q) => q.type === type).reduce((s, q) => s + (parseFloat(q.score) || 0), 0);
+          const disTotal = sumType('discursiva');
+          const objTotal = sumType('objetiva');
+          if (disTotal > 0 && objTotal > 0) {
+            const ratio = disTotal / (disTotal + objTotal);
+            setDiscursivePercent(Math.abs(ratio - 0.6) < Math.abs(ratio - 0.5) ? 60 : 50);
+          }
+        }
         if (cfg.question_items && Array.isArray(cfg.question_items) && cfg.question_items.length > 0) {
           setQuestionItems(
             reconcileQuestionItems(
@@ -213,21 +238,27 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   const scoreObj = parseFloat(form.score_objective) || 0;
   const scoreDis = parseFloat(form.score_discursive) || 0;
 
-  const maxScore = typeof exam?.max_score === 'number' ? exam.max_score : Number(exam?.max_score) || 10;
+  const savedMaxScore =
+    typeof exam?.max_score === 'number' ? exam.max_score : Number(exam?.max_score) || 10;
+  // Nota total aberta: o campo editável manda; vazio/inválido volta ao salvo.
+  const parsedMaxScore = parseIntegerScoreInput(maxScoreInput);
+  const maxScore = parsedMaxScore && parsedMaxScore > 0 ? parsedMaxScore : Math.round(savedMaxScore);
+  const maxScoreLimit = savedMaxScore > 6000 ? 10000 : 6000;
 
   const numEasy = parseInt(form.num_easy, 10) || 0;
   const numMedium = parseInt(form.num_medium, 10) || 0;
   const numHard = parseInt(form.num_hard, 10) || 0;
 
   /**
-   * REGRA DE VALORES 50/50 (metodologia permanente): as objetivas somam
-   * metade da prova e as discursivas, a outra metade. O professor atribui
-   * o valor de cada objetiva; o valor de cada discursiva é calculado pelo
-   * app (total das objetivas ÷ nº de discursivas, última com o resto dos
-   * centavos). Com a tabela gerada na composição definida, os totais vêm
-   * da tabela; sem tabela, vêm do valor em lote da objetiva.
+   * REGRA DE VALORES (2026-12-12): discursivas = 50% ou 60% da nota
+   * total (selecionável; padrão 50%), objetivas = o restante. Todos os
+   * valores são INTEIROS — divisão não exata distribui +1 ponto nas
+   * primeiras questões do bloco, somando exatamente o total.
+   * O professor pode selecionar ou inserir: nota total, valor de cada
+   * objetiva e valor de cada discursiva; o app recalcula os totais.
    */
   const hasBothTypes = numObj > 0 && numDis > 0;
+  const objectivePercent = 100 - discursivePercent;
   const tableObjectiveItems = questionItems.filter((q) => q.type === 'objetiva');
   const tableDiscursiveItems = questionItems.filter((q) => q.type === 'discursiva');
   const tableMatchesComposition =
@@ -236,51 +267,52 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     tableDiscursiveItems.length === numDis;
   const sumScores = (items: QuestionItem[]) =>
     items.reduce((sum, q) => sum + (parseFloat(q.score) || 0), 0);
-  const suggestedObjValue = suggestedObjectiveValue(maxScore, numObj);
+  const blocks = blockTotals(maxScore, discursivePercent);
+  const suggestedObjValue = suggestedObjectiveValue(maxScore, numObj, discursivePercent);
+  const suggestedDisValue = suggestedDiscursiveValue(maxScore, numDis, discursivePercent);
   // Prova nova e valor da objetiva ainda não atribuído: o planejamento já
-  // mostra o valor sugerido que fecha a nota máxima em 50/50, em vez do
-  // padrão inicial do campo.
+  // mostra os totais dos blocos que fecham a nota total na proporção.
   const usingSuggestedObjectiveValue = hasBothTypes && !scoreObjTouched && !existingConfig;
-  const batchObjectiveValue = usingSuggestedObjectiveValue
-    ? Math.round(suggestedObjValue * 100) / 100
-    : scoreObj;
+  const batchObjectiveValue = usingSuggestedObjectiveValue ? suggestedObjValue : scoreObj;
   const objectiveTotal = tableMatchesComposition
     ? sumScores(tableObjectiveItems)
     : usingSuggestedObjectiveValue
-      ? maxScore / 2
+      ? blocks.objectiveTotal
       : numObj * scoreObj;
-  // Sem tabela, o total planejado das discursivas já é o espelho das objetivas.
+  // Sem tabela, o total planejado das discursivas segue a proporção.
   const discursiveTotal = tableMatchesComposition
     ? sumScores(tableDiscursiveItems)
     : hasBothTypes
-      ? objectiveTotal
+      ? discursiveTotalForObjectiveTotal(objectiveTotal, discursivePercent)
       : numDis * scoreDis;
   const plannedTotal = objectiveTotal + discursiveTotal;
-  const expectedDiscursiveScores = discursiveScoresForObjectiveTotal(objectiveTotal, numDis);
+  const expectedDiscursiveScores = discursiveScoresForObjectiveTotal(
+    objectiveTotal,
+    numDis,
+    discursivePercent,
+  );
   const discursiveBaseValue = parseFloat(expectedDiscursiveScores[0] ?? '0') || 0;
   const discursiveLastValue =
     parseFloat(expectedDiscursiveScores[expectedDiscursiveScores.length - 1] ?? '0') || 0;
-  // Divisão igual = valores da tabela batem com a divisão do total delas
-  // (iguais, com o resto de centavos só na última). Edição manual quebra isso.
-  const equalDiscursiveSplit = splitTotalWithLastRemainder(toCents(discursiveTotal), numDis);
+  const discursiveValuesDifferByOne =
+    expectedDiscursiveScores.length > 0 &&
+    new Set(expectedDiscursiveScores).size > 1;
+  // Divisão igual = valores da tabela batem com a divisão inteira do
+  // total delas. Edição manual fora disso é avisada, não bloqueada.
+  const equalDiscursiveSplit = splitIntegerTotal(Math.round(discursiveTotal), numDis);
   const discursiveDivisionUnequal =
     tableMatchesComposition &&
     hasBothTypes &&
-    tableDiscursiveItems.some(
-      (q, i) => toCents(parseFloat(q.score) || 0) !== toCents(parseFloat(equalDiscursiveSplit[i] ?? '0') || 0),
-    );
-  const fiftyFiftyMismatch =
-    hasBothTypes && Math.abs(objectiveTotal - discursiveTotal) > 0.005;
-  const maxScoreMismatch = hasBothTypes && Math.abs(plannedTotal - maxScore) > 0.005;
+    tableDiscursiveItems.some((q, i) => Math.round(parseFloat(q.score) || 0) !== Number(equalDiscursiveSplit[i] ?? 0));
+  const percentMismatch =
+    hasBothTypes &&
+    Math.round(discursiveTotal) !== discursiveTotalForObjectiveTotal(objectiveTotal, discursivePercent);
+  const maxScoreMismatch = hasBothTypes && Math.round(plannedTotal) !== maxScore;
   const objectiveValuesAllEqual = tableMatchesComposition
     ? tableObjectiveItems.every(
-        (q) =>
-          toCents(parseFloat(q.score) || 0) ===
-          toCents(parseFloat(tableObjectiveItems[0]?.score ?? '0') || 0),
+        (q) => Math.round(parseFloat(q.score) || 0) === Math.round(parseFloat(tableObjectiveItems[0]?.score ?? '0') || 0),
       )
-    : // No valor sugerido, a distribuição exata pode diferir 1 centavo na última.
-      !usingSuggestedObjectiveValue ||
-      Math.abs(suggestedObjValue * 100 - Math.round(suggestedObjValue * 100)) < 0.001;
+    : true;
   const objectiveEachValue = tableMatchesComposition
     ? parseFloat(tableObjectiveItems[0]?.score ?? '0') || 0
     : batchObjectiveValue;
@@ -290,6 +322,11 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     const pct = percentOfTotal(part);
     return `${pct.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}%`;
   };
+  // Valores quebrados herdados de configuração antiga (ex.: 833,33).
+  const hasFractionalValues = questionItems.some((q) => {
+    const v = parseFloat(q.score);
+    return Number.isFinite(v) && !Number.isInteger(v);
+  });
 
   // Total computed from the per-question table when populated, otherwise planned (50/50)
   const totalScore = useMemo(() => {
@@ -304,7 +341,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   }, [questionItems, plannedTotal]);
 
   const scoreDifference = totalScore - maxScore;
-  const scoreMatches = Math.abs(scoreDifference) < 0.001;
+  const scoreMatches = Math.round(scoreDifference) === 0;
 
   const difficultySum = numEasy + numMedium + numHard;
   const difficultyMatches = difficultySum === totalQuestions;
@@ -318,77 +355,99 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     return counts;
   }, [questionItems]);
 
+  /** Divide a nota total em valores INTEIROS iguais (resto de +1 nas primeiras). */
   function distributeScores(total: number, max: number): string[] {
-    if (total <= 0) return [];
-    const totalCents = Math.round(max * 100);
-    const base = Math.floor(totalCents / total);
-    const remainder = totalCents - base * total;
-    return Array.from({ length: total }, (_, i) => {
-      const cents = base + (i < remainder ? 1 : 0);
-      return (cents / 100).toFixed(2);
-    });
+    return splitIntegerTotal(Math.round(max), total);
   }
 
   /**
-   * Fecha a nota máxima na regra 50/50: metade para as objetivas (dividida
-   * entre elas, última com o resto dos centavos) e metade para as
-   * discursivas. Prova de um tipo só: divide a nota máxima igualmente.
+   * Aplica a proporção escolhida: o total das discursivas segue o total
+   * das objetivas (50% → igual; 60% → 1,5×), dividido em valores
+   * inteiros. Chamado quando um valor de objetiva muda ou o percentual
+   * troca. Edição manual numa discursiva é mantida até a próxima
+   * mudança numa objetiva/percentual.
    */
-  function distributeMaxScore() {
-    if (questionItems.length === 0) return;
+  function applyPercentRuleScores(
+    items: QuestionItem[],
+    percent: DiscursivePercent = discursivePercent,
+  ): QuestionItem[] {
+    const objItems = items.filter((q) => q.type === 'objetiva');
+    const disCount = items.filter((q) => q.type === 'discursiva').length;
+    if (objItems.length === 0 || disCount === 0) return items;
+    const objTotal = objItems.reduce((sum, q) => sum + (parseFloat(q.score) || 0), 0);
+    const scores = discursiveScoresForObjectiveTotal(objTotal, disCount, percent);
+    let di = 0;
+    return items.map((q) => (q.type === 'discursiva' ? { ...q, score: scores[di++] ?? q.score } : q));
+  }
+
+  /** Fecha a nota total na proporção: blocos inteiros dos dois tipos. */
+  function distributeMaxScore(percent: DiscursivePercent = discursivePercent) {
+    if (questionItems.length === 0) {
+      // Sem tabela: só reflete os valores sugeridos nos campos em lote.
+      setScoreObjTouched(true);
+      setForm((prev) => ({
+        ...prev,
+        score_objective: String(suggestedObjectiveValue(maxScore, numObj, percent)),
+        score_discursive: String(suggestedDiscursiveValue(maxScore, numDis, percent)),
+      }));
+      return;
+    }
     if (!hasBothTypes) {
       const scores = distributeScores(questionItems.length, maxScore);
       setQuestionItems((prev) => prev.map((q, i) => ({ ...q, score: scores[i] ?? q.score })));
       return;
     }
-    const halfCents = Math.round((maxScore * 100) / 2);
-    const objScores = splitTotalWithLastRemainder(halfCents, numObj);
+    const { objectiveTotal: objBlock, discursiveTotal: disBlock } = blockTotals(maxScore, percent);
+    const objScores = splitIntegerTotal(objBlock, numObj);
+    const disScores = splitIntegerTotal(disBlock, numDis);
     let oi = 0;
-    const withObjectives = questionItems.map((q) =>
-      q.type === 'objetiva' ? { ...q, score: objScores[oi++] ?? q.score } : q,
-    );
+    let di = 0;
     setScoreObjTouched(true);
     setForm((prev) => ({
       ...prev,
       score_objective: objScores[0] ?? prev.score_objective,
-      score_discursive: discursiveScoresForObjectiveTotal(fromCents(halfCents), numDis)[0] ?? prev.score_discursive,
+      score_discursive: disScores[0] ?? prev.score_discursive,
     }));
-    setQuestionItems(applyFiftyFiftyScores(withObjectives));
+    setQuestionItems((prev) =>
+      prev.map((q) =>
+        q.type === 'objetiva'
+          ? { ...q, score: objScores[oi++] ?? q.score }
+          : { ...q, score: disScores[di++] ?? q.score },
+      ),
+    );
   }
 
-  /**
-   * REGRA 50/50: o total das discursivas espelha o total das objetivas,
-   * dividido igualmente entre elas (última com o resto dos centavos).
-   * Chamado sempre que o valor de uma objetiva muda — gerar tabela,
-   * aplicar valores em lote ou editar uma objetiva na tabela. As
-   * discursivas continuam editáveis manualmente, mas a próxima mudança
-   * numa objetiva recalcula.
-   */
-  function applyFiftyFiftyScores(items: QuestionItem[]): QuestionItem[] {
-    const objItems = items.filter((q) => q.type === 'objetiva');
-    const disCount = items.filter((q) => q.type === 'discursiva').length;
-    if (objItems.length === 0 || disCount === 0) return items;
-    const objTotal = objItems.reduce((sum, q) => sum + (parseFloat(q.score) || 0), 0);
-    const scores = discursiveScoresForObjectiveTotal(objTotal, disCount);
-    let di = 0;
-    return items.map((q) => (q.type === 'discursiva' ? { ...q, score: scores[di++] ?? q.score } : q));
+  /** Troca 50% ⇄ 60% e recalcula os valores na hora. */
+  function changeDiscursivePercent(percent: DiscursivePercent) {
+    setDiscursivePercent(percent);
+    setValueNotice(null);
+    if (hasBothTypes && tableMatchesComposition) {
+      // Mantém o total das objetivas e recalcula as discursivas; se o
+      // total sair da nota máxima, o quadro avisa e oferece fechar.
+      const next = applyPercentRuleScores(questionItems, percent);
+      const dis = next.filter((q) => q.type === 'discursiva');
+      setForm((prev) => ({ ...prev, score_discursive: dis[0]?.score ?? prev.score_discursive }));
+      setQuestionItems(next);
+    } else if (hasBothTypes) {
+      setForm((prev) => ({
+        ...prev,
+        score_discursive: String(suggestedDiscursiveValue(maxScore, numDis, percent)),
+      }));
+    }
   }
 
-  /**
-   * Aplica o valor sugerido de cada objetiva para fechar a nota máxima
-   * em 50/50. Com tabela, atualiza as objetivas e recalcula as
-   * discursivas; sem tabela, monta a tabela já com esses valores.
-   */
+  /** Aplica o valor sugerido de cada objetiva (fecha a nota total). */
   function applySuggestedObjectiveValue() {
     if (!hasBothTypes) return;
-    const halfCents = Math.round((maxScore * 100) / 2);
-    const objScores = splitTotalWithLastRemainder(halfCents, numObj);
+    const { objectiveTotal: objBlock } = blockTotals(maxScore, discursivePercent);
+    const objScores = splitIntegerTotal(objBlock, numObj);
     setScoreObjTouched(true);
     setForm((prev) => ({
       ...prev,
       score_objective: objScores[0] ?? prev.score_objective,
       score_discursive:
-        discursiveScoresForObjectiveTotal(fromCents(halfCents), numDis)[0] ?? prev.score_discursive,
+        discursiveScoresForObjectiveTotal(objBlock, numDis, discursivePercent)[0] ??
+        prev.score_discursive,
     }));
     setFieldErrors((prev) => ({ ...prev, score_objective: '', total_score: '' }));
     if (tableMatchesComposition) {
@@ -396,7 +455,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
       const withObjectives = questionItems.map((q) =>
         q.type === 'objetiva' ? { ...q, score: objScores[oi++] ?? q.score } : q,
       );
-      setQuestionItems(applyFiftyFiftyScores(withObjectives));
+      setQuestionItems(applyPercentRuleScores(withObjectives));
     } else {
       generateQuestionItems(objScores);
     }
@@ -404,17 +463,15 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
   function generateQuestionItems(objectiveScoresOverride?: string[]) {
     const items: QuestionItem[] = [];
-    // Prova mista (regra 50/50): o valor de cada objetiva é o que o
-    // professor atribuiu em lote (ou o já salvo numa configuração
-    // existente); se ele ainda não atribuiu, usamos o valor sugerido que
-    // fecha a nota máxima. As discursivas espelham o total das objetivas.
-    // Prova de um tipo só: divide a nota máxima igualmente (como antes).
+    // Prova mista: valor de cada objetiva = o que ele atribuiu (ou o
+    // sugerido que fecha a nota total na proporção). Discursivas seguem
+    // a proporção em valores inteiros. Um tipo só: divide a nota total.
     const objectiveAssigned = (scoreObjTouched || existingConfig !== null) && scoreObj > 0;
     const objectiveScores = hasBothTypes
       ? objectiveScoresOverride ??
         (objectiveAssigned
-          ? Array.from({ length: numObj }, () => scoreObj.toFixed(2))
-          : splitTotalWithLastRemainder(Math.round((maxScore * 100) / 2), numObj))
+          ? Array.from({ length: numObj }, () => String(Math.round(scoreObj)))
+          : splitIntegerTotal(blocks.objectiveTotal, numObj))
       : null;
     const equalScores = hasBothTypes ? null : distributeScores(numObj + numDis, maxScore);
     let globalIdx = 0;
@@ -422,7 +479,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
       items.push({
         index: i + 1,
         type: 'objetiva',
-        score: objectiveScores?.[i] ?? equalScores?.[globalIdx] ?? String(scoreObj || 0),
+        score: objectiveScores?.[i] ?? equalScores?.[globalIdx] ?? String(Math.round(scoreObj) || 0),
         difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
       });
       globalIdx++;
@@ -431,22 +488,21 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
       items.push({
         index: numObj + i + 1,
         type: 'discursiva',
-        score: hasBothTypes ? '' : (equalScores?.[globalIdx] ?? String(scoreDis || 0)),
+        score: hasBothTypes ? '' : (equalScores?.[globalIdx] ?? String(Math.round(scoreDis) || 0)),
         difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
       });
       globalIdx++;
     }
     if (hasBothTypes && objectiveScores) {
-      // Reflete nos campos em lote o valor usado, para a tela contar a
-      // mesma história da tabela.
       const objTotal = objectiveScores.reduce((sum, s) => sum + (parseFloat(s) || 0), 0);
       setForm((prev) => ({
         ...prev,
         score_objective: objectiveScores[0] ?? prev.score_objective,
         score_discursive:
-          discursiveScoresForObjectiveTotal(objTotal, numDis)[0] ?? prev.score_discursive,
+          discursiveScoresForObjectiveTotal(objTotal, numDis, discursivePercent)[0] ??
+          prev.score_discursive,
       }));
-      setQuestionItems(applyFiftyFiftyScores(items));
+      setQuestionItems(applyPercentRuleScores(items));
     } else {
       setQuestionItems(items);
     }
@@ -464,25 +520,83 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     return 'intermediaria';
   }
 
-  function updateQuestionItem(idx: number, field: keyof QuestionItem, value: string) {
-    const changed = questionItems.find((q) => q.index === idx);
-    const next = questionItems.map((q) => (q.index === idx ? { ...q, [field]: value } : q));
-    if (field === 'score' && changed?.type === 'objetiva') {
-      // Regra 50/50: o total das discursivas acompanha o das objetivas.
-      setQuestionItems(applyFiftyFiftyScores(next));
+  /**
+   * Campo de valor: só aceita número inteiro. Se ele digitar vírgula,
+   * ponto decimal ou fração, o app avisa e mantém só os dígitos —
+   * valor quebrado não entra em nenhum tipo de questão.
+   */
+  function sanitizeIntegerInput(raw: string): string {
+    if (/[,.]/.test(raw) && !/^\d{1,3}(\.\d{3})+$/.test(raw.trim())) {
+      setValueNotice('Valores quebrados não são aceitos: use só número inteiro de pontos.');
     } else {
-      // Edição manual numa discursiva: mantemos o valor dele e a tela
-      // avisa que a divisão deixou de ser igual.
+      setValueNotice(null);
+    }
+    return raw.replace(/\D/g, '');
+  }
+
+  function updateQuestionItem(idx: number, field: keyof QuestionItem, value: string) {
+    const clean = field === 'score' ? sanitizeIntegerInput(value) : value;
+    const changed = questionItems.find((q) => q.index === idx);
+    const next = questionItems.map((q) => (q.index === idx ? { ...q, [field]: clean } : q));
+    if (field === 'score' && changed?.type === 'objetiva' && clean !== '') {
+      // Proporção: o total das discursivas acompanha o das objetivas.
+      setQuestionItems(applyPercentRuleScores(next));
+    } else {
       setQuestionItems(next);
     }
   }
 
-  function applyBatchToTable() {
+  /** Valor em lote das objetivas aplicado à tabela (recalcula discursivas). */
+  function applyBatchToTable(value: number = scoreObj) {
+    if (!isIntegerScore(value)) return;
     const next = questionItems.map((q) => ({
       ...q,
-      score: q.type === 'objetiva' ? String(scoreObj || 0) : q.score,
+      score: q.type === 'objetiva' ? String(value) : q.score,
     }));
-    setQuestionItems(applyFiftyFiftyScores(next));
+    const applied = applyPercentRuleScores(next);
+    const dis = applied.filter((q) => q.type === 'discursiva');
+    setForm((prev) => ({
+      ...prev,
+      score_objective: String(value),
+      score_discursive: dis[0]?.score ?? prev.score_discursive,
+    }));
+    setQuestionItems(applied);
+  }
+
+  /**
+   * Valor em lote das discursivas inserido por ele: o total delas manda
+   * e as objetivas são recalculadas na proporção, em inteiros.
+   */
+  function applyDiscursiveBatchToTable(value: number) {
+    if (!isIntegerScore(value) || numDis === 0) return;
+    const disTotal = value * numDis;
+    if (!hasBothTypes) {
+      setForm((prev) => ({ ...prev, score_discursive: String(value) }));
+      if (tableMatchesComposition) {
+        setQuestionItems((prev) =>
+          prev.map((q) => (q.type === 'discursiva' ? { ...q, score: String(value) } : q)),
+        );
+      }
+      return;
+    }
+    const objTotal = objectiveTotalForDiscursiveTotal(disTotal, discursivePercent);
+    const objScores = splitIntegerTotal(objTotal, numObj);
+    setScoreObjTouched(true);
+    setForm((prev) => ({
+      ...prev,
+      score_discursive: String(value),
+      score_objective: objScores[0] ?? prev.score_objective,
+    }));
+    if (tableMatchesComposition) {
+      let oi = 0;
+      setQuestionItems((prev) =>
+        prev.map((q) =>
+          q.type === 'objetiva'
+            ? { ...q, score: objScores[oi++] ?? q.score }
+            : { ...q, score: String(value) },
+        ),
+      );
+    }
   }
 
   function validate(): boolean {
@@ -492,21 +606,24 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     if (numDis < 0) errors.num_discursive = 'Valor inválido.';
     if (totalQuestions === 0) errors.num_objective = 'Defina ao menos uma questão.';
 
-    if (numObj > 0 && (isNaN(scoreObj) || scoreObj <= 0))
-      errors.score_objective = 'Pontuação inválida.';
-    // Na prova mista, o valor da discursiva é calculado pelo app (50/50);
-    // o campo em lote dela não é entrada do professor.
-    if (numDis > 0 && !hasBothTypes && (isNaN(scoreDis) || scoreDis <= 0))
-      errors.score_discursive = 'Pontuação inválida.';
+    // Sem valores quebrados: nota total e valores por questão são inteiros.
+    if (!parsedMaxScore || parsedMaxScore <= 0)
+      errors.max_score = 'Informe a nota total em número inteiro de pontos.';
+    else if (parsedMaxScore > maxScoreLimit)
+      errors.max_score = `A nota total é de até ${formatPoints(maxScoreLimit)} pontos nesta avaliação.`;
+    if (numObj > 0 && !usingSuggestedObjectiveValue && !isIntegerScore(scoreObj))
+      errors.score_objective = 'Use um número inteiro de pontos (sem valor quebrado).';
+    if (numDis > 0 && !hasBothTypes && !isIntegerScore(scoreDis))
+      errors.score_discursive = 'Use um número inteiro de pontos (sem valor quebrado).';
 
     // Sem tabela, os valores são montados na hora de salvar, então a
     // checagem vale para a tabela. Na regra 50/50, se o total das
     // objetivas iguala o das discursivas (soma interna consistente), não
     // bloqueamos o salvamento só porque o total difere da nota máxima —
     // a tela avisa e sugere o valor que fecha; a decisão é do professor.
-    const internalFiftyFiftyConsistent = hasBothTypes && !fiftyFiftyMismatch;
-    if (questionItems.length > 0 && !scoreMatches && !internalFiftyFiftyConsistent) {
-      errors.total_score = `A soma das pontuações (${totalScore.toFixed(2)}) deve ser igual à nota máxima (${maxScore}). Diferença: ${scoreDifference > 0 ? '+' : ''}${scoreDifference.toFixed(2)}. Use "Fechar nota máxima em 50/50" para fechar a soma automaticamente.`;
+    const internalPercentConsistent = hasBothTypes && !percentMismatch;
+    if (questionItems.length > 0 && !scoreMatches && !internalPercentConsistent) {
+      errors.total_score = `A soma dos valores (${formatPoints(totalScore)}) deve ser igual à nota total (${formatPoints(maxScore)}). Diferença: ${scoreDifference > 0 ? '+' : ''}${formatPoints(scoreDifference)}. Use o botão de fechar a nota total para ajustar automaticamente.`;
     }
 
     if (totalQuestions > 0 && !difficultyMatches) {
@@ -521,8 +638,8 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     if (questionItems.length > 0) {
       for (const q of questionItems) {
         const s = parseFloat(q.score);
-        if (isNaN(s) || s <= 0) {
-          errors.question_items = `Questão ${q.index}: pontuação inválida.`;
+        if (!isIntegerScore(s)) {
+          errors.question_items = `Questão ${q.index}: valor quebrado ou inválido. Todos os valores devem ser números inteiros — use o botão de fechar a nota total para converter.`;
           break;
         }
       }
@@ -568,8 +685,8 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
             const objectiveAssigned = (scoreObjTouched || existingConfig !== null) && scoreObj > 0;
             const objectiveScores = hasBothTypes
               ? objectiveAssigned
-                ? Array.from({ length: numObj }, () => scoreObj.toFixed(2))
-                : splitTotalWithLastRemainder(Math.round((maxScore * 100) / 2), numObj)
+                ? Array.from({ length: numObj }, () => String(Math.round(scoreObj)))
+                : splitIntegerTotal(blocks.objectiveTotal, numObj)
               : null;
             const equalScores = hasBothTypes ? null : distributeScores(numObj + numDis, maxScore);
             let globalIdx = 0;
@@ -577,7 +694,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
               items.push({
                 index: i + 1,
                 type: 'objetiva',
-                score: objectiveScores?.[i] ?? equalScores?.[globalIdx] ?? String(scoreObj || 0),
+                score: objectiveScores?.[i] ?? equalScores?.[globalIdx] ?? String(Math.round(scoreObj) || 0),
                 difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
               });
               globalIdx++;
@@ -586,12 +703,12 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
               items.push({
                 index: numObj + i + 1,
                 type: 'discursiva',
-                score: hasBothTypes ? '' : (equalScores?.[globalIdx] ?? String(scoreDis || 0)),
+                score: hasBothTypes ? '' : (equalScores?.[globalIdx] ?? String(Math.round(scoreDis) || 0)),
                 difficulty: assignDifficulty(globalIdx, numEasy, numMedium, numHard),
               });
               globalIdx++;
             }
-            return hasBothTypes ? applyFiftyFiftyScores(items) : items;
+            return hasBothTypes ? applyPercentRuleScores(items) : items;
           })();
 
     setQuestionItems(itemsToSave);
@@ -600,12 +717,12 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     // (média de cada tipo), não um campo que possa ter ficado para trás.
     const savedObjectiveItems = itemsToSave.filter((q) => q.type === 'objetiva');
     const savedDiscursiveItems = itemsToSave.filter((q) => q.type === 'discursiva');
-    const averageScore = (items: QuestionItem[], fallback: number) =>
-      items.length > 0
-        ? Math.round((sumScores(items) / items.length) * 100) / 100
-        : fallback;
-    const effectiveScoreObj = averageScore(savedObjectiveItems, scoreObj);
-    const effectiveScoreDis = averageScore(savedDiscursiveItems, scoreDis);
+    // Valor em lote gravado = valor da primeira questão do tipo (inteiro;
+    // as demais podem diferir de 1 ponto na divisão exata do bloco).
+    const firstScore = (items: QuestionItem[], fallback: number) =>
+      items.length > 0 ? Math.round(parseFloat(items[0].score) || 0) : Math.round(fallback);
+    const effectiveScoreObj = firstScore(savedObjectiveItems, scoreObj);
+    const effectiveScoreDis = firstScore(savedDiscursiveItems, scoreDis);
 
     const payload = {
       exam_id: examId,
@@ -630,9 +747,15 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
       if (updateError) setError(updateError.message);
       else {
-        // Salvar a configuração não "desentrega" avaliação entregue/aplicada.
-        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada') {
-          await supabase.from('exams').update({ status: 'configurada' }).eq('id', examId);
+        // Nota total aberta: grava se ele trocou nesta tela. Salvar a
+        // configuração não "desentrega" avaliação entregue/aplicada.
+        const examPatch: { max_score?: number; status?: string } = {};
+        if (maxScore !== Math.round(savedMaxScore)) examPatch.max_score = maxScore;
+        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada')
+          examPatch.status = 'configurada';
+        if (Object.keys(examPatch).length > 0) {
+          await supabase.from('exams').update(examPatch).eq('id', examId);
+          if (examPatch.max_score) setExam((prev) => (prev ? { ...prev, max_score: maxScore } : prev));
         }
         setSuccess('Configuração salva com sucesso!');
         setShowGeneration(true);
@@ -644,9 +767,15 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
       if (insertError) setError(insertError.message);
       else {
-        // Salvar a configuração não "desentrega" avaliação entregue/aplicada.
-        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada') {
-          await supabase.from('exams').update({ status: 'configurada' }).eq('id', examId);
+        // Nota total aberta: grava se ele trocou nesta tela. Salvar a
+        // configuração não "desentrega" avaliação entregue/aplicada.
+        const examPatch: { max_score?: number; status?: string } = {};
+        if (maxScore !== Math.round(savedMaxScore)) examPatch.max_score = maxScore;
+        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada')
+          examPatch.status = 'configurada';
+        if (Object.keys(examPatch).length > 0) {
+          await supabase.from('exams').update(examPatch).eq('id', examId);
+          if (examPatch.max_score) setExam((prev) => (prev ? { ...prev, max_score: maxScore } : prev));
         }
         setSuccess('Configuração salva com sucesso!');
         setShowGeneration(true);
@@ -682,13 +811,22 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   const tableExists = questionItems.length > 0;
 
   return (
-    <div className="space-y-6 animate-fade-in">
-      {/* Passo 2 de 3 (configuração) ou Passo 3 de 3 (questões) */}
+    <div className="animate-fade-in lg:grid lg:grid-cols-[320px_minmax(0,1fr)] lg:items-start lg:gap-6">
+      {/* Timeline fixa na coluna esquerda (guia) / compacta no topo no celular */}
       <CreationSteps
         current={showGeneration ? 3 : 2}
         onGoIdentification={() => onBackToIdentification(examId)}
         onGoConfig={() => setShowGeneration(false)}
+        counters={{
+          objective: numObj,
+          discursive: numDis,
+          maxScore,
+          objectiveTotal: Math.round(objectiveTotal),
+          discursiveTotal: Math.round(discursiveTotal),
+          discursivePercent,
+        }}
       />
+      <div className="mt-6 min-w-0 space-y-6 lg:mt-0">
 
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex items-center gap-3">
@@ -727,11 +865,60 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
       {!showGeneration && (
       <form onSubmit={handleSubmit} className="card p-6" noValidate>
-        {/* Nota máxima referência */}
-        <div className="mb-5 flex items-center gap-3 rounded-lg bg-navy-50 px-4 py-3">
-          <span className="text-sm text-navy-500">Nota máxima definida na identificação:</span>
-          <span className="font-display text-lg font-bold text-teal-700">{maxScore}</span>
+        {/* Nota total aberta: selecionar ou inserir, sempre inteira */}
+        <h2 className="mb-4 font-display text-lg font-semibold text-navy-900">
+          Nota total da prova
+          <span className="ml-2 text-sm font-normal text-navy-400">
+            (selecione um valor ou insira o seu — só número inteiro)
+          </span>
+        </h2>
+        <div className="flex flex-wrap items-start gap-3">
+          <div className="w-44">
+            <label className="label-field" htmlFor="max_score">
+              Nota total (pontos)
+            </label>
+            <input
+              id="max_score"
+              type="text"
+              inputMode="numeric"
+              value={maxScoreInput}
+              onChange={(e) => {
+                setMaxScoreInput(sanitizeIntegerInput(e.target.value));
+                setFieldErrors((prev) => ({ ...prev, max_score: '', total_score: '' }));
+              }}
+              className={`input-field text-lg font-bold ${errClass('max_score')}`}
+            />
+            {fieldErrors.max_score && (
+              <p className="mt-1 text-xs text-red-600">{fieldErrors.max_score}</p>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2 pt-7">
+            {[10, 100, 1000, 6000, 10000]
+              .filter((v) => v <= maxScoreLimit)
+              .map((v) => (
+                <button
+                  key={v}
+                  type="button"
+                  onClick={() => {
+                    setMaxScoreInput(String(v));
+                    setValueNotice(null);
+                    setFieldErrors((prev) => ({ ...prev, max_score: '', total_score: '' }));
+                  }}
+                  className={`rounded-lg border-2 px-4 py-2 text-base font-semibold transition-colors ${
+                    maxScore === v
+                      ? 'border-teal-600 bg-teal-600 text-white'
+                      : 'border-navy-200 bg-white text-navy-700 hover:border-teal-400'
+                  }`}
+                >
+                  {formatPoints(v)}
+                </button>
+              ))}
+          </div>
         </div>
+        <p className="mt-2 text-sm text-navy-500">
+          Ao salvar, a nota total escolhida aqui vale para a prova inteira. Os valores das
+          questões são recalculados abaixo, sempre em números inteiros.
+        </p>
 
         {/* Quantidade de questões */}
         <h2 className="mb-4 font-display text-lg font-semibold text-navy-900">
@@ -787,49 +974,116 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           </div>
         </div>
 
-        {/* Valores: ele atribui o de cada objetiva; o app calcula o das discursivas (50/50) */}
+        {/* Valores abertos: selecionar ou inserir; discursivas 50% ou 60% */}
         <h2 className="mb-4 mt-8 font-display text-lg font-semibold text-navy-900">
           Valores das questões
           <span className="ml-2 text-sm font-normal text-navy-400">
-            (você define o valor de cada objetiva; o app calcula o das discursivas)
+            (selecione ou insira — nenhum valor quebrado)
           </span>
         </h2>
+
+        {valueNotice && (
+          <p className="mb-4 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-base font-semibold text-amber-800">
+            <AlertCircle size={18} className="mt-0.5 shrink-0" />
+            {valueNotice}
+          </p>
+        )}
+        {hasFractionalValues && (
+          <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3">
+            <p className="text-base font-semibold text-amber-800">
+              Esta configuração antiga tem valores quebrados (ex.: 833,33). Converta para
+              valores inteiros mantendo os mesmos totais:
+            </p>
+            <button type="button" onClick={() => distributeMaxScore()} className="btn-primary mt-3 px-5 py-3 text-base">
+              <CheckCircle2 size={18} />
+              Converter para valores inteiros (fecha {formatPoints(maxScore)})
+            </button>
+          </div>
+        )}
+
+        {/* Percentual das discursivas */}
+        <div className="mb-5">
+          <p className="label-field">Quanto as discursivas valem da nota total?</p>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {([50, 60] as DiscursivePercent[]).map((pct) => (
+              <button
+                key={pct}
+                type="button"
+                onClick={() => changeDiscursivePercent(pct)}
+                aria-pressed={discursivePercent === pct}
+                className={`rounded-xl border-2 p-4 text-left transition-all ${
+                  discursivePercent === pct
+                    ? 'border-teal-600 bg-teal-50 ring-2 ring-teal-500/20'
+                    : 'border-navy-100 bg-white hover:border-teal-300'
+                }`}
+              >
+                <span className="font-display text-xl font-bold text-navy-900">
+                  Discursivas {pct}%
+                </span>
+                <span className="mt-1 block text-base text-navy-600">
+                  Objetivas {100 - pct}% · Discursivas {pct}% da nota total
+                  {hasBothTypes &&
+                    ` — ${formatPoints(blockTotals(maxScore, pct).objectiveTotal)} + ${formatPoints(blockTotals(maxScore, pct).discursiveTotal)} = ${formatPoints(maxScore)}`}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
           <div>
             <label className="label-field" htmlFor="score_objective">
-              Valor de cada questão objetiva
+              Valor de cada questão objetiva (pontos inteiros)
             </label>
             <input
               id="score_objective"
               type="text"
-              inputMode="decimal"
-              value={
-                usingSuggestedObjectiveValue
-                  ? batchObjectiveValue.toFixed(2)
-                  : form.score_objective
-              }
+              inputMode="numeric"
+              value={usingSuggestedObjectiveValue ? String(batchObjectiveValue) : form.score_objective}
               onChange={(e) => {
                 setScoreObjTouched(true);
-                setForm({ ...form, score_objective: e.target.value });
-                setFieldErrors((p) => ({ ...p, score_objective: '', total_score: '' }));
+                setForm({ ...form, score_objective: sanitizeIntegerInput(e.target.value) });
+                setFieldErrors((prev) => ({ ...prev, score_objective: '', total_score: '' }));
               }}
-              className={`input-field ${errClass('score_objective')}`}
+              onBlur={() => {
+                if (tableMatchesComposition && isIntegerScore(scoreObj)) applyBatchToTable(scoreObj);
+              }}
+              className={`input-field text-lg font-semibold ${errClass('score_objective')}`}
             />
             {fieldErrors.score_objective && (
               <p className="mt-1 text-xs text-red-600">{fieldErrors.score_objective}</p>
             )}
+            <div className="mt-2 flex flex-wrap gap-2">
+              {[suggestedObjValue, 1, 5, 10, 25, 50, 100, 250]
+                .filter((v, i, arr) => v > 0 && arr.indexOf(v) === i)
+                .map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => {
+                      setScoreObjTouched(true);
+                      if (tableMatchesComposition) applyBatchToTable(v);
+                      else setForm((prev) => ({ ...prev, score_objective: String(v) }));
+                    }}
+                    className={`rounded-lg border px-3 py-1.5 text-sm font-semibold ${
+                      batchObjectiveValue === v
+                        ? 'border-teal-600 bg-teal-600 text-white'
+                        : 'border-navy-200 bg-white text-navy-700 hover:border-teal-400'
+                    }`}
+                  >
+                    {formatPoints(v)}
+                    {v === suggestedObjValue ? ' (sugerido)' : ''}
+                  </button>
+                ))}
+            </div>
             {numObj > 0 && (
-              <p className="mt-1 text-sm text-navy-500">
-                {numObj} objetivas × {formatPoints(batchObjectiveValue)} ={' '}
-                <strong className="text-navy-800">
-                  {formatPoints(usingSuggestedObjectiveValue ? maxScore / 2 : numObj * scoreObj)}
-                </strong>
-                {hasBothTypes && ' (metade da prova)'}
+              <p className="mt-2 text-base text-navy-600">
+                {numObj} objetivas ={' '}
+                <strong className="text-navy-900">{formatPoints(objectiveTotal)} pontos</strong>{' '}
+                ({formatPercent(objectiveTotal)} da prova)
                 {usingSuggestedObjectiveValue && (
-                  <span className="block text-navy-400">
-                    Valor sugerido para fechar a nota máxima em 50/50 — pode trocar pelo
-                    valor que quiser.
+                  <span className="block text-sm text-navy-400">
+                    Valor sugerido para fechar a nota total — pode selecionar ou inserir outro.
                   </span>
                 )}
               </p>
@@ -838,56 +1092,74 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
           <div>
             <label className="label-field" htmlFor="score_discursive">
-              Valor de cada questão discursiva
-              {hasBothTypes && (
-                <span className="ml-2 font-normal text-teal-700">(calculado pelo app)</span>
-              )}
+              Valor de cada questão discursiva (pontos inteiros)
             </label>
             <input
               id="score_discursive"
               type="text"
-              inputMode="decimal"
-              value={hasBothTypes ? discursiveBaseValue.toFixed(2) : form.score_discursive}
-              readOnly={hasBothTypes}
+              inputMode="numeric"
               disabled={numDis === 0}
+              value={hasBothTypes && !tableMatchesComposition ? String(discursiveBaseValue) : form.score_discursive}
               onChange={(e) => {
-                setForm({ ...form, score_discursive: e.target.value });
-                setFieldErrors((p) => ({ ...p, score_discursive: '', total_score: '' }));
+                setForm({ ...form, score_discursive: sanitizeIntegerInput(e.target.value) });
+                setFieldErrors((prev) => ({ ...prev, score_discursive: '', total_score: '' }));
               }}
-              className={`input-field ${hasBothTypes ? 'bg-teal-50 font-semibold text-teal-800' : ''} ${errClass('score_discursive')}`}
+              onBlur={() => {
+                const v = parseIntegerScoreInput(form.score_discursive);
+                if (v && isIntegerScore(v)) applyDiscursiveBatchToTable(v);
+              }}
+              className={`input-field text-lg font-semibold ${errClass('score_discursive')}`}
             />
             {fieldErrors.score_discursive && (
               <p className="mt-1 text-xs text-red-600">{fieldErrors.score_discursive}</p>
             )}
+            <div className="mt-2 flex flex-wrap gap-2">
+              {[suggestedDisValue, 1, 5, 10, 25, 50, 100, 250, 500, 1000]
+                .filter((v, i, arr) => v > 0 && arr.indexOf(v) === i)
+                .map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    disabled={numDis === 0}
+                    onClick={() => applyDiscursiveBatchToTable(v)}
+                    className="rounded-lg border border-navy-200 bg-white px-3 py-1.5 text-sm font-semibold text-navy-700 hover:border-teal-400 disabled:opacity-40"
+                  >
+                    {formatPoints(v)}
+                    {v === suggestedDisValue ? ' (sugerido)' : ''}
+                  </button>
+                ))}
+            </div>
             {numDis === 0 ? (
-              <p className="mt-1 text-sm text-navy-400">Sem questões discursivas nesta prova.</p>
-            ) : hasBothTypes ? (
-              <p className="mt-1 text-sm text-navy-500">
-                Mesmo total das objetivas, dividido pelas discursivas:{' '}
-                {numDis} × {formatPoints(discursiveBaseValue)}
-                {discursiveLastValue !== discursiveBaseValue &&
-                  ` (a última vale ${formatPoints(discursiveLastValue)} para fechar exato)`}{' '}
-                = <strong className="text-navy-800">{formatPoints(objectiveTotal)}</strong>{' '}
-                (outra metade da prova)
-              </p>
+              <p className="mt-2 text-base text-navy-400">Sem questões discursivas nesta prova.</p>
             ) : (
-              <p className="mt-1 text-sm text-navy-500">
-                Subtotal discursivas: {formatPoints(numDis * scoreDis)}
+              <p className="mt-2 text-base text-navy-600">
+                {numDis} discursivas ={' '}
+                <strong className="text-navy-900">{formatPoints(discursiveTotal)} pontos</strong>{' '}
+                ({formatPercent(discursiveTotal)} da prova)
+                {hasBothTypes && discursiveValuesDifferByOne && (
+                  <span className="block text-sm text-navy-400">
+                    Divisão inteira: algumas valem {formatPoints(discursiveBaseValue)} e outras{' '}
+                    {formatPoints(discursiveLastValue)} (diferença de 1 ponto) para o total fechar
+                    exato, sem valor quebrado.
+                  </span>
+                )}
               </p>
             )}
           </div>
         </div>
 
-        {/* Quadro grande da regra 50/50 — impossível de não ver */}
+        {/* Quadro grande da proporção — impossível de não ver */}
         <div
           className={`mt-6 rounded-xl border-2 p-5 ${
-            hasBothTypes && (maxScoreMismatch || fiftyFiftyMismatch || discursiveDivisionUnequal)
+            hasBothTypes && (maxScoreMismatch || percentMismatch || discursiveDivisionUnequal)
               ? 'border-amber-300 bg-amber-50'
               : 'border-teal-200 bg-teal-50'
           }`}
         >
           <h3 className="font-display text-lg font-bold text-navy-900">
-            Regra de valores: objetivas 50% + discursivas 50%
+            {hasBothTypes
+              ? `Objetivas ${objectivePercent}% + Discursivas ${discursivePercent}% da nota total`
+              : 'Totais da prova'}
           </h3>
           {hasBothTypes ? (
             <>
@@ -902,48 +1174,47 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
                 <strong>
                   {discursiveDivisionUnequal
                     ? `${numDis} questões somando ${formatPoints(discursiveTotal)}`
-                    : `${numDis} × ${formatPoints(discursiveBaseValue)} = ${formatPoints(discursiveTotal)}`}
+                    : `${numDis} somando ${formatPoints(discursiveTotal)}`}
                 </strong>{' '}
-                ({formatPercent(discursiveTotal)}) · Total da prova:{' '}
-                <strong>{formatPoints(plannedTotal)}</strong>
+                ({formatPercent(discursiveTotal)}) · Total:{' '}
+                <strong>{formatPoints(plannedTotal)}</strong> de {formatPoints(maxScore)}
               </p>
-              {!discursiveDivisionUnequal && discursiveLastValue !== discursiveBaseValue && (
-                <p className="mt-1 text-sm text-navy-600">
-                  A última discursiva vale {formatPoints(discursiveLastValue)} para o total
-                  fechar exato.
+              {(blocks.objectiveTotal < numObj || blocks.discursiveTotal < numDis) && (
+                <p className="mt-2 text-base font-semibold text-amber-800">
+                  Atenção: a nota total ({formatPoints(maxScore)}) é pequena para tantas
+                  questões em valores inteiros — alguma questão ficaria valendo 0. Aumente a
+                  nota total (ex.: 100 ou 1.000) para todas valerem pelo menos 1 ponto.
                 </p>
               )}
               {discursiveDivisionUnequal && (
                 <p className="mt-2 text-base font-semibold text-amber-800">
-                  Você editou o valor de uma discursiva na mão: a divisão entre as
-                  discursivas não está mais igual. Mantivemos o seu valor — se mudar o
-                  valor de uma objetiva, o app recalcula as discursivas igualmente.
+                  Você editou uma discursiva na mão: a divisão entre elas não está mais igual.
+                  Mantivemos o seu valor — trocar o percentual ou o valor de uma objetiva
+                  recalcula tudo em inteiros.
                 </p>
               )}
-              {fiftyFiftyMismatch && !discursiveDivisionUnequal && (
+              {percentMismatch && !discursiveDivisionUnequal && (
                 <p className="mt-2 text-base font-semibold text-amber-800">
-                  Atenção: o total das discursivas ({formatPoints(discursiveTotal)}) está
-                  diferente do total das objetivas ({formatPoints(objectiveTotal)}). Mude o
-                  valor de uma objetiva ou toque em “Aplicar valores em lote à tabela” para
-                  voltar ao 50/50.
+                  Atenção: as discursivas estão somando {formatPoints(discursiveTotal)}, fora dos{' '}
+                  {discursivePercent}% escolhidos para esse total de objetivas. Toque no botão
+                  abaixo para recalcular.
                 </p>
               )}
-              {maxScoreMismatch && (
+              {(maxScoreMismatch || percentMismatch) && (
                 <div className="mt-3">
                   <p className="text-base font-semibold text-amber-800">
-                    Atenção: com esses valores, a prova fecha em {formatPoints(plannedTotal)},
-                    e a nota máxima é {formatPoints(maxScore)}. Para fechar{' '}
-                    {formatPoints(maxScore)} com 50/50, cada objetiva deve valer{' '}
-                    {formatPoints(Math.round(suggestedObjValue * 100) / 100)}.
+                    Para fechar {formatPoints(maxScore)} com objetivas {objectivePercent}% +
+                    discursivas {discursivePercent}%: objetivas somando{' '}
+                    {formatPoints(blocks.objectiveTotal)} e discursivas somando{' '}
+                    {formatPoints(blocks.discursiveTotal)}, tudo em valores inteiros.
                   </p>
                   <button
                     type="button"
-                    onClick={applySuggestedObjectiveValue}
+                    onClick={() => distributeMaxScore()}
                     className="btn-primary mt-3 px-5 py-3 text-base"
                   >
                     <CheckCircle2 size={18} />
-                    Usar valor sugerido ({formatPoints(Math.round(suggestedObjValue * 100) / 100)}{' '}
-                    por objetiva)
+                    Fechar nota total ({objectivePercent}% + {discursivePercent}%)
                   </button>
                   <p className="mt-2 text-sm text-navy-600">
                     Se preferir manter os valores atuais, pode salvar assim mesmo — a decisão é sua.
@@ -954,9 +1225,9 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           ) : (
             <p className="mt-2 text-base text-navy-700">
               {numObj > 0
-                ? 'Prova só com questões objetivas: a regra 50/50 não se aplica. O valor de cada objetiva é o que você definir acima.'
+                ? `Prova só com objetivas: ${numObj} questões somando ${formatPoints(objectiveTotal)} de ${formatPoints(maxScore)}.`
                 : numDis > 0
-                  ? 'Prova só com questões discursivas: a regra 50/50 não se aplica. O valor de cada discursiva é o que você definir acima.'
+                  ? `Prova só com discursivas: ${numDis} questões somando ${formatPoints(discursiveTotal)} de ${formatPoints(maxScore)}.`
                   : 'Defina quantas questões objetivas e discursivas a prova terá para ver os valores.'}
             </p>
           )}
@@ -1036,7 +1307,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
             {tableExists ? 'Regenerar tabela de questões' : 'Gerar tabela de questões'}
           </button>
           {tableExists && (
-            <button type="button" onClick={applyBatchToTable} className="btn-secondary">
+            <button type="button" onClick={() => applyBatchToTable()} className="btn-secondary">
               <ListChecks size={18} />
               Aplicar valores em lote à tabela
             </button>
@@ -1044,22 +1315,22 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           {tableExists && (
             <button
               type="button"
-              onClick={distributeMaxScore}
+              onClick={() => distributeMaxScore()}
               className="btn-secondary"
               title={
                 hasBothTypes
-                  ? 'Metade da nota máxima para as objetivas e metade para as discursivas, fechando a soma exata'
-                  : 'Divide a nota máxima igualmente entre as questões, fechando a soma exata'
+                  ? `Objetivas ${objectivePercent}% e discursivas ${discursivePercent}% da nota total, em valores inteiros fechando a soma exata`
+                  : 'Divide a nota total igualmente entre as questões, em valores inteiros fechando a soma exata'
               }
             >
               <CheckCircle2 size={18} />
-              {hasBothTypes ? 'Fechar nota máxima em 50/50' : 'Distribuir nota máxima'}
+              {hasBothTypes ? `Fechar nota total (${objectivePercent}% + ${discursivePercent}%)` : 'Distribuir nota total'}
             </button>
           )}
           {tableExists && (
             <span className="text-sm text-navy-400">
               {questionItems.length} questão(ões) na tabela. Mudar o valor de uma objetiva
-              recalcula as discursivas na regra 50/50.
+              recalcula as discursivas na proporção escolhida, sempre em valores inteiros.
             </span>
           )}
         </div>
@@ -1103,7 +1374,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
                       <td className="px-3 py-2">
                         <input
                           type="text"
-                          inputMode="decimal"
+                          inputMode="numeric"
                           value={q.score}
                           onChange={(e) =>
                             updateQuestionItem(q.index, 'score', e.target.value)
@@ -1137,7 +1408,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
                         scoreMatches ? 'text-teal-700' : 'text-red-600'
                       }`}
                     >
-                      {totalScore.toFixed(2)}
+                      {formatPoints(totalScore)}
                     </td>
                     <td className="px-3 py-2.5 text-xs text-navy-400">
                       F: {tableDifficultyCounts.facil} / M: {tableDifficultyCounts.intermediaria} / D: {tableDifficultyCounts.avancada}
@@ -1226,13 +1497,13 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
                     scoreMatches ? 'text-teal-700' : 'text-red-600'
                   }`}
                 >
-                  {totalScore.toFixed(2)}
+                  {formatPoints(totalScore)}
                 </span>
               </div>
               <div>
-                <span className="text-navy-400">Nota máxima:</span>{' '}
+                <span className="text-navy-400">Nota total:</span>{' '}
                 <span className="font-display text-lg font-bold text-navy-900">
-                  {maxScore.toFixed(2)}
+                  {formatPoints(maxScore)}
                 </span>
               </div>
               <div>
@@ -1243,7 +1514,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
                   }`}
                 >
                   {scoreDifference > 0 ? '+' : ''}
-                  {scoreDifference.toFixed(2)}
+                  {formatPoints(scoreDifference)}
                 </span>
               </div>
             </div>
@@ -1388,6 +1659,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           )}
         </div>
       )}
+      </div>
     </div>
   );
 }

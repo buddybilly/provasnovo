@@ -3151,13 +3151,13 @@ export function QuestionGenerationPanel({
                   </>
                 )}
                 <label className="mt-3 block text-xs font-medium text-navy-500">
-                  Nota (pontos)
+                  Nota (pontos inteiros)
                   <input
                     type="number"
                     min={0}
-                    step="0.5"
+                    step="1"
                     value={q.score}
-                    onChange={(e) => updateReceived(q.index, { score: e.target.value })}
+                    onChange={(e) => updateReceived(q.index, { score: e.target.value.replace(/\D/g, '') })}
                     className="input-field mt-1 w-32"
                   />
                 </label>
@@ -3219,13 +3219,13 @@ export function QuestionGenerationPanel({
           </label>
           <div className="mt-2 grid gap-3 sm:grid-cols-2">
             <label className="block text-xs font-medium text-navy-500">
-              Nota (pontos)
+              Nota (pontos inteiros)
               <input
                 type="number"
                 min={0}
-                step="0.5"
+                step="1"
                 value={recvDiscScore}
-                onChange={(e) => setRecvDiscScore(e.target.value)}
+                onChange={(e) => setRecvDiscScore(e.target.value.replace(/\D/g, ''))}
                 className="input-field mt-1 w-full"
               />
             </label>
@@ -3557,9 +3557,9 @@ export function QuestionGenerationPanel({
                       <input
                         type="number"
                         min={0}
-                        step="0.5"
+                        step="1"
                         value={m.score}
-                        onChange={(e) => updateManual(m.key, { score: e.target.value })}
+                        onChange={(e) => updateManual(m.key, { score: e.target.value.replace(/\D/g, '') })}
                         className="input-field"
                       />
                     </div>
