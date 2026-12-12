@@ -101,7 +101,7 @@ export function CreationSteps({ current, onGoIdentification, onGoConfig, counter
         {current === 1 &&
           'Preencha os dados da prova e a nota total. Depois toque no botão verde no fim da tela.'}
         {current === 2 &&
-          'Defina quantidades, nota total e valores inteiros. Discursivas: 50% ou 60% da nota. Depois salve e vá para as questões.'}
+          'Defina quantidades, nota total e valores inteiros. Regra geral: objetivas 40% + discursivas 60%, com duas composições de valores redondos. Depois salve e vá para as questões.'}
         {current === 3 &&
           'Insira as questões que você já tem, complemente o que faltar e, no fim, salve e entregue.'}
       </p>

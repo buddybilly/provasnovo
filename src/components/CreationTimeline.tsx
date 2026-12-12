@@ -13,7 +13,7 @@ const TIMELINE_STEPS = [
   {
     title: 'Configuração e valores',
     description:
-      'Quantas objetivas e discursivas, nota total e valores inteiros: discursivas 50% ou 60% da nota.',
+      'Quantas objetivas e discursivas, nota total e valores inteiros: regra geral objetivas 40% + discursivas 60%, valores redondos.',
   },
   {
     title: 'Inserir as questões que você já tem',

@@ -16,7 +16,13 @@ import {
 import type { Discipline, Institution, ClassRoom, Exam, Profile, ExamProfessor } from '@/types/database';
 import type { NavKey } from '@/components/Sidebar';
 import { CreationSteps } from '@/components/CreationSteps';
-import { formatPoints, parseIntegerScoreInput } from '@/lib/score-distribution';
+import {
+  compositionSuggestions,
+  formatPoints,
+  parseIntegerScoreInput,
+  type CompositionSuggestion,
+} from '@/lib/score-distribution';
+import { CompositionSuggestions } from '@/components/CompositionSuggestions';
 
 type Props = {
   examId?: string | null;
@@ -43,6 +49,8 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [existingExam, setExistingExam] = useState<Exam | null>(null);
+  // Composição 40/60 escolhida aqui (Opção A/B); aplicada no passo 2.
+  const [chosenComposition, setChosenComposition] = useState<CompositionSuggestion | null>(null);
 
   const isEditing = !!examId;
   // Avaliação já entregue/aplicada/corrigida: editar a identificação
@@ -236,6 +244,19 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
 
     setSubmitting(true);
 
+    const rememberComposition = (examIdToSave: string) => {
+      try {
+        if (chosenComposition) {
+          localStorage.setItem(
+            `odonto_composicao_sugerida_${examIdToSave}`,
+            JSON.stringify(chosenComposition),
+          );
+        }
+      } catch {
+        // Sem localStorage: a escolha pode ser refeita no passo 2.
+      }
+    };
+
     const payload = {
       name: form.name.trim(),
       discipline_id: form.discipline_id || null,
@@ -273,7 +294,10 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
         // Entregue/aplicada: volta para a lista sem passar pela
         // configuração — status e questões ficam exatamente como estão.
         if (isDeliveredLike) onNavigate('avaliacoes');
-        else onExamSaved(data.id);
+        else {
+          rememberComposition(data.id);
+          onExamSaved(data.id);
+        }
       }
     } else {
       const { data, error: insertError } = await supabase
@@ -296,6 +320,7 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
           setSubmitting(false);
           return;
         }
+        rememberComposition(data.id);
         onExamSaved(data.id);
       }
     }
@@ -610,6 +635,7 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
               value={form.max_score}
               onChange={(e) => {
                 setForm({ ...form, max_score: e.target.value.replace(/\D/g, '') });
+                setChosenComposition(null);
                 setFieldErrors((p) => ({ ...p, max_score: '' }));
               }}
               className={`input-field text-lg font-bold ${fieldErrors.max_score ? 'border-red-400 focus:border-red-400 focus:ring-red-400/20' : ''}`}
@@ -629,6 +655,7 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
                     type="button"
                     onClick={() => {
                       setForm({ ...form, max_score: String(v) });
+                      setChosenComposition(null);
                       setFieldErrors((p) => ({ ...p, max_score: '' }));
                     }}
                     className={`rounded-lg border-2 px-4 py-2 text-base font-semibold transition-colors ${
@@ -642,13 +669,37 @@ export function CreateExamPage({ examId, isFinalExam, onNavigate, onExamSaved, o
                 ))}
             </div>
             <p className="mt-2 text-sm text-navy-500">
-              Selecione um valor ou insira o seu. No passo 2 você define quantas objetivas e
-              discursivas e se as discursivas valem 50% ou 60% da nota — sempre em valores
-              inteiros, sem valor quebrado.
+              Selecione um valor ou insira o seu. Regra geral: objetivas 40% + discursivas 60%
+              da nota, sempre em valores inteiros e redondos, sem valor quebrado.
             </p>
             {fieldErrors.max_score && <p className="mt-1 text-xs text-red-600">{fieldErrors.max_score}</p>}
           </div>
         </div>
+
+        {/* Duas composições 40/60 com valores redondos para a nota total */}
+        {!isDeliveredLike &&
+          (() => {
+            const total = parseIntegerScoreInput(form.max_score) ?? 0;
+            return (
+              <CompositionSuggestions
+                maxScore={total}
+                suggestions={compositionSuggestions(total, 60)}
+                isSelected={(s) =>
+                  chosenComposition !== null &&
+                  chosenComposition.numObjective === s.numObjective &&
+                  chosenComposition.numDiscursive === s.numDiscursive &&
+                  chosenComposition.total === s.total
+                }
+                onSelect={(s) => setChosenComposition(s)}
+              />
+            );
+          })()}
+        {chosenComposition && !isDeliveredLike && (
+          <p className="mt-2 text-sm font-semibold text-teal-700">
+            Composição escolhida — ela já vem aplicada no passo 2 (configuração), onde você
+            pode ajustar quantidades e valores.
+          </p>
+        )}
 
         <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-end">
           {isEditing && (

@@ -20,9 +20,12 @@ import type { NavKey } from '@/components/Sidebar';
 import { QuestionGenerationPanel } from '@/components/QuestionGenerationPanel';
 import { QuestionBankAssembly } from '@/components/QuestionBankAssembly';
 import { CreationSteps } from '@/components/CreationSteps';
+import { CompositionSuggestions } from '@/components/CompositionSuggestions';
 import { sortQuestionsByMethodology } from '@/lib/question-order';
 import {
   blockTotals,
+  compositionSuggestions,
+  DEFAULT_DISCURSIVE_PERCENT,
   discursiveScoresForObjectiveTotal,
   discursiveTotalForObjectiveTotal,
   formatPoints,
@@ -32,6 +35,7 @@ import {
   splitIntegerTotal,
   suggestedDiscursiveValue,
   suggestedObjectiveValue,
+  type CompositionSuggestion,
   type DiscursivePercent,
 } from '@/lib/score-distribution';
 
@@ -122,8 +126,10 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   const [genMode, setGenMode] = useState<'ia' | 'banco'>('ia');
   // Se o professor preencheu o valor da objetiva em lote, ele vale ao gerar a tabela.
   const [scoreObjTouched, setScoreObjTouched] = useState(false);
-  // Percentual das discursivas na nota total: 50% (padrão) ou 60%.
-  const [discursivePercent, setDiscursivePercent] = useState<DiscursivePercent>(50);
+  // Regra geral: discursivas 60% (padrão novo) ou 50% (alternativa).
+  // Avaliação existente abre no percentual que ela já usa (ver loadData).
+  const [discursivePercent, setDiscursivePercent] =
+    useState<DiscursivePercent>(DEFAULT_DISCURSIVE_PERCENT);
   // Nota total editável também nesta tela (selecionar ou inserir).
   const [maxScoreInput, setMaxScoreInput] = useState('');
   // Aviso quando ele tenta digitar valor quebrado (não aceitamos).
@@ -185,17 +191,25 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           num_hard: String(cfg.num_hard ?? 0),
           contents: cfg.contents ?? [],
         });
-        // Percentual já usado nesta avaliação: se as discursivas somam
-        // ~60% da nota, abre em 60%; senão, 50% (padrão).
+        // Percentual já usado nesta avaliação (não quebra o que existe):
+        // se as discursivas somam ~50% da nota, abre em 50%; ~60%, em 60%.
         {
           const items = Array.isArray(cfg.question_items) ? (cfg.question_items as QuestionItem[]) : [];
           const sumType = (type: string) =>
             items.filter((q) => q.type === type).reduce((s, q) => s + (parseFloat(q.score) || 0), 0);
-          const disTotal = sumType('discursiva');
-          const objTotal = sumType('objetiva');
+          let disTotal = sumType('discursiva');
+          let objTotal = sumType('objetiva');
+          if (disTotal === 0 || objTotal === 0) {
+            objTotal =
+              Number(cfg.num_objective ?? 0) *
+              Number(cfg.score_objective ?? cfg.question_score ?? 0);
+            disTotal =
+              Number(cfg.num_discursive ?? 0) *
+              Number(cfg.score_discursive ?? cfg.question_score ?? 0);
+          }
           if (disTotal > 0 && objTotal > 0) {
             const ratio = disTotal / (disTotal + objTotal);
-            setDiscursivePercent(Math.abs(ratio - 0.6) < Math.abs(ratio - 0.5) ? 60 : 50);
+            setDiscursivePercent(Math.abs(ratio - 0.6) <= Math.abs(ratio - 0.5) ? 60 : 50);
           }
         }
         if (cfg.question_items && Array.isArray(cfg.question_items) && cfg.question_items.length > 0) {
@@ -211,6 +225,56 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
               Number(cfg.score_discursive ?? cfg.question_score ?? 1),
             ),
           );
+        }
+      }
+
+      // Composição escolhida na criação (Opção A/B) e ainda sem
+      // configuração salva: aplica quantidades, valores e tabela.
+      if (!configData) {
+        try {
+          const raw = localStorage.getItem(`odonto_composicao_sugerida_${examId}`);
+          if (raw) {
+            const s = JSON.parse(raw) as CompositionSuggestion;
+            if (s.total === Math.round(Number(examRecord.max_score) || 0)) {
+              const totalQ = s.numObjective + s.numDiscursive;
+              const easy = Math.round(totalQ / 3);
+              const hard = Math.round(totalQ / 3);
+              setDiscursivePercent(60);
+              setScoreObjTouched(true);
+              setForm((prev) => ({
+                ...prev,
+                num_objective: String(s.numObjective),
+                num_discursive: String(s.numDiscursive),
+                score_objective: String(s.objectiveValue),
+                score_discursive: String(s.discursiveValue),
+                num_easy: String(easy),
+                num_medium: String(totalQ - easy - hard),
+                num_hard: String(hard),
+              }));
+              setQuestionItems([
+                ...s.objectiveScores.map((score, i) => ({
+                  index: i + 1,
+                  type: 'objetiva' as const,
+                  score,
+                  difficulty: assignDifficulty(i, easy, totalQ - easy - hard, hard),
+                })),
+                ...s.discursiveScores.map((score, i) => ({
+                  index: s.numObjective + i + 1,
+                  type: 'discursiva' as const,
+                  score,
+                  difficulty: assignDifficulty(
+                    s.numObjective + i,
+                    easy,
+                    totalQ - easy - hard,
+                    hard,
+                  ),
+                })),
+              ]);
+            }
+            localStorage.removeItem(`odonto_composicao_sugerida_${examId}`);
+          }
+        } catch {
+          // Sem composição guardada: segue o fluxo normal.
         }
       }
 
@@ -250,8 +314,8 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
   const numHard = parseInt(form.num_hard, 10) || 0;
 
   /**
-   * REGRA DE VALORES (2026-12-12): discursivas = 50% ou 60% da nota
-   * total (selecionável; padrão 50%), objetivas = o restante. Todos os
+   * REGRA GERAL DE VALORES (2026-12-12): objetivas = 40% e discursivas
+   * = 60% da nota total (50/50 é alternativa secundária). Todos os
    * valores são INTEIROS — divisão não exata distribui +1 ponto nas
    * primeiras questões do bloco, somando exatamente o total.
    * O professor pode selecionar ou inserir: nota total, valor de cada
@@ -417,7 +481,79 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
     );
   }
 
-  /** Troca 50% ⇄ 60% e recalcula os valores na hora. */
+  // Duas composições 40/60 com valores redondos para a nota total atual.
+  const suggestions = compositionSuggestions(maxScore, 60);
+
+  function isSuggestionApplied(s: CompositionSuggestion): boolean {
+    return (
+      discursivePercent === 60 &&
+      numObj === s.numObjective &&
+      numDis === s.numDiscursive &&
+      Math.round(objectiveTotal) === s.objectiveTotal &&
+      Math.round(discursiveTotal) === s.discursiveTotal
+    );
+  }
+
+  /**
+   * Toque numa composição sugerida: preenche quantidades e valores
+   * (40/60, redondos, cravando na nota total) e monta a tabela.
+   * Depois disso os valores continuam abertos para selecionar/inserir.
+   */
+  function applyComposition(s: CompositionSuggestion, index: number) {
+    const totalQ = s.numObjective + s.numDiscursive;
+    // Dificuldades: mantém a proporção atual; sem proporção, divide em terços.
+    const oldTotal = numEasy + numMedium + numHard;
+    let easy: number;
+    let medium: number;
+    let hard: number;
+    if (oldTotal > 0) {
+      easy = Math.round((numEasy / oldTotal) * totalQ);
+      hard = Math.round((numHard / oldTotal) * totalQ);
+      medium = totalQ - easy - hard;
+      if (medium < 0) {
+        medium = 0;
+        easy = Math.min(easy, totalQ);
+        hard = totalQ - easy;
+      }
+    } else {
+      easy = Math.round(totalQ / 3);
+      hard = Math.round(totalQ / 3);
+      medium = totalQ - easy - hard;
+    }
+    setDiscursivePercent(60);
+    setScoreObjTouched(true);
+    setValueNotice(null);
+    setFieldErrors({});
+    setForm((prev) => ({
+      ...prev,
+      num_objective: String(s.numObjective),
+      num_discursive: String(s.numDiscursive),
+      score_objective: String(s.objectiveValue),
+      score_discursive: String(s.discursiveValue),
+      num_easy: String(easy),
+      num_medium: String(medium),
+      num_hard: String(hard),
+    }));
+    setQuestionItems([
+      ...s.objectiveScores.map((score, i) => ({
+        index: i + 1,
+        type: 'objetiva' as const,
+        score,
+        difficulty: assignDifficulty(i, easy, medium, hard),
+      })),
+      ...s.discursiveScores.map((score, i) => ({
+        index: s.numObjective + i + 1,
+        type: 'discursiva' as const,
+        score,
+        difficulty: assignDifficulty(s.numObjective + i, easy, medium, hard),
+      })),
+    ]);
+    setSuccess(
+      `Opção ${index === 0 ? 'A' : 'B'} aplicada: ${s.numObjective} objetivas × ${formatPoints(s.objectiveValue)} + ${s.numDiscursive} discursivas × ${formatPoints(s.discursiveValue)} = ${formatPoints(s.total)}. Confira abaixo e salve.`,
+    );
+  }
+
+  /** Troca 60% ⇄ 50% e recalcula os valores na hora. */
   function changeDiscursivePercent(percent: DiscursivePercent) {
     setDiscursivePercent(percent);
     setValueNotice(null);
@@ -678,7 +814,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
         ? normalizeQuestionItems(questionItems.map((q) => ({ ...q, score: q.score })))
         : (() => {
             // Sem tabela: monta os itens já na regra de valores. Prova
-            // mista = 50/50 a partir do valor de cada objetiva (o que ele
+            // mista segue o percentual escolhido (regra geral 40/60) a partir do valor de cada objetiva (o que ele
             // atribuiu, ou o sugerido que fecha a nota máxima); prova de
             // um tipo só divide a nota máxima igualmente.
             const items: QuestionItem[] = [];
@@ -920,6 +1056,14 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           questões são recalculados abaixo, sempre em números inteiros.
         </p>
 
+        {/* Duas composições 40/60 com valores redondos para esta nota total */}
+        <CompositionSuggestions
+          maxScore={maxScore}
+          suggestions={suggestions}
+          isSelected={isSuggestionApplied}
+          onSelect={applyComposition}
+        />
+
         {/* Quantidade de questões */}
         <h2 className="mb-4 font-display text-lg font-semibold text-navy-900">
           Quantidade de questões
@@ -974,7 +1118,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
           </div>
         </div>
 
-        {/* Valores abertos: selecionar ou inserir; discursivas 50% ou 60% */}
+        {/* Valores abertos: selecionar ou inserir; regra geral 40/60 */}
         <h2 className="mb-4 mt-8 font-display text-lg font-semibold text-navy-900">
           Valores das questões
           <span className="ml-2 text-sm font-normal text-navy-400">
@@ -1003,9 +1147,14 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
 
         {/* Percentual das discursivas */}
         <div className="mb-5">
-          <p className="label-field">Quanto as discursivas valem da nota total?</p>
+          <p className="label-field">
+            Quanto as discursivas valem da nota total?
+            <span className="ml-2 text-sm font-normal text-navy-400">
+              (regra geral: objetivas 40% + discursivas 60%)
+            </span>
+          </p>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            {([50, 60] as DiscursivePercent[]).map((pct) => (
+            {([60, 50] as DiscursivePercent[]).map((pct) => (
               <button
                 key={pct}
                 type="button"
@@ -1019,6 +1168,7 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
               >
                 <span className="font-display text-xl font-bold text-navy-900">
                   Discursivas {pct}%
+                  {pct === 60 ? ' — regra geral' : ' — alternativa'}
                 </span>
                 <span className="mt-1 block text-base text-navy-600">
                   Objetivas {100 - pct}% · Discursivas {pct}% da nota total
