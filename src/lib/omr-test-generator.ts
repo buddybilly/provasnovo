@@ -327,8 +327,20 @@ export function generateTestCard(
   // borda da folha — não toca os marcadores nem as bolhas).
   if (variant === 'celular') {
     ctx.strokeStyle = '#000';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(MM_TO_PX(11), MM_TO_PX(11), PAGE_W - 2 * MM_TO_PX(11), PAGE_H - 2 * MM_TO_PX(11));
+    // Sem moldura da página na v3.1 (cruzava a do quadro).
+    // Moldura do quadro de respostas v3.1 (omr-layout.ts: gridFrame) —
+    // borda externa 6/82 → 200/233mm, traço 2,2mm, + versão visível.
+    const gf = layout.gridFrame;
+    if (gf) {
+      ctx.lineWidth = MM_TO_PX(gf.thicknessMm);
+      ctx.strokeRect(
+        MM_TO_PX(gf.leftMm + gf.thicknessMm / 2),
+        MM_TO_PX(gf.topMm + gf.thicknessMm / 2),
+        MM_TO_PX(gf.rightMm - gf.leftMm - gf.thicknessMm),
+        MM_TO_PX(gf.bottomMm - gf.topMm - gf.thicknessMm),
+      );
+      drawText(ctx, 'FOLHA v3.1', MM_TO_PX(6), MM_TO_PX(239), `bold ${MM_TO_PX(5.5)}px Arial`);
+    }
   }
 
   // Corner markers

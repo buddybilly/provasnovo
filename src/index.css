@@ -327,6 +327,34 @@
   pointer-events: none;
   z-index: 1;
 }
+/* Moldura do QUADRO DE RESPOSTAS (v3.1): retângulo preto grosso ao
+   redor da grade — alvo primário de alinhamento do leitor, visível
+   mesmo com as bordas da folha cortadas na foto. Borda externa em
+   6/82 → 200/233mm, traço de 2,2mm (omr-layout.ts: gridFrame).
+   box-sizing border-box faz width/height serem a borda externa. */
+.omr-m-grid-frame {
+  position: absolute;
+  left: 6mm;
+  top: 82mm;
+  width: 194mm;
+  height: 151mm;
+  border: 2.2mm solid #000;
+  box-sizing: border-box;
+  pointer-events: none;
+  z-index: 2;
+}
+/* Versão visível da folha, logo abaixo da moldura do quadro — grande
+   o bastante para distinguir a v3.1 de folhas antigas na mão. */
+.omr-m-version {
+  position: absolute;
+  left: 6mm;
+  top: 234.5mm;
+  font-size: 16px;
+  font-weight: bold;
+  letter-spacing: 1px;
+  color: #000;
+  z-index: 2;
+}
 .omr-m-head {
   height: 74mm;
   overflow: hidden;

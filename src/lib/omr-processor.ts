@@ -79,6 +79,8 @@ export type OmrResult = {
   /** Variante da folha usada na leitura ('oficial' v2.0 ou 'celular' v3.0). */
   sheetVariant: OmrSheetVariant | null;
   cornerMarkers: CornerMarkers;
+  /** Método/qualidade do alinhamento (moldura do quadro v3.1, marcadores, nenhum). */
+  alignment?: { method: string; quality: number | null } | null;
   answers: OmrAnswer[];
   annotatedCanvas: HTMLCanvasElement | null;
   error: string | null;

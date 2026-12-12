@@ -86,6 +86,316 @@ function dist(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
+// ─── Moldura do QUADRO DE RESPOSTAS (folha v3.1) ─────────────────────────────
+// Retângulo preto grosso (2,2mm) ao redor da grade de bolhas, borda
+// externa em 6/82 → 200/233mm da folha A4 (194 × 151mm, proporção
+// 1,285). É o alvo PRIMÁRIO de alinhamento: fica colado nas bolhas e
+// continua no quadro quando os marcadores de canto da página são
+// cortados pela câmera — a causa das leituras desalinhadas de
+// 2026-12-12 (9–6 brancos na folha de teste). Assinatura de detecção:
+// contorno externo de 4 vértices com UM furo interno (o miolo branco
+// da moldura) de ~95% da área — nenhum outro retângulo da folha
+// (moldura da página em retrato, grade de tabelas cheia de células,
+// caixa de identificação, QR) tem essa assinatura em paisagem.
+const GRID_FRAME_MM = { left: 6, top: 82, right: 200, bottom: 233 };
+const GRID_FRAME_ASPECT = (GRID_FRAME_MM.right - GRID_FRAME_MM.left) / (GRID_FRAME_MM.bottom - GRID_FRAME_MM.top);
+
+function approxQuad(cv, contour) {
+  const peri = cv.arcLength(contour, true);
+  for (const eps of [0.02, 0.01, 0.005]) {
+    const approx = new cv.Mat();
+    cv.approxPolyDP(contour, approx, eps * peri, true);
+    let pts = null;
+    if (approx.rows === 4) {
+      pts = [];
+      for (let i = 0; i < 4; i++) pts.push({ x: approx.data32S[i * 2], y: approx.data32S[i * 2 + 1] });
+    }
+    approx.delete();
+    if (pts) return pts;
+  }
+  // Folha girada: retângulo mínimo rotacionado do contorno.
+  try {
+    const rect = cv.minAreaRect(contour);
+    const box = cv.RotatedRect.points(rect);
+    if (box && box.length === 4) return box.map((p) => ({ x: p.x, y: p.y }));
+  } catch (e) { /* sem retângulo — candidato descartado */ }
+  return null;
+}
+
+function findGridFrame(cv, gray, imgW, imgH) {
+  // Binarização INVERTIDA própria: o findContours trata pixel != 0
+  // como primeiro plano, então com o Otsu normal ele enxerga o papel
+  // branco e a moldura preta vira só um furo sem contorno próprio.
+  // Invertendo, o preto (moldura) é o objeto e o miolo branco é o
+  // furo filho — a assinatura procurada.
+  const binaryInv = new cv.Mat();
+  cv.threshold(gray, binaryInv, 0, 255, cv.THRESH_BINARY_INV + cv.THRESH_OTSU);
+  const contours = new cv.MatVector();
+  const hierarchy = new cv.Mat();
+  cv.findContours(binaryInv, contours, hierarchy, cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE);
+  binaryInv.delete();
+  const imgArea = imgW * imgH;
+  let best = null;
+  for (let i = 0; i < contours.size(); i++) {
+    const contour = contours.get(i);
+    const area = Math.abs(cv.contourArea(contour));
+    // A moldura ocupa boa parte do quadro mesmo com a folha a 55% da
+    // foto; acima de 92% seria a borda da própria imagem/folha.
+    if (area < imgArea * 0.06 || area > imgArea * 0.92) { contour.delete(); continue; }
+    const childIdx = hierarchy.data32S[i * 4 + 2];
+    if (childIdx < 0) { contour.delete(); continue; }
+    const child = contours.get(childIdx);
+    const childArea = Math.abs(cv.contourArea(child));
+    const holeRatio = childArea / Math.max(1, area);
+    child.delete();
+    // Furo interno ~95% da área externa (traço de 2,2mm em 194mm).
+    if (holeRatio < 0.88 || holeRatio > 0.978) { contour.delete(); continue; }
+    const quad = approxQuad(cv, contour);
+    contour.delete();
+    if (!quad) continue;
+    const ordered = orderCorners(quad);
+    const w = (dist(ordered.tr, ordered.tl) + dist(ordered.br, ordered.bl)) / 2;
+    const h = (dist(ordered.bl, ordered.tl) + dist(ordered.br, ordered.tr)) / 2;
+    if (h <= 0) continue;
+    const aspect = w / h;
+    if (aspect < 1.1 || aspect > 1.5) continue;
+    const score = area * (1 - Math.abs(aspect - GRID_FRAME_ASPECT));
+    if (!best || score > best.score) best = { corners: ordered, area, aspect, holeRatio, score };
+  }
+  contours.delete(); hierarchy.delete();
+  return best;
+}
+
+// Reconstrução da moldura por LINHAS quando o retângulo está cortado
+// pela foto (corte de 6–10% das bordas apaga as barras laterais da
+// moldura, que ficam a 6mm da borda da folha). As barras horizontais
+// longas (194mm) sobrevivem ao corte lateral; com as duas barras e a
+// proporção conhecida da moldura (1,285), os cantos são reconstruídos
+// mesmo fora do quadro, e a qualidade do alinhamento valida. Devolve
+// lista de candidatos a cantos {tl,tr,br,bl}.
+function findGridFrameLineCandidates(cv, gray, imgW, imgH) {
+  // Reduz para ~800px de largura: Hough em resolução cheia de vídeo
+  // (1600px) com a grade inteira de bordas é lento demais no celular.
+  const scaleDown = Math.min(1, 800 / imgW);
+  const small = new cv.Mat();
+  cv.resize(gray, small, { width: Math.round(imgW * scaleDown), height: Math.round(imgH * scaleDown) });
+  cv.GaussianBlur(small, small, { width: 5, height: 5 }, 0);
+  const edges = new cv.Mat();
+  cv.Canny(small, edges, 50, 150);
+  const lines = new cv.Mat();
+  cv.HoughLinesP(edges, lines, 1, Math.PI / 180,
+    Math.round(Math.min(imgW, imgH) * scaleDown * 0.25),
+    Math.round(imgW * scaleDown * 0.3), Math.round(imgW * scaleDown * 0.03));
+  edges.delete(); small.delete();
+  const horiz = [], vert = [];
+  for (let i = 0; i < lines.rows; i++) {
+    const x1 = lines.data32S[i * 4] / scaleDown, y1 = lines.data32S[i * 4 + 1] / scaleDown;
+    const x2 = lines.data32S[i * 4 + 2] / scaleDown, y2 = lines.data32S[i * 4 + 3] / scaleDown;
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    const ang = Math.abs(Math.atan2(y2 - y1, x2 - x1)) * 180 / Math.PI;
+    if (ang < 14 || ang > 166) horiz.push({ x1, y1, x2, y2, len, mid: (y1 + y2) / 2 });
+    else if (ang > 76 && ang < 104) vert.push({ x1, y1, x2, y2, len, mid: (x1 + x2) / 2 });
+  }
+  lines.delete();
+
+  function clusters(segs, tol) {
+    const sorted = segs.slice().sort((a, b) => a.mid - b.mid);
+    const out = [];
+    for (const s of sorted) {
+      const last = out[out.length - 1];
+      if (last && Math.abs(s.mid - last.mid) <= tol) {
+        last.segs.push(s);
+        last.total += s.len;
+        last.mid = last.segs.reduce((a, q) => a + q.mid * q.len, 0) / last.total;
+      } else out.push({ segs: [s], total: s.len, mid: s.mid });
+    }
+    return out;
+  }
+  // Ajuste de reta ponderado: horizontal y=a·x+b; vertical x=a·y+b.
+  function fitH(cluster) {
+    let sw = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const s of cluster.segs) for (const [x, y] of [[s.x1, s.y1], [s.x2, s.y2]]) {
+      sw += s.len; sx += s.len * x; sy += s.len * y; sxx += s.len * x * x; sxy += s.len * x * y;
+    }
+    const den = sw * sxx - sx * sx;
+    const a = den ? (sw * sxy - sx * sy) / den : 0;
+    return { a, b: (sy - a * sx) / sw };
+  }
+  function fitV(cluster) {
+    let sw = 0, sx = 0, sy = 0, syy = 0, sxy = 0;
+    for (const s of cluster.segs) for (const [x, y] of [[s.x1, s.y1], [s.x2, s.y2]]) {
+      sw += s.len; sx += s.len * x; sy += s.len * y; syy += s.len * y * y; sxy += s.len * x * y;
+    }
+    const den = sw * syy - sy * sy;
+    const a = den ? (sw * sxy - sx * sy) / den : 0;
+    return { a, b: (sx - a * sy) / sw };
+  }
+  const intersect = (h, v) => {
+    // y = h.a·x + h.b ; x = v.a·y + v.b
+    const y = (h.a * v.b + h.b) / (1 - h.a * v.a);
+    return { x: v.a * y + v.b, y };
+  };
+
+  // Pontuação por EXTENSÃO (span), não soma de segmentos: o Hough
+  // devolve muitos segmentos colineares duplicados e a soma inflava
+  // linhas do cabeçalho acima das barras da moldura.
+  const spanH = (c) => Math.max(...c.segs.map((q) => Math.max(q.x1, q.x2))) - Math.min(...c.segs.map((q) => Math.min(q.x1, q.x2)));
+  const spanV = (c) => Math.max(...c.segs.map((q) => Math.max(q.y1, q.y2))) - Math.min(...c.segs.map((q) => Math.min(q.y1, q.y2)));
+  const hClusters = clusters(horiz, imgH * 0.03).map((c) => ({ ...c, total: spanH(c) })).filter((c) => c.total > imgW * 0.55);
+  const vClusters = clusters(vert, imgW * 0.03).map((c) => ({ ...c, total: spanV(c) })).filter((c) => c.total > imgH * 0.35);
+  const candidates = [];
+  // As linhas detectadas são as bordas INTERNAS das barras (2,2mm);
+  // expande os cantos do miolo (189,6 × 146,6mm) para a borda externa
+  // (194 × 151mm) em torno do centroide.
+  const expandToOuter = (c) => {
+    const cx = (c.tl.x + c.tr.x + c.br.x + c.bl.x) / 4;
+    const cy = (c.tl.y + c.tr.y + c.br.y + c.bl.y) / 4;
+    const fx = 194 / 189.6, fy = 151 / 146.6;
+    const m = (p) => ({ x: cx + (p.x - cx) * fx, y: cy + (p.y - cy) * fy });
+    return { tl: m(c.tl), tr: m(c.tr), br: m(c.br), bl: m(c.bl) };
+  };
+  // Par mais FORTE (barras da moldura são as linhas mais longas da
+  // folha), não o primeiro/último cluster — cabeçalho e rodapé têm
+  // linhas longas que envenenavam a escolha.
+  function pickPair(list, minSep) {
+    const byStrength = list.slice().sort((a, b) => b.total - a.total);
+    for (const a of byStrength) {
+      const b = byStrength.find((q) => q !== a && Math.abs(q.mid - a.mid) > minSep);
+      if (b) return a.mid < b.mid ? [a, b] : [b, a];
+    }
+    return [null, null];
+  }
+  const [top, bottom] = pickPair(hClusters, imgH * 0.3);
+  const [left, right] = pickPair(vClusters, imgW * 0.4);
+  const hasH = top && bottom && top !== bottom && (bottom.mid - top.mid) > imgH * 0.3;
+  const hasV = left && right && left !== right && (right.mid - left.mid) > imgW * 0.4;
+
+  if (hasH && hasV) {
+    const ht = fitH(top), hb = fitH(bottom), vl = fitV(left), vr = fitV(right);
+    candidates.push(expandToOuter({ tl: intersect(ht, vl), tr: intersect(ht, vr), br: intersect(hb, vr), bl: intersect(hb, vl) }));
+  }
+  // Reconstrução só com barra truncada nas bordas da foto (corte
+  // real). Folha girada inteira também gera linhas longas, mas quem
+  // resolve é o retângulo/marcadores — candidato por linhas nela já
+  // desalinhou a leitura.
+  if (hasH && top.total > imgW * 0.96 && bottom.total > imgW * 0.96) {
+    // Lados cortados: largura pela proporção conhecida, centro varrido.
+    const ht = fitH(top), hb = fitH(bottom);
+    const cx0 = imgW / 2;
+    const heightPx = (hb.a * cx0 + hb.b) - (ht.a * cx0 + ht.b);
+    const widthPx = heightPx * GRID_FRAME_ASPECT;
+    for (const off of [0, -0.02, 0.02, -0.04, 0.04]) {
+      const cx = cx0 + off * imgW;
+      const xl = cx - widthPx / 2, xr = cx + widthPx / 2;
+      candidates.push(expandToOuter({
+        tl: { x: xl, y: ht.a * xl + ht.b }, tr: { x: xr, y: ht.a * xr + ht.b },
+        br: { x: xr, y: hb.a * xr + hb.b }, bl: { x: xl, y: hb.a * xl + hb.b },
+      }));
+    }
+  }
+  if (hasV && !hasH && left.total > imgH * 0.96 && right.total > imgH * 0.96) {
+    const vl = fitV(left), vr = fitV(right);
+    const cy0 = imgH / 2;
+    const widthPx = (vr.a * cy0 + vr.b) - (vl.a * cy0 + vl.b);
+    const heightPx = widthPx / GRID_FRAME_ASPECT;
+    for (const off of [0, -0.04, 0.04, -0.08, 0.08]) {
+      const cy = cy0 + off * imgH;
+      const yt = cy - heightPx / 2, yb = cy + heightPx / 2;
+      candidates.push(expandToOuter({
+        tl: { x: vl.a * yt + vl.b, y: yt }, tr: { x: vr.a * yt + vr.b, y: yt },
+        br: { x: vr.a * yb + vr.b, y: yb }, bl: { x: vl.a * yb + vl.b, y: yb },
+      }));
+    }
+  }
+  return candidates;
+}
+
+// Warp a partir dos cantos da moldura do quadro para a folha A4
+// corrigida (1240×1754), com os cantos da moldura nas suas posições
+// reais em mm — a geometria das bolhas não muda.
+function warpFromGridFrame(cv, srcMat, corners) {
+  const A4_W = 1240, A4_H = 1754;
+  const px = (mm) => (mm / 210) * A4_W;
+  const srcPts = new cv.Mat(4, 1, cv.CV_32FC2);
+  const dstPts = new cv.Mat(4, 1, cv.CV_32FC2);
+  const srcArr = [corners.tl.x, corners.tl.y, corners.tr.x, corners.tr.y, corners.br.x, corners.br.y, corners.bl.x, corners.bl.y];
+  const dstArr = [
+    px(GRID_FRAME_MM.left), px(GRID_FRAME_MM.top),
+    px(GRID_FRAME_MM.right), px(GRID_FRAME_MM.top),
+    px(GRID_FRAME_MM.right), px(GRID_FRAME_MM.bottom),
+    px(GRID_FRAME_MM.left), px(GRID_FRAME_MM.bottom),
+  ];
+  for (let i = 0; i < 8; i++) { srcPts.data32F[i] = srcArr[i]; dstPts.data32F[i] = dstArr[i]; }
+  const M = cv.getPerspectiveTransform(srcPts, dstPts);
+  const dst = new cv.Mat();
+  cv.warpPerspective(srcMat, dst, M, { width: A4_W, height: A4_H });
+  srcPts.delete(); dstPts.delete(); M.delete();
+  const imageData = new ImageData(A4_W, A4_H);
+  for (let i = 0; i < A4_W * A4_H * 4; i++) imageData.data[i] = dst.data[i];
+  dst.delete();
+  return imageData;
+}
+
+// Qualidade do alinhamento: fração das 100 bolhas cujo anel impresso
+// está escuro na posição esperada da folha corrigida (geometria
+// 'celular': grade a 88mm, bolhas 9mm). Alinhamento certo → ~1,0;
+// warp torto → anéis fora do lugar → fração baixa. É a trava que
+// impede entregar nota desalinhada como se fosse leitura válida.
+function alignmentQuality(imageData) {
+  const W = imageData.width, H = imageData.height;
+  const mm = (v) => (v / 210) * W;
+  const data = imageData.data;
+  const bright = (x, y) => {
+    const px = Math.round(x), py = Math.round(y);
+    if (px < 0 || py < 0 || px >= W || py >= H) return 255;
+    const i = (py * W + px) * 4;
+    return (data[i] + data[i + 1] + data[i + 2]) / 3;
+  };
+  let dark = 0, total = 0;
+  for (let col = 0; col < 2; col++) {
+    for (let row = 0; row < 10; row++) {
+      for (let b = 0; b < 5; b++) {
+        const cx = mm(12 + col * (85 + 12) + 15 + b * 14 + 7);
+        const cy = mm(88 + 9 + row * 13 + 6.5);
+        // Tolerante a ~1,5mm de erro residual: procura o anel em
+        // três raios e fica com o mais escuro por direção. O leitor
+        // de bolhas refina o deslocamento depois; esta métrica só
+        // precisa separar "alinhado" de "torto".
+        let sum = 0;
+        for (let k = 0; k < 8; k++) {
+          const a = (k / 8) * Math.PI * 2;
+          sum += Math.min(
+            bright(cx + Math.cos(a) * mm(3.2), cy + Math.sin(a) * mm(3.2)),
+            bright(cx + Math.cos(a) * mm(4.5), cy + Math.sin(a) * mm(4.5)),
+            bright(cx + Math.cos(a) * mm(5.8), cy + Math.sin(a) * mm(5.8)),
+          );
+        }
+        total++;
+        if (sum / 8 < 175) dark++;
+      }
+    }
+  }
+  return total ? dark / total : 0;
+}
+
+// Escuridão média de um retângulo em mm na folha corrigida — decide a
+// orientação 0°/180° da moldura (o QR denso fica no canto superior
+// direito; girada, ele cai no inferior esquerdo).
+function rectDarkness(imageData, x0mm, y0mm, x1mm, y1mm) {
+  const W = imageData.width;
+  const mm = (v) => Math.round((v / 210) * W);
+  const data = imageData.data;
+  let sum = 0, n = 0;
+  for (let y = mm(y0mm); y < mm(y1mm); y += 3) {
+    for (let x = mm(x0mm); x < mm(x1mm); x += 3) {
+      const i = (y * W + x) * 4;
+      sum += 255 - (data[i] + data[i + 1] + data[i + 2]) / 3;
+      n++;
+    }
+  }
+  return n ? sum / n : 0;
+}
+
 // Order 4 points as { tl, tr, br, bl } in photo coordinates.
 // Top = smaller y, left = smaller x.
 function orderCorners(pts) {
@@ -246,6 +556,67 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
   const imgW = srcMat.cols, imgH = srcMat.rows;
   const scale = imgW / 1240;
 
+  // ─── PRIMÁRIO (v3.1): moldura do quadro de respostas ─────────────────────
+  // Se a moldura forte ao redor da grade está visível, ela manda no
+  // alinhamento — mesmo com marcadores de canto fora do quadro. Só
+  // aceita se a qualidade do alinhamento (anéis das bolhas no lugar)
+  // confirmar; senão cai para o caminho dos marcadores.
+  // Tenta alinhar por um conjunto de cantos da moldura (retângulo
+  // inteiro ou reconstruído por linhas), nas duas orientações.
+  // Devolve o resultado pronto ou null se a qualidade não confirmar.
+  const tryFrameCorners = (c, method) => {
+    // Guarda contra cantos degenerados (warp com NaN/extremo trava o WASM).
+    const pts = [c.tl, c.tr, c.br, c.bl];
+    if (!pts.every((p) => isFinite(p.x) && isFinite(p.y) &&
+        p.x > -imgW * 0.4 && p.x < imgW * 1.4 && p.y > -imgH * 0.4 && p.y < imgH * 1.4)) return null;
+    const fw = (dist(c.tr, c.tl) + dist(c.br, c.bl)) / 2;
+    const fh = (dist(c.bl, c.tl) + dist(c.br, c.tr)) / 2;
+    if (fw < imgW * 0.3 || fh < imgH * 0.2 || fw / fh < 1.05 || fw / fh > 1.55) return null;
+    let corrected = warpFromGridFrame(cv, srcMat, c);
+    // Orientação: QR denso no canto superior direito (x 150–196,
+    // y 15–62mm); se ele estiver no canto oposto, folha de cabeça
+    // para baixo — refaz o warp girado (um warp só no caso comum).
+    let use180 = false;
+    if (rectDarkness(corrected, 14, 235, 60, 282) > rectDarkness(corrected, 150, 15, 196, 62)) {
+      use180 = true;
+      corrected = warpFromGridFrame(cv, srcMat, { tl: c.br, tr: c.bl, br: c.tl, bl: c.tr });
+    }
+    const quality = alignmentQuality(corrected);
+    if (quality < 0.75) return { rejectedQuality: quality };
+    return {
+      corners: use180 ? { tl: c.br, tr: c.bl, br: c.tl, bl: c.tr } : c,
+      diagnostics: returnDiagnostics ? { gridFrame: { method, rotation: use180 ? 180 : 0, alignmentQuality: quality.toFixed(3) } } : null,
+      correctedImageData: corrected,
+      alignment: { method, quality },
+    };
+  };
+  const gridFrame = findGridFrame(cv, gray, imgW, imgH);
+  if (gridFrame) {
+    const byQuad = tryFrameCorners(gridFrame.corners, 'grid-frame');
+    if (byQuad && !byQuad.rejectedQuality) {
+      gray.delete(); binary.delete(); contours.delete(); hierarchy.delete();
+      return byQuad;
+    }
+  }
+  // Moldura cortada pela foto: reconstruir pelas barras longas.
+  // Primeiro candidato que confirma, na ordem de proximidade do
+  // centro: escolher o de maior qualidade já caiu num deslocamento
+  // de uma coluna de bolhas (anéis alinhados nas bolhas vizinhas).
+  for (const candidate of findGridFrameLineCandidates(cv, gray, imgW, imgH)) {
+    // Reconstrução por linhas só quando a moldura está CORTADA
+    // (canto fora do quadro). Com a moldura inteira visível mas
+    // girada, o candidato por linhas já desalinhou — quem resolve
+    // esse caso são os marcadores de canto, logo abaixo.
+    const pts = [candidate.tl, candidate.tr, candidate.br, candidate.bl];
+    const cropped = pts.some((p) => p.x < -imgW * 0.01 || p.x > imgW * 1.01 || p.y < -imgH * 0.01 || p.y > imgH * 1.01);
+    if (!cropped) continue;
+    const byLines = tryFrameCorners(candidate, 'grid-frame-lines');
+    if (byLines && !byLines.rejectedQuality) {
+      gray.delete(); binary.delete(); contours.delete(); hierarchy.delete();
+      return byLines;
+    }
+  }
+
   // Proportional thresholds
   const minArea = Math.max(30, Math.round(200 * scale * scale * 0.3));
   const maxArea = Math.round(5000 * scale * scale);
@@ -254,6 +625,16 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
 
   const contourCount = contours.size();
   const candidates = [];
+  // As linhas detectadas são as bordas INTERNAS das barras (2,2mm);
+  // expande os cantos do miolo (189,6 × 146,6mm) para a borda externa
+  // (194 × 151mm) em torno do centroide.
+  const expandToOuter = (c) => {
+    const cx = (c.tl.x + c.tr.x + c.br.x + c.bl.x) / 4;
+    const cy = (c.tl.y + c.tr.y + c.br.y + c.bl.y) / 4;
+    const fx = 194 / 189.6, fy = 151 / 146.6;
+    const m = (p) => ({ x: cx + (p.x - cx) * fx, y: cy + (p.y - cy) * fy });
+    return { tl: m(c.tl), tr: m(c.tr), br: m(c.br), bl: m(c.bl) };
+  };
   const allContours = [];
   const contourAreas = [];
 
@@ -412,7 +793,9 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
       diagnostics.estimatedMarkers = merged.map(function (m) { return !m; });
       diagnostics.estimationNote = 'Marcador(es) não detectado(s) estimado(s) pela geometria A4 a partir dos encontrados (' + mergedFound + '/4)';
     }
-    return tryOrientations(cv, srcMat, estimated, diagnostics, returnDiagnostics, markerMm);
+    const estimatedResult = tryOrientations(cv, srcMat, estimated, diagnostics, returnDiagnostics, markerMm);
+    if (mergedFound < 4) estimatedResult.estimatedMarkers = true;
+    return estimatedResult;
   }
 
   // Sem marcadores suficientes: melhor não corrigir perspectiva do que
@@ -657,7 +1040,7 @@ self.onmessage = function (e) {
     return;
   }
   if (msg.type === 'process') {
-    const { imageData, returnDiagnostics, markerMm } = msg;
+    const { imageData, returnDiagnostics, markerMm, variant } = msg;
     if (cvReady && cvInstance) {
       try {
         const srcMat = cvInstance.matFromImageData(imageData);
@@ -669,8 +1052,28 @@ self.onmessage = function (e) {
         if (cornerMarkers && !correctedImageData) {
           correctedImageData = correctPerspective(cvInstance, srcMat, cornerMarkers, markerMm);
         }
+        // Alinhamento: método + qualidade medida nos anéis das bolhas.
+        // Sem warp ou com qualidade baixa, o chamador REJEITA a leitura
+        // em vez de entregar nota desalinhada (2026-12-12: marcadores
+        // estimados de 2 pontos geravam warp torto sem nenhum aviso, e
+        // a rejeição da tela só olhava um texto de aviso específico).
+        let alignment = result.alignment || null;
+        if (!alignment) {
+          if (cornerMarkers && correctedImageData) {
+            const estimated = !!result.estimatedMarkers;
+            alignment = {
+              method: estimated ? 'corner-markers-estimated' : 'corner-markers',
+              // A qualidade é medida na geometria 'celular'; na folha
+              // oficial ela não se aplica (quality=null, sem rejeição).
+              quality: variant === 'oficial' ? null : alignmentQuality(correctedImageData),
+            };
+          } else {
+            alignment = { method: 'none', quality: 0 };
+          }
+        }
+        if (diagnostics) diagnostics.alignment = alignment;
         srcMat.delete();
-        self.postMessage({ type: 'result', cornerMarkers, correctedImageData, diagnostics }, correctedImageData ? [correctedImageData.data.buffer] : []);
+        self.postMessage({ type: 'result', cornerMarkers, correctedImageData, diagnostics, alignment }, correctedImageData ? [correctedImageData.data.buffer] : []);
       } catch (err) { self.postMessage({ type: 'error', message: 'OpenCV processing failed: ' + err.message }); }
     } else { self.postMessage({ type: 'error', message: 'OpenCV not ready' }); }
     return;

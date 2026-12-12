@@ -81,6 +81,23 @@ export type OmrLayout = {
   markerBarMm: number;
   /** Número de colunas da grade. */
   cols: number;
+  /**
+   * Moldura forte ao redor do QUADRO DE RESPOSTAS (v3.1, ideia do
+   * professor em 2026-12-12): retângulo preto grosso colado na grade.
+   * É o alvo PRIMÁRIO de alinhamento do leitor — continua visível
+   * quando os marcadores de canto da página saem do quadro da câmera
+   * (corte de bordas), que era a causa das leituras desalinhadas.
+   * Coordenadas da borda EXTERNA da moldura, em mm da folha A4.
+   * A grade em si não se move: bolhas nas mesmas posições da v3.0.
+   */
+  gridFrame?: {
+    leftMm: number;
+    topMm: number;
+    rightMm: number;
+    bottomMm: number;
+    /** Espessura do traço da moldura (mm). */
+    thicknessMm: number;
+  };
 };
 
 export const OMR_LAYOUTS: Record<OmrSheetVariant, OmrLayout> = {
@@ -100,7 +117,12 @@ export const OMR_LAYOUTS: Record<OmrSheetVariant, OmrLayout> = {
     cols: 2,
   },
   celular: {
-    version: '3.0',
+    // v3.1 (2026-12-12): mesma geometria de bolhas da v3.0 + moldura
+    // forte ao redor do quadro de respostas (gridFrame abaixo). O QR
+    // continua OP3: (payload curto) — quem identifica a moldura é a
+    // detecção visual, não a versão do QR, então folhas v3.0 antigas
+    // continuam legíveis pelo caminho dos marcadores de canto.
+    version: '3.1',
     padLeftMm: 12,
     tableTopMm: 88,
     headerHeightMm: 9,
@@ -113,15 +135,25 @@ export const OMR_LAYOUTS: Record<OmrSheetVariant, OmrLayout> = {
     markerInnerMm: 14,
     markerBarMm: 1.06,
     cols: 2,
+    // Grade: x 12–194mm, y 88–227mm. Moldura centrada na grade
+    // (centro 103 × 157,5mm), 194 × 151mm, traço de 2,2mm: a borda
+    // interna fica a ≥5mm de qualquer bolha (anel de fundo termina a
+    // 9mm do centro da bolha da borda) e a moldura sobrevive a corte
+    // de até ~10% das bordas da foto. Proporção 1,285 (paisagem) —
+    // distinta da moldura da página (188 × 275mm, retrato) e da grade
+    // de tabelas, e a assinatura de retângulo oco (contorno externo +
+    // furo interno de ~95% da área) a separa de qualquer outro
+    // retângulo da folha.
+    gridFrame: { leftMm: 6, topMm: 82, rightMm: 200, bottomMm: 233, thicknessMm: 2.2 },
   },
 };
 
 /** Versões de cartão que o leitor aceita (qualquer outra gera aviso). */
-export const OMR_ACCEPTED_VERSIONS = ['2.0', '3.0'] as const;
+export const OMR_ACCEPTED_VERSIONS = ['2.0', '3.0', '3.1'] as const;
 
 /** Variante da folha a partir da versão lida no QR (null = desconhecida). */
 export function omrVariantFromVersion(version: string | null | undefined): OmrSheetVariant | null {
-  if (version === '3.0') return 'celular';
+  if (version === '3.0' || version === '3.1') return 'celular';
   if (version === '2.0') return 'oficial';
   return null;
 }

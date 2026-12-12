@@ -432,7 +432,17 @@ function MobileOptimizedAnswerSheet({ data }: { data: PdfExamData }) {
 
   return (
     <div className="pdf-document pdf-page omr-page omr-m-page">
-      <div className="omr-m-frame" />
+      {/* Sem moldura da página na v3.1: ela cruzava a moldura do
+          quadro e fundia os contornos, impedindo a detecção. */}
+      {/* Moldura forte ao redor do QUADRO DE RESPOSTAS (v3.1): alvo
+          primário de alinhamento do leitor. Geometria em
+          omr-layout.ts (gridFrame): borda externa 6/82 → 200/233mm,
+          traço 2,2mm. Não move nenhuma bolha. */}
+      <div className="omr-m-grid-frame" aria-hidden="true" />
+      {/* Versão VISÍVEL da folha (2026-12-12): o professor imprimiu a
+          folha de teste antiga sem perceber — a versão impressa grande
+          evita confundir folhas de versões diferentes. */}
+      <div className="omr-m-version" aria-hidden="true">FOLHA v3.1</div>
       <MobileCornerMarker position="tl" />
       <MobileCornerMarker position="tr" />
       <MobileCornerMarker position="bl" />

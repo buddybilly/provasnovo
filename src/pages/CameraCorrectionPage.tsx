@@ -551,6 +551,19 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         return;
       }
 
+      // Travas de sanidade: alinhamento não confirmado, leitura
+      // implausível ou folha de teste antiga nunca viram nota.
+      if (result.warnings.some((w) => w.includes('QR_TESTE_ZERADO'))) {
+        setError('Esta é a folha de teste ANTIGA (QR zerado). Imprima a folha nova — "FOLHA v3.1" impresso grande abaixo do quadro de respostas.');
+        setPhase('upload');
+        return;
+      }
+      if (result.warnings.some((w) => w.includes('ALINHAMENTO_NAO_CONFIRMADO') || w.includes('LEITURA_IMPLAUSIVEL'))) {
+        setError('Não consegui alinhar a folha com segurança. Fotografe de novo com o QUADRO DE RESPOSTAS inteiro (moldura preta grossa) visível, sem cortar as bordas.');
+        setPhase('upload');
+        return;
+      }
+
       // Check if OpenCV fell back to simplified mode
       const opencvWarning = result.warnings.find((w) => w.includes('OpenCV'));
       if (opencvWarning && !result.cornerMarkers) {

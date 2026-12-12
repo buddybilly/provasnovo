@@ -25,10 +25,14 @@ export type WorkerOmrResult = {
   /** Variante da folha usada na leitura ('oficial' v2.0 ou 'celular' v3.0). */
   sheetVariant: OmrSheetVariant | null;
   cornerMarkers: CornerMarkers;
+  alignment?: { method: string; quality: number | null } | null;
   annotatedImageData: ImageData | null;
 };
 
-const WORKER_URL = '/omr-worker.js';
+// Versão na URL: arquivo público sem hash ficava preso no cache HTTP
+// do celular — o professor testou com worker antigo sem perceber
+// (2026-12-12). Subir esta versão a cada mudança nos workers.
+const WORKER_URL = '/omr-worker.js?v=3.1.0';
 const PROCESS_TIMEOUT_MS = 30000;
 
 let workerInstance: Worker | null = null;
@@ -422,6 +426,7 @@ export function workerResultToOmrResult(wr: WorkerOmrResult): OmrResult {
     cardVersion: wr.cardVersion,
     sheetVariant: wr.sheetVariant ?? null,
     cornerMarkers: wr.cornerMarkers,
+    alignment: wr.alignment ?? null,
     answers: wr.answers,
     annotatedCanvas,
     error: null,

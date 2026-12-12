@@ -492,10 +492,16 @@ export function OmrLiveReader({
       // revisão como se fosse resultado. Rejeita e pede novo enquadramento
       // com a folha inteira visível (diagnóstico 2026-12-12: folha de teste
       // lida com 6 brancos/4 duvidosas por marcadores fora do quadro).
-      if (result.warnings.some((w) => w.includes('Marcadores de canto não encontrados'))) {
-        setError('Não enxerguei os marcadores dos cantos da folha. Afaste um pouco a câmera até a folha inteira aparecer, com a moldura preta completa dentro do quadro, e capture de novo.');
+      if (result.warnings.some((w) => w.includes('QR_TESTE_ZERADO'))) {
+        setError('Esta é a folha de teste ANTIGA (QR zerado, sem avaliação). Imprima a folha nova — ela tem "FOLHA v3.1" impresso grande abaixo do quadro de respostas — e capture de novo.');
         setPhase('camera');
-        setFeedback({ status: 'partial', message: 'Marcadores fora do quadro — afaste a câmera e tente de novo.' });
+        setFeedback({ status: 'partial', message: 'Folha de teste antiga — imprima a FOLHA v3.1.' });
+        return;
+      }
+      if (result.warnings.some((w) => w.includes('ALINHAMENTO_NAO_CONFIRMADO') || w.includes('LEITURA_IMPLAUSIVEL'))) {
+        setError('Não consegui alinhar a folha com segurança, então não vou entregar uma leitura que pode estar errada. Enquadre o QUADRO DE RESPOSTAS inteiro (a moldura preta grossa ao redor das alternativas) dentro da tela, segure firme e capture de novo.');
+        setPhase('camera');
+        setFeedback({ status: 'partial', message: 'Alinhamento não confirmado — enquadre o quadro de respostas e tente de novo.' });
         return;
       }
       if (!result.qrPayload) {

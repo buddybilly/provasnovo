@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<title>OMR v3.1 — teste exaustivo (moldura do quadro)</title>
+<!--
+  Harness da folha v3.1: lê as imagens degradadas de
+  /omr-evidence-v31/ pelo worker real (processViaWorker, variante
+  celular) e expõe window.__v31Results. Esperado em cada cenário:
+  15 preenchidas / 2 brancos / 3 duplas, ou rejeição explícita
+  (ALINHAMENTO_NAO_CONFIRMADO / LEITURA_IMPLAUSIVEL) — nunca leitura
+  errada silenciosa.
+-->
+<style>body{font-family:monospace;background:#fff;color:#111;padding:16px}#log{white-space:pre-wrap;font-size:12px}</style>
+</head>
+<body>
+<pre id="log">OMR v3.1 harness — iniciando…</pre>
+<script type="module">
+import { processViaWorker } from '/src/lib/omr-worker-client.ts';
+
+const logEl = document.getElementById('log');
+const log = (m) => { logEl.textContent += '\n' + m; console.log(m); };
+
+async function loadImageData(url) {
+  const img = new Image();
+  img.src = url;
+  await new Promise((res, rej) => { img.onload = res; img.onerror = rej; });
+  const canvas = document.createElement('canvas');
+  canvas.width = img.naturalWidth;
+  canvas.height = img.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+let names = await (await fetch('/omr-evidence-v31/list.json')).json();
+const only = new URLSearchParams(location.search).get('only');
+if (only) names = names.filter((n) => only.split(',').includes(n));
+const results = [];
+for (const name of names) {
+  const started = performance.now();
+  try {
+    const imageData = await loadImageData(`/omr-evidence-v31/${name}.png`);
+    const r = await processViaWorker(imageData, 20, null, 'celular');
+    const counts = { filled: 0, blank: 0, double: 0, doubtful: 0 };
+    for (const a of r.answers) counts[a.status] = (counts[a.status] || 0) + 1;
+    const codes = r.warnings.filter((w) => /ALINHAMENTO|IMPLAUSIVEL|QR_TESTE/.test(w));
+    const entry = {
+      name, counts,
+      alignment: r.alignment || null,
+      codes,
+      qr: r.qrPayload,
+      ms: Math.round(performance.now() - started),
+    };
+    results.push(entry);
+    log(`${name}: ${JSON.stringify(counts)} align=${JSON.stringify(entry.alignment)} codes=${codes.join(';') || '-'} ${entry.ms}ms`);
+  } catch (err) {
+    results.push({ name, error: String(err && err.message || err) });
+    log(`${name}: ERRO ${err && err.message || err}`);
+  }
+}
+window.__v31Results = results;
+window.__testComplete = true;
+log('FIM');
+</script>
+</body>
+</html>

@@ -30,7 +30,7 @@
 
 const JSQR_URLS = ['/jsQR.js', 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js'];
 const BUBBLE_LABELS = ['A', 'B', 'C', 'D', 'E'];
-const CARTAO_VERSIONS = ['2.0', '3.0'];
+const CARTAO_VERSIONS = ['2.0', '3.0', '3.1'];
 
 // Geometria das folhas — cópia em JS de src/lib/omr-layout.ts (a mesma
 // tabela do processador principal). Manter os dois sincronizados; o
@@ -41,11 +41,11 @@ const CARTAO_VERSIONS = ['2.0', '3.0'];
 // quadrado a 13/14mm da borda, igual à oficial).
 const LAYOUTS = {
   oficial: { version: '2.0', padLeftMm: 17.9, tableTopMm: 119.9, headerHeightMm: 7.9, bubbleDiameterMm: 7, bubbleSpacingMm: 12.8, rowHeightMm: 10, colGapMm: 10, colWidthMm: 76, qNumWidthMm: 12, markerInnerMm: 10, cols: 2 },
-  celular: { version: '3.0', padLeftMm: 12, tableTopMm: 88, headerHeightMm: 9, bubbleDiameterMm: 9, bubbleSpacingMm: 14, rowHeightMm: 13, colGapMm: 12, colWidthMm: 85, qNumWidthMm: 15, markerInnerMm: 14, cols: 2 },
+  celular: { version: '3.1', padLeftMm: 12, tableTopMm: 88, headerHeightMm: 9, bubbleDiameterMm: 9, bubbleSpacingMm: 14, rowHeightMm: 13, colGapMm: 12, colWidthMm: 85, qNumWidthMm: 15, markerInnerMm: 14, cols: 2 },
 };
 
 function variantFromVersion(version) {
-  if (version === '3.0') return 'celular';
+  if (version === '3.0' || version === '3.1') return 'celular';
   if (version === '2.0') return 'oficial';
   return null;
 }
@@ -89,7 +89,7 @@ function initOpenCVWorker() {
   if (opencvWorkerReady) return opencvWorkerReady;
   opencvWorkerReady = new Promise((resolve, reject) => {
     try {
-      opencvWorker = new Worker('/opencv-loader-worker.js');
+      opencvWorker = new Worker('/opencv-loader-worker.js?v=3.1.0');
       const timeout = setTimeout(() => reject(new Error('OpenCV loader worker timeout (45s)')), 45000);
       opencvWorker.onmessage = (e) => {
         if (e.data.type === 'ready') { clearTimeout(timeout); resolve(); }
@@ -102,17 +102,17 @@ function initOpenCVWorker() {
   return opencvWorkerReady;
 }
 
-function processWithOpenCV(imageData, returnDiagnostics, markerMm) {
+function processWithOpenCV(imageData, returnDiagnostics, markerMm, variant) {
   return new Promise((resolve, reject) => {
     if (!opencvWorker) { reject(new Error('OpenCV worker not initialized')); return; }
     const timeout = setTimeout(() => reject(new Error('OpenCV processing timeout (30s)')), 30000);
     const handler = (e) => {
-      if (e.data.type === 'result') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); resolve({ cornerMarkers: e.data.cornerMarkers, correctedImageData: e.data.correctedImageData, diagnostics: e.data.diagnostics }); }
+      if (e.data.type === 'result') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); resolve({ cornerMarkers: e.data.cornerMarkers, correctedImageData: e.data.correctedImageData, diagnostics: e.data.diagnostics, alignment: e.data.alignment || null }); }
       else if (e.data.type === 'error') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); reject(new Error(e.data.message)); }
     };
     opencvWorker.addEventListener('message', handler);
     const copy = new ImageData(new Uint8ClampedArray(imageData.data), imageData.width, imageData.height);
-    opencvWorker.postMessage({ type: 'process', imageData: copy, returnDiagnostics: !!returnDiagnostics, markerMm: markerMm || 10 }, [copy.data.buffer]);
+    opencvWorker.postMessage({ type: 'process', imageData: copy, returnDiagnostics: !!returnDiagnostics, markerMm: markerMm || 10, variant: variant || null }, [copy.data.buffer]);
   });
 }
 
@@ -739,15 +739,17 @@ self.onmessage = function (e) {
       let workingImageData = imageData;
       let cornerMarkers = null;
       let cornerDiagnostics = null;
+      let alignment = { method: 'none', quality: 0 };
       try {
         sendProgress('opencv_load', 'Carregando OpenCV');
         await initOpenCVWorker();
         sendProgress('opencv_init', 'Inicializando WASM');
         if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
         sendProgress('corners', 'Identificando marcadores');
-        const openCVResult = await processWithOpenCV(imageData, returnDiagnostics, markerMm);
+        const openCVResult = await processWithOpenCV(imageData, returnDiagnostics, markerMm, knownVariant);
         cornerMarkers = openCVResult.cornerMarkers;
         cornerDiagnostics = openCVResult.diagnostics || null;
+        alignment = openCVResult.alignment || alignment;
         if (cornerMarkers) {
           if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
           sendProgress('perspective', 'Corrigindo perspectiva');
@@ -815,12 +817,34 @@ self.onmessage = function (e) {
       const annotateImage = (usedImage === 'corrected') ? workingImageData : imageData;
       const annotatedImageData = drawAnnotationsInWorker(annotateImage, answers, objectiveCount, sheetVariant);
 
+      // Travas de sanidade (2026-12-12): nunca entregar leitura
+      // desalinhada como válida. A tela rejeita por estes códigos —
+      // não por texto livre de aviso, que foi o furo anterior (erro
+      // do OpenCV e marcadores estimados passavam sem rejeição).
+      if (!cornerMarkers || alignment.method === 'none' ||
+          (sheetVariant === 'celular' && alignment.quality < 0.6)) {
+        warnings.push('ALINHAMENTO_NAO_CONFIRMADO: método=' + alignment.method +
+          ' qualidade=' + Number(alignment.quality || 0).toFixed(2));
+      }
+      // QR de folha de teste antiga (ID zerado): não é avaliação real.
+      if (qrResult.examId === '00000000-0000-0000-0000-000000000000' ||
+          (qrResult.payload && /^OP[0-9]:A+$/.test(qrResult.payload.trim()))) {
+        warnings.push('QR_TESTE_ZERADO: folha de teste antiga, sem avaliação vinculada.');
+      }
+      // Leitura implausível: brancos+duvidosas dominando = desalinhamento
+      // provável, mesmo com warp. A tela pede nova captura.
+      const implausible = answers.filter((a) => a.status === 'blank' || a.status === 'doubtful').length;
+      const doubles = answers.filter((a) => a.status === 'double').length;
+      if (objectiveCount >= 10 && (implausible >= Math.ceil(objectiveCount * 0.6) || doubles >= Math.ceil(objectiveCount * 0.5))) {
+        warnings.push('LEITURA_IMPLAUSIVEL: ' + implausible + '/' + objectiveCount + ' em branco ou duvidosas, ' + doubles + ' duplas.');
+      }
+
       sendProgress('done', 'Concluído');
       warnings.push('Bubble detection used: ' + usedImage + ' image');
       self.postMessage({
         type: 'result', success: true, answers, warnings,
         qrPayload: qrResult.payload, examId: qrResult.examId, cardVersion: qrResult.version,
-        sheetVariant, cornerMarkers, annotatedImageData, cornerDiagnostics,
+        sheetVariant, cornerMarkers, annotatedImageData, cornerDiagnostics, alignment,
       }, [annotatedImageData.data.buffer]);
     } catch (err) {
       self.postMessage({ type: 'error', message: err.message || String(err) });
