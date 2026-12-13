@@ -3,6 +3,20 @@ import { buildExamQrPayload, examQrMatrix } from '@/lib/exam-qr';
 import type { PdfExamData, PdfQuestion } from '@/lib/pdf-data';
 import type { OmrSheetVariant } from '@/lib/omr-layout';
 import { sortQuestionsByMethodology } from '@/lib/question-order';
+import logoAnhangueraSbo from '@/assets/logo-anhanguera-sbo';
+
+/**
+ * Logo da instituição na folha de respostas (pedido do professor,
+ * 2026-12-13). Usa a logo cadastrada da instituição/cabeçalho quando
+ * existe; sem cadastro, a logo oficial da Faculdade Anhanguera Santa
+ * Bárbara d'Oeste embutida no app. Ocupa o espaço já reservado no
+ * cabeçalho — não desloca título, caixa, QR nem a grade de bolhas.
+ */
+function InstitutionLogo({ data, className }: { data: PdfExamData; className: string }) {
+  const src = data.institution?.logo_url || data.header?.logo_url || logoAnhangueraSbo;
+  const alt = data.institution?.name || 'Faculdade Anhanguera Santa Bárbara d’Oeste';
+  return <img className={className} src={src} alt={alt} />;
+}
 
 type DocType = 'prova' | 'gabarito' | 'cartao' | 'gabarito-folha';
 
@@ -298,9 +312,9 @@ function InstitutionalAnswerSheetPage({ data, filledCorrect = false, chunk, chun
         <div className="omr-sheet-qr">
           <QrCodeBlock examId={exam.id} version={CARTAO_VERSION} sizeMm={32} framed={false} showLabel={false} />
         </div>
-        {/* Espaço do antigo logotipo mantido vazio para não deslocar
-            título, caixa de identificação, QR nem a grade de bolhas. */}
-        <div className="omr-sheet-logo" aria-hidden="true" />
+        <div className="omr-sheet-logo">
+          <InstitutionLogo data={data} className="omr-sheet-logo-img" />
+        </div>
 
         <h2 className="omr-sheet-title">{filledCorrect ? 'FOLHA DE RESPOSTAS – GABARITO' : 'FOLHA DE RESPOSTAS – AVALIAÇÃO'}</h2>
 
@@ -514,9 +528,9 @@ function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, chunk, ch
         <div className="omr-m-qr">
           <QrCodeBlock examId={exam.id} version={CARTAO_MOBILE_VERSION} sizeMm={34} framed={false} showLabel={false} />
         </div>
-        {/* Espaço do antigo logotipo mantido vazio para não deslocar
-            título, caixa de identificação, QR nem a grade de bolhas. */}
-        <div className="omr-m-logo" aria-hidden="true" />
+        <div className="omr-m-logo">
+          <InstitutionLogo data={data} className="omr-m-logo-img" />
+        </div>
 
         <h2 className="omr-m-title">{filledCorrect ? 'FOLHA DE RESPOSTAS – GABARITO' : 'FOLHA DE RESPOSTAS – AVALIAÇÃO'}</h2>
         {/* Sem subtítulo impresso (pedido do professor); o espaço é

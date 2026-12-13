@@ -142,7 +142,9 @@
   right: 0;
 }
 .omr-sheet-logo {
-  height: 14mm;
+  /* 19mm (antes 14mm vazios): a margem superior do título encolhe na
+     mesma medida, então caixa, valores e grade não se movem. */
+  height: 19mm;
   display: flex;
   align-items: center;
   /* Reserva a faixa do QR (32mm + 4mm de folga): nenhum conteúdo do
@@ -157,13 +159,18 @@
   font-size: 15px;
   font-weight: bold;
 }
+.omr-sheet-logo-img {
+  height: 19mm;
+  width: auto;
+  object-fit: contain;
+}
 .omr-sheet-title {
   text-align: center;
   font-size: 17px;
   font-weight: bold;
   letter-spacing: 0.5px;
   line-height: 1.2;
-  margin: 6mm 0 2mm;
+  margin: 1mm 0 2mm;
   /* Título centralizado só na área livre, fora da faixa do QR. */
   padding-right: 36mm;
   box-sizing: border-box;
@@ -387,7 +394,9 @@
   right: 5.9mm;
 }
 .omr-m-logo {
-  height: 8mm;
+  /* 14,5mm (antes 8mm vazios): cabe na folga do cabeçalho de 74mm com
+     as margens do título/subtítulo zeradas — grade e QR intactos. */
+  height: 14.5mm;
   display: flex;
   align-items: center;
   /* Reserva a faixa do QR (34mm + 5,9mm de afastamento da borda +
@@ -402,13 +411,18 @@
   font-size: 15px;
   font-weight: bold;
 }
+.omr-m-logo-img {
+  height: 14.5mm;
+  width: auto;
+  object-fit: contain;
+}
 .omr-m-title {
   text-align: center;
   font-size: 18px;
   font-weight: bold;
   letter-spacing: 0.5px;
   line-height: 1.2;
-  margin: 1mm 0 0.5mm;
+  margin: 0;
   /* Título centralizado só na área livre, fora da faixa do QR. */
   padding-right: 43.9mm;
   box-sizing: border-box;
@@ -417,7 +431,7 @@
   text-align: center;
   font-size: 10px;
   font-weight: bold;
-  margin: 0 0 1mm;
+  margin: 0;
   padding-right: 43.9mm;
   box-sizing: border-box;
 }
