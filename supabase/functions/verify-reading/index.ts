@@ -77,8 +77,10 @@ Leia independentemente, questão por questão, quais bolhas estão marcadas pelo
 
 Questões a ler (exatamente estas, nesta ordem): ${questionNumbers.join(", ")}.
 
+Leia também o NOME MANUSCRITO do aluno no cabeçalho da folha (campo "Nome:"). Transcreva exatamente o que está escrito à mão, sem completar nem corrigir. Se o campo estiver em branco ou ilegível, devolva name vazio e confidence 0. confidence é sua certeza na transcrição, de 0 a 1.
+
 Retorne APENAS JSON válido, sem texto adicional, neste formato:
-{"readings": [{"questionNumber": ${questionNumbers[0] ?? 1}, "marked": ["A"]}, {"questionNumber": ${questionNumbers[1] ?? 2}, "marked": []}]}
+{"studentName": {"name": "Maria Silva", "confidence": 0.9}, "readings": [{"questionNumber": ${questionNumbers[0] ?? 1}, "marked": ["A"]}, {"questionNumber": ${questionNumbers[1] ?? 2}, "marked": []}]}
 Uma entrada para CADA questão pedida. "marked" só pode conter letras de A a E.`;
 }
 
@@ -86,7 +88,7 @@ async function callGeminiVision(
   prompt: string,
   imageBase64: string,
   mimeType: string,
-): Promise<{ model: string; readings: { questionNumber: number; marked: string[] }[] }> {
+): Promise<{ model: string; readings: { questionNumber: number; marked: string[] }[]; studentName: { name: string; confidence: number } | null }> {
   const apiKey = Deno.env.get("GEMINI_API_KEY");
   if (!apiKey) {
     throw new Error("GEMINI_API_KEY não configurada");
@@ -164,7 +166,7 @@ async function callGeminiVision(
         continue;
       }
 
-      const parsed = extractJson(content) as { readings?: unknown };
+      const parsed = extractJson(content) as { readings?: unknown; studentName?: unknown };
       if (!Array.isArray(parsed.readings)) {
         lastError = "Formato de resposta inválido do Gemini";
         continue;
@@ -188,7 +190,18 @@ async function callGeminiVision(
         continue;
       }
 
-      return { model, readings };
+      const rawName = parsed.studentName as { name?: unknown; confidence?: unknown } | null;
+      const studentName = rawName && typeof rawName === "object"
+        ? {
+            name: typeof rawName.name === "string"
+              ? rawName.name.replace(/\s+/g, " ").trim().slice(0, 120)
+              : "",
+            confidence: typeof rawName.confidence === "number" && Number.isFinite(rawName.confidence)
+              ? Math.min(1, Math.max(0, rawName.confidence))
+              : 0,
+          }
+        : null;
+      return { model, readings, studentName };
     } catch (err) {
       const isTimeout =
         err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
@@ -257,7 +270,7 @@ Deno.serve(async (req: Request) => {
       : "image/jpeg";
 
     const questionNumbers = body.questions.map((q) => q.questionNumber);
-    const { model, readings } = await callGeminiVision(
+    const { model, readings, studentName } = await callGeminiVision(
       buildPrompt(questionNumbers),
       body.imageBase64,
       mimeType,
@@ -274,7 +287,7 @@ Deno.serve(async (req: Request) => {
       return { questionNumber: q.questionNumber, omrMarked, geminiMarked, agree };
     });
 
-    return jsonResponse({ model, readings, agreement });
+    return jsonResponse({ model, readings, agreement, studentName });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Erro desconhecido";
     console.error("[verify-reading]", message);

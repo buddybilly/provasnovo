@@ -229,6 +229,18 @@ export function generateGabaritoPdf(data: PdfExamData): void {
         y += justHeight;
       }
     } else {
+      // Resposta esperada + critérios juntos: sem isso, os critérios
+      // caíam sozinhos na página seguinte e o gabarito terminava com
+      // uma folha quase em branco (2026-12-13).
+      const expLines = q.answer_key?.expected_answer
+        ? doc.splitTextToSize(`Resposta esperada: ${q.answer_key.expected_answer}`, CONTENT_WIDTH - 6).length
+        : 0;
+      const critLines = q.answer_key?.correction_criteria
+        ? doc.splitTextToSize(`Critérios de correção: ${q.answer_key.correction_criteria}`, CONTENT_WIDTH - 6).length
+        : 0;
+      if (expLines + critLines > 0) {
+        ensureSpace(expLines * 4.5 + critLines * 4.5 + 8);
+      }
       if (q.answer_key?.expected_answer) {
         y += 1;
         const wrappedExp = doc.splitTextToSize(`Resposta esperada: ${q.answer_key.expected_answer}`, CONTENT_WIDTH - 6);

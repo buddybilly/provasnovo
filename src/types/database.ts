@@ -150,6 +150,8 @@ export type AnswerCard = {
   final_score: number | null;
   confirmed_at: string | null;
   notes: string | null;
+  /** Nome confirmado na correção em lote (migração 0009). */
+  student_name?: string | null;
 };
 
 export type Document = {

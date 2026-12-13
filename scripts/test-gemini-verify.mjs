@@ -14,7 +14,11 @@ const src = readFileSync(new URL('../src/lib/gemini-verify.ts', import.meta.url)
     "import { supabase } from '@/lib/supabase';",
     'const supabase = globalThis.__mockSupabase;',
   )
-  .replace("import type { OmrAnswer } from '@/lib/omr-processor';", '');
+  .replace("import type { OmrAnswer } from '@/lib/omr-processor';", '')
+  .replace(
+    "import { parseStudentNameReading, type StudentNameReading } from '@/lib/student-name';",
+    'const parseStudentNameReading = (raw) => raw && typeof raw === "object" ? { name: typeof raw.name === "string" ? raw.name.trim() : "", confidence: typeof raw.confidence === "number" ? raw.confidence : 0 } : null;',
+  );
 
 const { outputText } = ts.transpileModule(src, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

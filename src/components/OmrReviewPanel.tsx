@@ -54,6 +54,19 @@ type Props = {
   sheetVariant?: OmrSheetVariant | null;
   /** Nº de objetivas, para a geometria dos círculos de conferência. */
   objectiveCount?: number;
+  /**
+   * Nome manuscrito do aluno (correção em lote): campo editável acima do
+   * resumo. O nome lido pela Gemini NUNCA grava sozinho — o professor
+   * confirma nome+nota no botão de registrar, ou corrige o campo.
+   */
+  studentName?: string;
+  onStudentNameChange?: (name: string) => void;
+  /** Confiança da leitura do nome (0–1); null = não lido. */
+  studentNameConfidence?: number | null;
+  /** Aluno cadastrado mais próximo, para usar com um toque. */
+  studentNameSuggestion?: { name: string; onUse: () => void } | null;
+  /** Mostra o campo de nome mesmo vazio (lote / nome ilegível). */
+  showStudentName?: boolean;
 };
 
 /**
@@ -98,6 +111,11 @@ export function OmrReviewPanel({
   consensusCheck = null,
   sheetVariant = null,
   objectiveCount = 0,
+  studentName = '',
+  onStudentNameChange,
+  studentNameConfidence = null,
+  studentNameSuggestion = null,
+  showStudentName = false,
 }: Props) {
   const [notes, setNotes] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -229,6 +247,58 @@ export function OmrReviewPanel({
               A nota <strong>não</strong> foi registrada sozinha. Confira as questões destacadas
               na imagem anotada e registre.
             </p>
+          )}
+        </div>
+      )}
+
+      {/* Nome do aluno + nota: confirmação antes de gravar (lote). */}
+      {(showStudentName || studentName) && (
+        <div className="card border-teal-200 p-5">
+          <h3 className="mb-1 font-display text-base font-semibold text-navy-900">
+            Aluno desta folha
+          </h3>
+          {readOnly ? (
+            <p className="text-sm text-navy-700">
+              <strong>{studentName || '(sem nome)'}</strong>
+              {correction && (
+                <> — nota {correction.totalScore.toFixed(2).replace('.', ',')} / {correction.maxScore.toFixed(2).replace('.', ',')}</>
+              )}
+            </p>
+          ) : (
+            <>
+              <p className="mb-3 text-sm text-navy-500">
+                {studentName
+                  ? 'Nome lido do cabeçalho da folha. Confira: se estiver certo, toque em "Registrar nome e nota"; se não, corrija o campo.'
+                  : 'Não consegui ler o nome no cabeçalho. Digite o nome do aluno para gravar junto da nota.'}
+                {studentNameConfidence != null && studentName && (
+                  <> Confiança da leitura: {(studentNameConfidence * 100).toFixed(0)}%.</>
+                )}
+              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <input
+                  type="text"
+                  value={studentName}
+                  onChange={(e) => onStudentNameChange?.(e.target.value)}
+                  placeholder="Nome do aluno"
+                  autoComplete="off"
+                  className="input-field min-w-56 flex-1 text-base"
+                />
+                {correction && (
+                  <p className="font-display text-xl font-bold text-teal-700">
+                    Nota: {correction.totalScore.toFixed(2).replace('.', ',')}
+                  </p>
+                )}
+              </div>
+              {studentNameSuggestion && studentNameSuggestion.name !== studentName && (
+                <button
+                  type="button"
+                  onClick={studentNameSuggestion.onUse}
+                  className="btn-secondary mt-3"
+                >
+                  Usar aluno cadastrado: {studentNameSuggestion.name}
+                </button>
+              )}
+            </>
           )}
         </div>
       )}
@@ -456,7 +526,7 @@ export function OmrReviewPanel({
               ) : (
                 <>
                   <Save size={16} />
-                  Registrar nota
+                  {showStudentName || studentName ? 'Registrar nome e nota' : 'Registrar nota'}
                 </>
               )}
             </button>

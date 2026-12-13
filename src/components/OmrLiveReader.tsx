@@ -33,6 +33,7 @@ import {
 import { recognizeHandwriting, warmUpOcr } from '@/lib/handwriting-ocr';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import { verifyWithGemini, imageDataToDataUrl, type GeminiCheck } from '@/lib/gemini-verify';
+import { needsNameConfirmation, suggestStudent } from '@/lib/student-name';
 import { compareConsensus, type ConsensusCheck } from '@/lib/omr-consensus';
 import {
   Camera,
@@ -81,6 +82,10 @@ type LiveConfirmData = {
   geminiCheck?: GeminiCheck | null;
   /** Consenso das 3 capturas (selo na tela de salvo). */
   consensusCheck?: ConsensusCheck | null;
+  /** Nome do aluno confirmado pelo professor (nunca automático). */
+  studentName?: string;
+  /** Aluno cadastrado confirmado pela sugestão, se houver. */
+  studentId?: string | null;
 };
 
 type Props = {
@@ -109,6 +114,10 @@ type Props = {
    * (2.0 oficial, 3.0 otimizada); 'oficial'/'celular' força a geometria.
    */
   sheetVariant?: OmrVariantMode;
+  /** Alunos cadastrados, para sugerir correspondência do nome manuscrito. */
+  students?: Array<{ id: string; name: string }>;
+  /** Correção em lote: sempre confirmar nome+nota antes de registrar. */
+  batchMode?: boolean;
   /** Troca a variante sem sair da leitura ao vivo (seletor grande no topo). */
   onSheetVariantChange?: (variant: OmrVariantMode) => void;
 };
@@ -193,6 +202,8 @@ export function OmrLiveReader({
   saveDiscursiveGrade,
   sheetVariant = 'celular',
   onSheetVariantChange,
+  students = [],
+  batchMode = false,
 }: Props) {
   const [phase, setPhase] = useState<LivePhase>('idle');
   const [cameraState, setCameraState] = useState<CameraState>('off');
@@ -212,6 +223,9 @@ export function OmrLiveReader({
   /** Etapa real do worker durante o processamento ("Lendo bolhas…"). */
   const [processingStage, setProcessingStage] = useState('');
   const [geminiCheck, setGeminiCheck] = useState<GeminiCheck | null>(null);
+  const [studentNameInput, setStudentNameInput] = useState('');
+  const [studentNameConfidence, setStudentNameConfidence] = useState<number | null>(null);
+  const [confirmedStudentId, setConfirmedStudentId] = useState<string | null>(null);
   const [consensusCheck, setConsensusCheck] = useState<ConsensusCheck | null>(null);
   const [lastReadAt, setLastReadAt] = useState<Date | null>(null);
 
@@ -509,6 +523,9 @@ export function OmrLiveReader({
     setCorrection(null);
     setManualAnswers([]);
     setGeminiCheck(null);
+    setStudentNameInput('');
+    setStudentNameConfidence(null);
+    setConfirmedStudentId(null);
     setConsensusCheck(null);
     setLastReadAt(null);
     setFeedback({ status: 'processing', message: 'Capturando frame...' });
@@ -627,10 +644,21 @@ export function OmrLiveReader({
         : { status: 'unavailable', reason: 'sem imagem para conferir' };
       if (!mountedRef.current) return;
       setGeminiCheck(check);
+      const nameReading = check.status !== 'unavailable' ? check.studentName ?? null : null;
+      setStudentNameInput(nameReading?.name ?? '');
+      setStudentNameConfidence(nameReading ? nameReading.confidence : null);
+      setConfirmedStudentId(null);
 
       // Leitura limpa: registra a nota sozinha, sem pedir confirmação.
+      // EXCEÇÃO nome+nota: em lote, ou com nome manuscrito lido, abre a
+      // revisão para confirmar nome+nota — nome nunca grava sozinho.
       // Se o registro falhar, cai na revisão manual com a leitura intacta.
-      if (isCleanRead(result.answers) && check.status !== 'disagree' && consensus.status === 'agree') {
+      if (
+        isCleanRead(result.answers) &&
+        check.status !== 'disagree' &&
+        consensus.status === 'agree' &&
+        !needsNameConfirmation(nameReading, batchMode)
+      ) {
         setFeedback({ status: 'processing', message: 'Leitura limpa — registrando a nota automaticamente...' });
         const ok = await confirmWith({ answers: result.answers, correction: corr, omrResult: result, notes: '', auto: true, geminiCheck: check, consensusCheck: consensus });
         stopCamera();
@@ -653,7 +681,7 @@ export function OmrLiveReader({
       processingRef.current = false;
       if (mountedRef.current) setIsCapturing(false);
     }
-  }, [cameraState, checkBrightness, stopCamera]);
+  }, [cameraState, checkBrightness, stopCamera, batchMode]);
 
   /**
    * Captura da discursiva: lê a escrita à mão (OCR) e corrige com IA.
@@ -858,11 +886,20 @@ export function OmrLiveReader({
 
   const handleConfirm = useCallback(async (notes: string) => {
     if (!omrResult || !correction) return;
-    const ok = await confirmWith({ answers: manualAnswers, correction, omrResult, notes, geminiCheck, consensusCheck });
+    const ok = await confirmWith({
+      answers: manualAnswers,
+      correction,
+      omrResult,
+      notes,
+      geminiCheck,
+      consensusCheck,
+      studentName: studentNameInput,
+      studentId: confirmedStudentId,
+    });
     if (!ok) {
       setError('Não foi possível registrar a nota (pode já existir um cartão para este aluno, ou a conexão falhou). Confira as respostas abaixo e toque em "Registrar nota" para tentar de novo.');
     }
-  }, [confirmWith, omrResult, correction, manualAnswers, geminiCheck, consensusCheck]);
+  }, [confirmWith, omrResult, correction, manualAnswers, geminiCheck, consensusCheck, studentNameInput, confirmedStudentId]);
 
   /** Confirma a nota sugerida da discursiva (o professor pode ajustar antes). */
   const handleSaveDiscursive = useCallback(async () => {
@@ -901,6 +938,9 @@ export function OmrLiveReader({
     setCorrection(null);
     setManualAnswers([]);
     setGeminiCheck(null);
+    setStudentNameInput('');
+    setStudentNameConfidence(null);
+    setConfirmedStudentId(null);
     setConsensusCheck(null);
     setError(null);
     setPhase('idle');
@@ -1006,6 +1046,25 @@ export function OmrLiveReader({
           consensusCheck={consensusCheck}
           sheetVariant={omrResult.sheetVariant}
           objectiveCount={objectiveCount}
+          studentName={studentNameInput}
+          onStudentNameChange={(name) => {
+            setStudentNameInput(name);
+            setConfirmedStudentId(null);
+          }}
+          studentNameConfidence={studentNameConfidence}
+          studentNameSuggestion={(() => {
+            const sug = suggestStudent(studentNameInput, students);
+            return sug
+              ? {
+                  name: sug.student.name,
+                  onUse: () => {
+                    setStudentNameInput(sug.student.name);
+                    setConfirmedStudentId(sug.student.id);
+                  },
+                }
+              : null;
+          })()}
+          showStudentName={batchMode || !!studentNameInput || studentNameConfidence != null}
         />
       </div>
     );

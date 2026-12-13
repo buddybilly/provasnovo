@@ -20,6 +20,13 @@ import { decodeExamQrFromFile } from '@/lib/exam-qr';
 import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, warmUpWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import { verifyWithGemini, shrinkDataUrl, type GeminiCheck } from '@/lib/gemini-verify';
+import {
+  needsNameConfirmation,
+  suggestStudent,
+  sanitizeStudentName,
+  buildNameScoreCsv,
+  nameFromNotes,
+} from '@/lib/student-name';
 import type { ConsensusCheck } from '@/lib/omr-consensus';
 import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
@@ -52,7 +59,7 @@ type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
 // reabrir pode retomar a página suspensa SEM recarregar — bundle e worker
 // antigos continuam rodando. Mostrar a versão e avisar quando há uma nova
 // evita testar código velho achando que é o novo (2026-12-13).
-export const CORRECTION_VERSION = 'leitura v3.7 · folha invertida + marca recentrada · 13/12/2026';
+export const CORRECTION_VERSION = 'leitura v3.8 · nome manuscrito + nota · 13/12/2026';
 
 // Nenhuma chamada ao banco pode travar a tela sem resultado: leitura limpa
 // registra a nota sozinha, e se o salvamento pendurar (sessão travada,
@@ -127,6 +134,15 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [autoRegistered, setAutoRegistered] = useState(false);
   // Conferência Gemini da leitura atual (segunda leitura independente).
   const [geminiCheck, setGeminiCheck] = useState<GeminiCheck | null>(null);
+  // Nome manuscrito do aluno (lote): lido pela Gemini, confirmado/editado
+  // pelo professor antes de gravar nome+nota. Nunca grava sozinho.
+  const [studentNameInput, setStudentNameInput] = useState('');
+  const [studentNameConfidence, setStudentNameConfidence] = useState<number | null>(null);
+  const [savedStudentName, setSavedStudentName] = useState('');
+  // Lista nome/nota já registrada nesta avaliação (lote).
+  const [nameScoreRows, setNameScoreRows] = useState<Array<{ name: string; score: number }>>([]);
+  const [nameScoreTick, setNameScoreTick] = useState(0);
+  const [csvCopied, setCsvCopied] = useState(false);
   const [consensusCheck, setConsensusCheck] = useState<ConsensusCheck | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
@@ -298,6 +314,35 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     };
   }, [selectedExamId]);
 
+  // Lista nome/nota registrada nesta avaliação: visível durante o lote e
+  // exportável (CSV/copiar) ao final.
+  useEffect(() => {
+    if (!selectedExamId) { setNameScoreRows([]); return; }
+    let cancelled = false;
+    supabase
+      .from('answer_cards')
+      .select('*')
+      .eq('exam_id', selectedExamId)
+      .neq('scan_status', 'descartado')
+      .order('created_at', { ascending: true })
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        const byId = new Map(students.map((st) => [st.id, st.name]));
+        setNameScoreRows(
+          (data as Array<Record<string, unknown>>)
+            .filter((c) => c.final_score != null)
+            .map((c) => ({
+              name:
+                sanitizeStudentName(c.student_name) ||
+                (typeof c.student_id === 'string' ? byId.get(c.student_id) ?? '' : '') ||
+                nameFromNotes(typeof c.notes === 'string' ? c.notes : null),
+              score: Number(c.final_score),
+            })),
+        );
+      });
+    return () => { cancelled = true; };
+  }, [selectedExamId, students, nameScoreTick]);
+
   // Pré-aquece o worker (jsQR + OpenCV) ao entrar na página, para a
   // primeira foto enviada não pagar o download/compilação do WASM (~11 MB).
   useEffect(() => {
@@ -358,6 +403,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setCorrection(null);
     setManualAnswers([]);
     setGeminiCheck(null);
+    setStudentNameInput('');
+    setStudentNameConfidence(null);
     setConsensusCheck(null);
     setAutoRegistered(false);
     setLastReadAt(null);
@@ -533,6 +580,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     correction: CorrectionResult;
     omrResult: OmrResult | null;
     notes: string;
+    studentName?: string;
+    studentId?: string | null;
   }): Promise<boolean> => {
     if (!selectedExamId) return false;
     if (isConfirmingRef.current) return false;
@@ -541,14 +590,16 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setError(null);
 
     try {
+      const effectiveStudentId = args.studentId !== undefined ? args.studentId : selectedStudentId;
+      const effectiveName = sanitizeStudentName(args.studentName);
       // Duplicate check: only when a student is selected.
       // Anonymous cards (no student) are allowed to have multiples per exam.
-      if (selectedStudentId) {
+      if (effectiveStudentId) {
         const { data: existing } = await withTimeout(supabase
           .from('answer_cards')
           .select('id, scan_status')
           .eq('exam_id', selectedExamId)
-          .eq('student_id', selectedStudentId)
+          .eq('student_id', effectiveStudentId)
           .neq('scan_status', 'descartado')
           .maybeSingle(), SAVE_TIMEOUT_MS, 'A verificação de duplicidade');
 
@@ -584,7 +635,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         }
         responseRows.push({
           exam_id: selectedExamId,
-          student_id: selectedStudentId || null,
+          student_id: effectiveStudentId || null,
           question_id: q.id,
           selected_label: ans.selectedLabel,
           score: args.correction.answers.find((c) => c.questionNumber === ans.questionNumber)?.earnedScore ?? 0,
@@ -592,12 +643,14 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         });
       }
 
-      // Insert answer_card
-      const { data: cardData, error: cardError } = await withTimeout(supabase
-        .from('answer_cards')
-        .insert({
+      // Insert answer_card. student_name vem da migração 0009; se ela
+      // ainda não foi aplicada no banco, o insert falha na coluna e a
+      // gente repete sem ela, guardando o nome em notes ("Aluno: X") —
+      // nome+nota nunca se perdem por causa da migração pendente.
+      const cardPayload: Record<string, unknown> = {
           exam_id: selectedExamId,
-          student_id: selectedStudentId || null,
+          student_id: effectiveStudentId || null,
+          student_name: effectiveName || null,
           marked_answers: markedAnswers,
           scan_status: 'corrigido',
           review_needed: hasReviewNeeded,
@@ -608,10 +661,28 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           confirmed_at: new Date().toISOString(),
           notes: args.notes || null,
           processed_at: new Date().toISOString(),
-        })
+      };
+      let { data: cardData, error: cardError } = await withTimeout(supabase
+        .from('answer_cards')
+        .insert(cardPayload)
         .select()
         .maybeSingle(), SAVE_TIMEOUT_MS, 'O registro da nota');
 
+      if (cardError && /student_name|schema cache/i.test(cardError.message)) {
+        const { student_name: _omit, ...fallbackPayload } = cardPayload;
+        const retry = await withTimeout(supabase
+          .from('answer_cards')
+          .insert({
+            ...fallbackPayload,
+            notes: [effectiveName ? `Aluno: ${effectiveName}` : '', args.notes]
+              .filter(Boolean)
+              .join('\n') || null,
+          })
+          .select()
+          .maybeSingle(), SAVE_TIMEOUT_MS, 'O registro da nota');
+        cardData = retry.data;
+        cardError = retry.error;
+      }
       if (cardError) throw cardError;
 
       const cardRow = cardData as AnswerCard | null;
@@ -641,6 +712,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         return false;
       }
 
+      setSavedStudentName(effectiveName);
+      setNameScoreTick((t) => t + 1);
       return true;
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erro ao salvar correção.');
@@ -733,11 +806,21 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         ? await verifyWithGemini(await shrinkDataUrl(imagePreview), result.answers)
         : ({ status: 'unavailable', reason: 'sem imagem para conferir' } as GeminiCheck);
       setGeminiCheck(check);
+      const nameReading = check.status !== 'unavailable' ? check.studentName ?? null : null;
+      setStudentNameInput(nameReading?.name ?? '');
+      setStudentNameConfidence(nameReading ? nameReading.confidence : null);
 
       // Leitura limpa: registra a nota sozinha, sem pedir confirmação.
+      // EXCEÇÃO nome+nota: em lote, ou com nome manuscrito lido, a tela
+      // de revisão abre para ele confirmar nome+nota — nome nunca grava
+      // sozinho. Folha sem nome fora do lote segue automática.
       // Se o registro falhar, cai na revisão manual com a leitura intacta
       // (o erro já foi exibido acima) — nunca se perde a leitura.
-      if (isCleanRead(result.answers) && check.status !== 'disagree') {
+      if (
+        isCleanRead(result.answers) &&
+        check.status !== 'disagree' &&
+        !needsNameConfirmation(nameReading, batchModeRef.current)
+      ) {
         setProgressLabel('Leitura limpa — registrando a nota automaticamente...');
         const ok = await saveCorrection({ answers: result.answers, correction: corr, omrResult: result, notes: '' });
         if (ok) {
@@ -826,12 +909,18 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
 
   const handleConfirm = useCallback(async (notes: string) => {
     if (!selectedExamId || !correction || !omrResult) return;
-    const ok = await saveCorrection({ answers: manualAnswers, correction, omrResult, notes });
+    const ok = await saveCorrection({
+      answers: manualAnswers,
+      correction,
+      omrResult,
+      notes,
+      studentName: studentNameInput,
+    });
     if (!ok) return;
     setAutoRegistered(false);
     if (batchModeRef.current) setBatchCount((c) => c + 1);
     setPhase('saved');
-  }, [selectedExamId, correction, omrResult, manualAnswers, saveCorrection]);
+  }, [selectedExamId, correction, omrResult, manualAnswers, saveCorrection, studentNameInput]);
 
   // Confirm handler for live reader — receives processed data from the live component.
   // Devolve false quando o registro não aconteceu, para o leitor ao vivo cair
@@ -844,9 +933,18 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     auto?: boolean;
     geminiCheck?: GeminiCheck | null;
     consensusCheck?: ConsensusCheck | null;
+    studentName?: string;
+    studentId?: string | null;
   }): Promise<boolean> => {
     if (!selectedExamId) return false;
-    const ok = await saveCorrection({ answers: data.answers, correction: data.correction, omrResult: data.omrResult, notes: data.notes });
+    const ok = await saveCorrection({
+      answers: data.answers,
+      correction: data.correction,
+      omrResult: data.omrResult,
+      notes: data.notes,
+      studentName: data.studentName,
+      studentId: data.studentId,
+    });
     if (!ok) return false;
     // Guarda a leitura na página para a tela de salvo mostrar o gabarito
     // completo junto da nota (antes, leitura limpa ao vivo mostrava só a
@@ -855,6 +953,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setManualAnswers([...data.answers]);
     setCorrection(data.correction);
     setGeminiCheck(data.geminiCheck ?? null);
+    setStudentNameInput(data.studentName ?? '');
     setConsensusCheck(data.consensusCheck ?? null);
     setAutoRegistered(data.auto ?? false);
     setLastReadAt(new Date());
@@ -1058,6 +1157,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             content: q.content,
             maxScore: q.exam_score,
           }))}
+          students={students}
+          batchMode={batchMode}
           gradeDiscursive={handleLiveDiscursiveGrade}
           saveDiscursiveGrade={handleLiveDiscursiveSave}
         />
@@ -1276,6 +1377,33 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             Encerrar lote
           </button>
         </div>
+      )}
+
+      {/* Lista nome/nota do lote, visível entre uma folha e outra. */}
+      {batchMode && selectedExamId && phase !== 'saved' && (
+        <NameScoreList
+          rows={nameScoreRows}
+          maxScore={Number(exams.find((e) => e.id === selectedExamId)?.max_score ?? 0) || null}
+          copied={csvCopied}
+          onCopy={async () => {
+            try {
+              await navigator.clipboard.writeText(buildNameScoreCsv(nameScoreRows));
+              setCsvCopied(true);
+              setTimeout(() => setCsvCopied(false), 2500);
+            } catch { /* clipboard indisponível: CSV continua baixável */ }
+          }}
+          onDownload={() => {
+            const blob = new Blob(['\uFEFF' + buildNameScoreCsv(nameScoreRows)], {
+              type: 'text/csv;charset=utf-8',
+            });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'nome-nota.csv';
+            a.click();
+            URL.revokeObjectURL(url);
+          }}
+        />
       )}
 
       {/* Phase: Select exam */}
@@ -1704,6 +1832,25 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             geminiCheck={geminiCheck}
             sheetVariant={omrResult.sheetVariant}
             objectiveCount={objectiveCount}
+            studentName={studentNameInput}
+            onStudentNameChange={(name) => {
+              setStudentNameInput(name);
+              setSelectedStudentId(null);
+            }}
+            studentNameConfidence={studentNameConfidence}
+            studentNameSuggestion={(() => {
+              const sug = suggestStudent(studentNameInput, students);
+              return sug
+                ? {
+                    name: sug.student.name,
+                    onUse: () => {
+                      setStudentNameInput(sug.student.name);
+                      setSelectedStudentId(sug.student.id);
+                    },
+                  }
+                : null;
+            })()}
+            showStudentName={batchMode || !!studentNameInput || studentNameConfidence != null}
           />
         </>
       )}
@@ -1750,6 +1897,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
               </>
             ) : (
               <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
+                {savedStudentName && <><strong>{savedStudentName}</strong> — </>}
                 A nota <strong>{correction?.totalScore.toFixed(2).replace('.', ',')}</strong> foi registrada
                 para esta avaliação. As respostas foram salvas no banco de dados.
               </p>
@@ -1798,9 +1946,38 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
               consensusCheck={consensusCheck}
               sheetVariant={omrResult.sheetVariant}
               objectiveCount={objectiveCount}
+              studentName={savedStudentName}
+              showStudentName={!!savedStudentName}
               readOnly
             />
           )}
+
+          <NameScoreList
+            rows={nameScoreRows}
+            maxScore={correction?.maxScore ?? null}
+            copied={csvCopied}
+            onCopy={async () => {
+              try {
+                await navigator.clipboard.writeText(
+                  buildNameScoreCsv(nameScoreRows.map((r) => ({ ...r, maxScore: correction?.maxScore ?? null }))),
+                );
+                setCsvCopied(true);
+                setTimeout(() => setCsvCopied(false), 2500);
+              } catch { /* clipboard indisponível: CSV continua baixável */ }
+            }}
+            onDownload={() => {
+              const csv = buildNameScoreCsv(
+                nameScoreRows.map((r) => ({ ...r, maxScore: correction?.maxScore ?? null })),
+              );
+              const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement('a');
+              a.href = url;
+              a.download = 'nome-nota.csv';
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          />
 
           {/* Respostas discursivas: o aluno escreve nas linhas da prova — o celular lê a escrita à mão. */}
           {discursiveQuestions.length > 0 && selectedExamId && (
@@ -1817,6 +1994,53 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           )}
         </>
       )}
+    </div>
+  );
+}
+
+// Lista nome/nota registrada na avaliação (correção em lote).
+function NameScoreList({
+  rows,
+  maxScore,
+  copied,
+  onCopy,
+  onDownload,
+}: {
+  rows: Array<{ name: string; score: number }>;
+  maxScore: number | null;
+  copied: boolean;
+  onCopy: () => void;
+  onDownload: () => void;
+}) {
+  if (rows.length === 0) return null;
+  const fmt = (n: number) => n.toFixed(2).replace('.', ',');
+  return (
+    <div className="card p-5">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
+        <h3 className="font-display text-base font-semibold text-navy-900">
+          Nome e nota registrados ({rows.length})
+        </h3>
+        <div className="flex gap-2">
+          <button type="button" onClick={onCopy} className="btn-secondary">
+            {copied ? 'Copiado ✓' : 'Copiar lista'}
+          </button>
+          <button type="button" onClick={onDownload} className="btn-secondary">
+            Baixar CSV
+          </button>
+        </div>
+      </div>
+      <ol className="divide-y divide-navy-50 text-sm">
+        {rows.map((r, i) => (
+          <li key={i} className="flex items-center justify-between gap-3 py-2">
+            <span className="text-navy-700">
+              {i + 1}. {r.name || '(sem nome)'}
+            </span>
+            <strong className="text-teal-700">
+              {fmt(r.score)}{maxScore != null ? ` / ${fmt(maxScore)}` : ''}
+            </strong>
+          </li>
+        ))}
+      </ol>
     </div>
   );
 }

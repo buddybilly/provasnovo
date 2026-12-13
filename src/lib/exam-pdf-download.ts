@@ -55,35 +55,73 @@ function questionTopsPx(el: HTMLElement, canvas: HTMLCanvasElement): number[] {
 type Slice = { start: number; height: number };
 
 /**
- * Divide o canvas em fatias de altura A4. Cada corte cai no topo de uma
- * questão (com uma folguinha acima, para não decepar o cabeçalho dela);
- * se nenhuma questão couber até o limite da fatia, o corte é reto.
- * A última fatia fica com o resto, mesmo que mais curta que uma página.
+ * Altura útil de uma página impressa do documento que flui (prova):
+ * A4 menos as margens do @page (16mm topo + 18mm base) = 263mm.
+ * Fatiar o download nessa altura — e não nos 297mm cheios — faz a
+ * paginação do arquivo baixado coincidir com a da impressão direta.
+ * Antes o download juntava mais questões por página que a impressão
+ * (descompasso entre as folhas, 2026-12-13).
  */
-function buildSlices(canvas: HTMLCanvasElement, questionTops: number[]): Slice[] {
-  const sliceH = canvas.width * (PAGE_H_MM / PAGE_W_MM);
+const FLOW_PAGE_H_MM = 263;
+
+/**
+ * Divide o canvas em fatias de altura de página. Cada corte cai no topo
+ * de uma questão (com uma folguinha acima, para não decepar o cabeçalho
+ * dela); se nenhuma questão couber até o limite da fatia, o corte é reto.
+ * Cortes forçados (início da seção discursiva, que na impressão sempre
+ * começa em página nova) são respeitados. A última fatia fica com o
+ * resto, mesmo que mais curta que uma página — mas fatia residual
+ * minúscula (só padding de tela) nunca vira página em branco.
+ */
+function buildSlices(
+  canvas: HTMLCanvasElement,
+  questionTops: number[],
+  pageHeightMm: number,
+  forcedCuts: number[] = [],
+): Slice[] {
+  const sliceH = canvas.width * (pageHeightMm / PAGE_W_MM);
   const slices: Slice[] = [];
   let pos = 0;
+  const cuts = [...forcedCuts].filter((c) => c > 40 && c < canvas.height).sort((a, b) => a - b);
   // Só corta quando sobra mais que ~1 página; o resto vira a última fatia.
-  while (canvas.height - pos > sliceH * 1.08) {
+  while (canvas.height - pos > sliceH * 1.02) {
     const target = pos + sliceH;
-    let cut = target;
-    for (const t of questionTops) {
-      const c = t - 6; // folga acima do topo da questão
-      if (c <= pos + 40) continue;
-      if (c > target) break;
-      cut = c;
+    const forced = cuts.find((c) => c > pos + 40 && c <= target);
+    let cut = forced ?? target;
+    if (!forced) {
+      for (const t of questionTops) {
+        const c = t - 6; // folga acima do topo da questão
+        if (c <= pos + 40) continue;
+        if (c > target) break;
+        cut = c;
+      }
+      // Evita uma última fatia minúscula: se restar menos de 15% de uma
+      // página depois do corte, estende esta fatia até o fim (ela sai um
+      // pouco mais estreita no PDF, mas sem cortar nada).
+      if (canvas.height - cut < sliceH * 0.15) cut = canvas.height;
     }
-    // Evita uma última fatia minúscula: se restar menos de 15% de uma
-    // página depois do corte, estende esta fatia até o fim (ela sai um
-    // pouco mais estreita no PDF, mas sem cortar nada).
-    if (canvas.height - cut < sliceH * 0.15) cut = canvas.height;
     slices.push({ start: pos, height: cut - pos });
     pos = cut;
     if (pos >= canvas.height) break;
   }
-  if (pos < canvas.height) slices.push({ start: pos, height: canvas.height - pos });
+  // Resto final: só vira página se tiver conteúdo de verdade (>3% de uma
+  // página); resíduo de padding não gera folha em branco no fim.
+  if (canvas.height - pos > sliceH * 0.03) {
+    slices.push({ start: pos, height: canvas.height - pos });
+  } else if (slices.length > 0 && pos < canvas.height) {
+    slices[slices.length - 1].height = canvas.height - slices[slices.length - 1].start;
+  }
   return slices;
+}
+
+/** Topo da seção discursiva dentro do elemento, em px do canvas. */
+function discursiveSectionTopPx(el: HTMLElement, canvas: HTMLCanvasElement): number[] {
+  const section = el.querySelector<HTMLElement>('.pdf-discursive-section');
+  if (!section) return [];
+  const elRect = el.getBoundingClientRect();
+  const factor = canvas.width / el.offsetWidth;
+  const top = (section.getBoundingClientRect().top - elRect.top) * factor;
+  return Number.isFinite(top) && top > 0 && top < canvas.height ? [top] : [];
 }
 
 function cropCanvas(source: HTMLCanvasElement, startY: number, height: number): HTMLCanvasElement {
@@ -113,14 +151,24 @@ export async function downloadExamPdf(rootEl: HTMLElement, fileName: string): Pr
   for (const el of elements) {
     const canvas = await capturePage(el);
     const tops = questionTopsPx(el, canvas);
-    const slices = buildSlices(canvas, tops);
+    // Folha de respostas e verso em branco são páginas A4 inteiras
+    // (297mm); o documento que flui (questões) pagina na altura útil
+    // da impressão (263mm), com a seção discursiva começando página
+    // nova — mesma paginação do diálogo de impressão.
+    const isFullPage = el.classList.contains('omr-page') || el.classList.contains('pdf-blank-verso');
+    const slices = isFullPage
+      ? [{ start: 0, height: canvas.height }]
+      : buildSlices(canvas, tops, FLOW_PAGE_H_MM, discursiveSectionTopPx(el, canvas));
     for (const s of slices) {
       const sliceCanvas = s.height >= canvas.height ? canvas : cropCanvas(canvas, s.start, s.height);
       const imgData = sliceCanvas.toDataURL('image/jpeg', 0.95);
       const { w, h } = fitInA4(sliceCanvas.width, sliceCanvas.height);
       if (!firstPage) doc.addPage();
       firstPage = false;
-      doc.addImage(imgData, 'JPEG', (PAGE_W_MM - w) / 2, 0, w, h);
+      // Fatia do documento que flui entra abaixo da margem superior da
+      // impressão (16mm); folha/verso ocupam a página inteira.
+      const y = isFullPage ? 0 : Math.min(16, PAGE_H_MM - h);
+      doc.addImage(imgData, 'JPEG', (PAGE_W_MM - w) / 2, y, w, h);
     }
   }
 

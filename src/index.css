@@ -107,9 +107,14 @@
 }
 .pdf-blank-verso-note {
   margin: 0;
-  font-size: 8pt;
-  color: #b5b5b5;
+  /* Na prévia, legível: é a única folha em branco intencional do
+     documento (verso da folha de respostas). No papel, volta a ser
+     marca mínima em cinza claro (regra em @media print). */
+  font-size: 11pt;
+  font-weight: 600;
+  color: #8a8a8a;
   text-align: center;
+  padding-bottom: 10mm;
 }
 
 /* Folha de respostas institucional v2.0 — reproduz o modelo da instituição.
@@ -809,7 +814,11 @@
 }
 
 .pdf-discursive-half {
-  height: 131.5mm;
+  /* 131mm (não 131,5): duas metades somam 262mm, 1mm de folga dentro da
+     área imprimível de 263mm — no encaixe exato, qualquer arredondamento
+     de fonte/borda empurrava a segunda metade para a página seguinte e
+     deixava meia página em branco. */
+  height: 131mm;
   box-sizing: border-box;
   margin-bottom: 0;
   display: flex;
@@ -1274,6 +1283,24 @@
   body *:not(:has(.pdf-print-root)):not(.pdf-print-root):not(.pdf-print-root *) {
     display: none !important;
   }
+  /* Ancestrais do documento (layout, card, contêiner da prévia) continuam
+     no layout por conterem o .pdf-print-root — sem zerar margem, padding,
+     borda e largura deles, o respiro da tela vazava para o papel: a área
+     de texto estreitava, a paginação da impressão divergia da prévia e
+     sobravam páginas quase em branco (2026-12-13). */
+  body *:has(.pdf-print-root):not(.pdf-print-root) {
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: none !important;
+    width: auto !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+  }
   html, body {
     margin: 0;
     padding: 0;
@@ -1324,11 +1351,15 @@
      página) e o break-after garante o conteúdo seguinte na frente da
      próxima folha física. */
   .pdf-document.pdf-blank-verso {
-    height: 255mm;
-    min-height: 255mm;
+    height: 250mm;
+    min-height: 250mm;
   }
   .pdf-blank-verso-note {
     margin-bottom: 4mm;
+    padding-bottom: 0;
+    font-size: 8pt;
+    font-weight: 400;
+    color: #b5b5b5;
   }
   .pdf-page:last-child {
     break-after: auto;

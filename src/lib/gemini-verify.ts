@@ -24,6 +24,9 @@
 
 import { supabase } from '@/lib/supabase';
 import type { OmrAnswer } from '@/lib/omr-processor';
+import { parseStudentNameReading, type StudentNameReading } from '@/lib/student-name';
+
+export type { StudentNameReading };
 
 export type GeminiQuestionReading = {
   questionNumber: number;
@@ -40,8 +43,8 @@ export type GeminiDiscordance = {
 };
 
 export type GeminiCheck =
-  | { status: 'agree'; model: string | null }
-  | { status: 'disagree'; model: string | null; discordances: GeminiDiscordance[] }
+  | { status: 'agree'; model: string | null; studentName?: StudentNameReading | null }
+  | { status: 'disagree'; model: string | null; discordances: GeminiDiscordance[]; studentName?: StudentNameReading | null }
   | { status: 'unavailable'; reason: string };
 
 const LABELS = ['A', 'B', 'C', 'D', 'E'];
@@ -196,10 +199,15 @@ export async function verifyWithGemini(
       return { status: 'unavailable', reason: 'a Gemini não devolveu leitura' };
     }
     const model = (data as { model?: string })?.model ?? null;
+    // Nome manuscrito do cabeçalho, lido na mesma conferência. Nunca é
+    // gravado sozinho: a tela pede confirmação nome+nota (lote).
+    const studentName = parseStudentNameReading(
+      (data as { studentName?: unknown })?.studentName,
+    );
     const discordances = compareReadings(omrAnswers, parsed);
     return discordances.length === 0
-      ? { status: 'agree', model }
-      : { status: 'disagree', model, discordances };
+      ? { status: 'agree', model, studentName }
+      : { status: 'disagree', model, discordances, studentName };
   } catch (err) {
     return {
       status: 'unavailable',
