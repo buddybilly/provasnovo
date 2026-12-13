@@ -33,6 +33,7 @@ import {
 import { recognizeHandwriting, warmUpOcr } from '@/lib/handwriting-ocr';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import { verifyWithGemini, imageDataToDataUrl, type GeminiCheck } from '@/lib/gemini-verify';
+import { compareConsensus, type ConsensusCheck } from '@/lib/omr-consensus';
 import {
   Camera,
   RefreshCw,
@@ -78,6 +79,8 @@ type LiveConfirmData = {
   auto?: boolean;
   /** Conferência Gemini da leitura (selo/aviso na tela de salvo). */
   geminiCheck?: GeminiCheck | null;
+  /** Consenso das 3 capturas (selo na tela de salvo). */
+  consensusCheck?: ConsensusCheck | null;
 };
 
 type Props = {
@@ -209,6 +212,8 @@ export function OmrLiveReader({
   /** Etapa real do worker durante o processamento ("Lendo bolhas…"). */
   const [processingStage, setProcessingStage] = useState('');
   const [geminiCheck, setGeminiCheck] = useState<GeminiCheck | null>(null);
+  const [consensusCheck, setConsensusCheck] = useState<ConsensusCheck | null>(null);
+  const [lastReadAt, setLastReadAt] = useState<Date | null>(null);
 
   // Leitura automática (sem fotografar) + modo discursiva.
   const [mode, setMode] = useState<'objetiva' | 'discursiva'>('objetiva');
@@ -499,27 +504,55 @@ export function OmrLiveReader({
 
     processingRef.current = true;
     setIsCapturing(true);
+    // Captura nova nunca reexibe a leitura anterior.
+    setOmrResult(null);
+    setCorrection(null);
+    setManualAnswers([]);
+    setGeminiCheck(null);
+    setConsensusCheck(null);
+    setLastReadAt(null);
     setFeedback({ status: 'processing', message: 'Capturando frame...' });
     setError(null);
 
     try {
-      const imageData = captureVideoFrameImageData(video, MAX_DIM);
-      if (!imageData) {
-        setError('Não foi possível capturar a imagem da câmera. Verifique se a câmera está funcionando e tente novamente.');
+      // Consenso de 3 capturas: três frames distintos da mesma folha,
+      // capturados com a câmera ainda na tela (a fase 'processing'
+      // desmonta o <video>). Só aceita automaticamente se as três
+      // leituras concordarem questão a questão.
+      const frames: ImageData[] = [];
+      for (let i = 0; i < 3; i++) {
+        if (i > 0) await new Promise((r) => setTimeout(r, 400));
+        if (!mountedRef.current) return;
+        const frame = captureVideoFrameImageData(video, MAX_DIM);
+        if (!frame) break;
+        frames.push(frame);
+        setFeedback({ status: 'processing', message: `Captura ${frames.length} de 3 — segure firme…` });
+      }
+      const imageData = frames[0];
+      if (!imageData || frames.length < 3) {
+        setError('Não foi possível capturar as 3 imagens da câmera para o consenso. Verifique se a câmera está funcionando, segure firme e tente novamente.');
         setFeedback({ status: 'searching', message: 'Câmera ativa. Posicione o cartão e clique em "Capturar agora".' });
         return;
       }
 
-      setFeedback({ status: 'processing', message: 'Processando no Web Worker (não bloqueia a interface)...' });
+      setFeedback({ status: 'processing', message: 'Lendo as 3 capturas (consenso)…' });
       setPhase('processing');
       setProcessingStage('');
 
       // O callback mostra a etapa real do worker ("Lendo bolhas…") em vez
       // de um "Processando..." parado. Com o pré-aquecimento, o OpenCV já
       // está carregado e essa etapa é instantânea.
-      const workerResult = await processViaWorker(imageData, objectiveCountRef.current, (_step, label) => {
-        if (mountedRef.current) setProcessingStage(label);
-      }, sheetVariantRef.current);
+      const workerResults = [];
+      for (let i = 0; i < frames.length; i++) {
+        setProcessingStage(`Lendo captura ${i + 1} de 3…`);
+        workerResults.push(
+          await processViaWorker(frames[i], objectiveCountRef.current, (_step, label) => {
+            if (mountedRef.current) setProcessingStage(`Captura ${i + 1} de 3 — ${label}`);
+          }, sheetVariantRef.current),
+        );
+        if (!mountedRef.current) return;
+      }
+      const workerResult = workerResults[0];
 
       if (!mountedRef.current) return;
 
@@ -553,7 +586,32 @@ export function OmrLiveReader({
         // manualmente e as bolhas foram lidas pela geometria da folha.
         setError('O QR Code não foi lido, mas as alternativas foram lidas. Confira as respostas abaixo antes de registrar.');
       }
+      // As outras capturas também precisam ler com alinhamento seguro:
+      // captura que falha/recusa não vira voto — pede reenquadrar em vez
+      // de aceitar consenso parcial.
+      const otherResults = workerResults.slice(1).map(workerResultToOmrResult);
+      const failedCapture = workerResults.findIndex(
+        (wr, i) =>
+          i > 0 &&
+          (!wr.success ||
+            otherResults[i - 1].warnings.some(
+              (w) =>
+                w.includes('ALINHAMENTO_NAO_CONFIRMADO') ||
+                w.includes('LEITURA_IMPLAUSIVEL') ||
+                w.includes('QR_TESTE_ZERADO'),
+            )),
+      );
+      if (failedCapture > 0) {
+        setError(`A captura ${failedCapture + 1} de 3 não alinhou com segurança, então o consenso não fechou e não vou entregar uma leitura que pode estar errada. Enquadre o QUADRO DE RESPOSTAS inteiro, segure firme e capture de novo.`);
+        setPhase('camera');
+        setFeedback({ status: 'partial', message: 'Consenso não fechou — enquadre o quadro de respostas e tente de novo.' });
+        return;
+      }
+      const consensus = compareConsensus([result.answers, ...otherResults.map((r) => r.answers)]);
+      setConsensusCheck(consensus);
+
       setOmrResult(result);
+      setLastReadAt(new Date());
       setManualAnswers([...result.answers]);
       const corr = correctAnswers(result.answers, gabaritoRef.current);
       setCorrection(corr);
@@ -572,9 +630,9 @@ export function OmrLiveReader({
 
       // Leitura limpa: registra a nota sozinha, sem pedir confirmação.
       // Se o registro falhar, cai na revisão manual com a leitura intacta.
-      if (isCleanRead(result.answers) && check.status !== 'disagree') {
+      if (isCleanRead(result.answers) && check.status !== 'disagree' && consensus.status === 'agree') {
         setFeedback({ status: 'processing', message: 'Leitura limpa — registrando a nota automaticamente...' });
-        const ok = await confirmWith({ answers: result.answers, correction: corr, omrResult: result, notes: '', auto: true, geminiCheck: check });
+        const ok = await confirmWith({ answers: result.answers, correction: corr, omrResult: result, notes: '', auto: true, geminiCheck: check, consensusCheck: consensus });
         stopCamera();
         if (ok) return;
         setError('Não foi possível registrar a nota automaticamente (pode já existir um cartão para este aluno, ou a conexão falhou). Confira as respostas abaixo e toque em "Registrar nota" para tentar de novo.');
@@ -800,11 +858,11 @@ export function OmrLiveReader({
 
   const handleConfirm = useCallback(async (notes: string) => {
     if (!omrResult || !correction) return;
-    const ok = await confirmWith({ answers: manualAnswers, correction, omrResult, notes, geminiCheck });
+    const ok = await confirmWith({ answers: manualAnswers, correction, omrResult, notes, geminiCheck, consensusCheck });
     if (!ok) {
       setError('Não foi possível registrar a nota (pode já existir um cartão para este aluno, ou a conexão falhou). Confira as respostas abaixo e toque em "Registrar nota" para tentar de novo.');
     }
-  }, [confirmWith, omrResult, correction, manualAnswers, geminiCheck]);
+  }, [confirmWith, omrResult, correction, manualAnswers, geminiCheck, consensusCheck]);
 
   /** Confirma a nota sugerida da discursiva (o professor pode ajustar antes). */
   const handleSaveDiscursive = useCallback(async () => {
@@ -843,6 +901,7 @@ export function OmrLiveReader({
     setCorrection(null);
     setManualAnswers([]);
     setGeminiCheck(null);
+    setConsensusCheck(null);
     setError(null);
     setPhase('idle');
     setCameraState('off');
@@ -926,6 +985,11 @@ export function OmrLiveReader({
               {omrResult.cardVersion && (
                 <span className="text-xs text-navy-500">Modelo: v{omrResult.cardVersion}</span>
               )}
+              {lastReadAt && (
+                <span className="text-xs font-semibold text-navy-700">
+                  Leitura de {lastReadAt.toLocaleTimeString('pt-BR')}
+                </span>
+              )}
             </div>
           </div>
         )}
@@ -939,6 +1003,9 @@ export function OmrLiveReader({
           onReset={handleReset}
           isSaving={isSaving}
           geminiCheck={geminiCheck}
+          consensusCheck={consensusCheck}
+          sheetVariant={omrResult.sheetVariant}
+          objectiveCount={objectiveCount}
         />
       </div>
     );

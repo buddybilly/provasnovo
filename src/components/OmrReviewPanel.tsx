@@ -19,6 +19,9 @@ import {
 } from 'lucide-react';
 import type { OmrAnswer, BubbleStatus, CorrectionResult } from '@/lib/omr-processor';
 import type { GeminiCheck, GeminiDiscordance } from '@/lib/gemini-verify';
+import type { ConsensusCheck, ConsensusDiscordance } from '@/lib/omr-consensus';
+import { drawConferenceAnnotations } from '@/lib/omr-annotation';
+import type { OmrSheetVariant } from '@/lib/omr-layout';
 
 type Props = {
   annotatedCanvas: HTMLCanvasElement | null;
@@ -41,6 +44,16 @@ type Props = {
    * o professor decidir; indisponível avisa sem travar a correção.
    */
   geminiCheck?: GeminiCheck | null;
+  /**
+   * Consenso de 3 capturas (só leitura ao vivo): concordância vira selo;
+   * discordância destaca as questões e bloqueia o registro automático.
+   * Na foto enviada é null/ausente — consenso não se aplica.
+   */
+  consensusCheck?: ConsensusCheck | null;
+  /** Variante da folha lida, para desenhar os círculos de conferência. */
+  sheetVariant?: OmrSheetVariant | null;
+  /** Nº de objetivas, para a geometria dos círculos de conferência. */
+  objectiveCount?: number;
 };
 
 /**
@@ -82,6 +95,9 @@ export function OmrReviewPanel({
   isSaving,
   readOnly = false,
   geminiCheck = null,
+  consensusCheck = null,
+  sheetVariant = null,
+  objectiveCount = 0,
 }: Props) {
   const [notes, setNotes] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -89,15 +105,26 @@ export function OmrReviewPanel({
   const [expandedConfirmed, setExpandedConfirmed] = useState<number | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
 
+  // Imagem anotada de conferência: círculos verde=certa /
+  // vermelho=errada, rasurada, dupla ou em branco sobre a foto lida,
+  // redesenhados quando respostas/correção mudam (edição manual inclusa).
   useEffect(() => {
     if (annotatedCanvas && canvasContainerRef.current) {
+      const display =
+        sheetVariant && objectiveCount > 0
+          ? drawConferenceAnnotations(annotatedCanvas, answers, correction, sheetVariant, objectiveCount)
+          : annotatedCanvas;
       canvasContainerRef.current.innerHTML = '';
       const wrapper = document.createElement('div');
       wrapper.className = 'flex justify-center';
-      wrapper.appendChild(annotatedCanvas);
+      if (display) {
+        display.style.maxWidth = '100%';
+        display.style.height = 'auto';
+        wrapper.appendChild(display);
+      }
       canvasContainerRef.current.appendChild(wrapper);
     }
-  }, [annotatedCanvas]);
+  }, [annotatedCanvas, answers, correction, sheetVariant, objectiveCount]);
 
   const discordanceByQuestion = new Map(
     geminiCheck?.status === 'disagree'
@@ -106,8 +133,17 @@ export function OmrReviewPanel({
   );
   // Discordância com a Gemini também exige conferência, mesmo em questão
   // que o OMR leu como limpa.
+  const consensusByQuestion = new Map(
+    consensusCheck?.status === 'disagree'
+      ? consensusCheck.discordances.map((d) => [d.questionNumber, d])
+      : [],
+  );
   const uncertainAnswers = answers.filter(
-    (a) => a.status === 'doubtful' || a.status === 'double' || discordanceByQuestion.has(a.questionNumber),
+    (a) =>
+      a.status === 'doubtful' ||
+      a.status === 'double' ||
+      discordanceByQuestion.has(a.questionNumber) ||
+      consensusByQuestion.has(a.questionNumber),
   );
   const confirmedAnswers = answers.filter((a) => !uncertainAnswers.includes(a));
   const doubtfulCount = uncertainAnswers.length;
@@ -120,6 +156,83 @@ export function OmrReviewPanel({
 
   return (
     <div className="space-y-5 animate-fade-in">
+      {/* Conferência Gemini: selo de concordância, discordâncias para o
+          professor decidir, ou aviso de indisponibilidade (sem travar). */}
+      {geminiCheck?.status === 'agree' && (
+        <div className="flex items-center gap-2 rounded-lg border border-green-300 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
+          <CheckCircle2 size={18} />
+          Conferido pela Gemini ✓ — a segunda leitura concordou com o leitor em todas as questões.
+        </div>
+      )}
+      {geminiCheck?.status === 'disagree' && (
+        <div className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <p className="flex items-center gap-2 font-bold">
+            <AlertTriangle size={18} />
+            A Gemini discordou do leitor em {geminiCheck.discordances.length}{' '}
+            {geminiCheck.discordances.length === 1 ? 'questão' : 'questões'} — confira e decida:
+          </p>
+          <ul className="mt-2 space-y-1">
+            {geminiCheck.discordances.map((d) => (
+              <li key={d.questionNumber}>
+                <strong>Q{d.questionNumber.toString().padStart(2, '0')}</strong>: leitor leu{' '}
+                <strong>{d.omrText}</strong> · Gemini leu <strong>{d.geminiText}</strong>
+              </li>
+            ))}
+          </ul>
+          {!readOnly && (
+            <p className="mt-2">
+              A nota <strong>não</strong> foi registrada sozinha. Toque na alternativa que o aluno
+              realmente marcou nas questões destacadas e registre.
+            </p>
+          )}
+        </div>
+      )}
+      {!geminiCheck && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <AlertTriangle size={18} />
+          Conferência Gemini não realizada nesta leitura — confira o gabarito questão a questão
+          ou leia a folha de novo.
+        </div>
+      )}
+      {geminiCheck?.status === 'unavailable' && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <AlertTriangle size={18} />
+          Conferência Gemini indisponível — a correção seguiu só com o leitor. Confira o gabarito
+          questão a questão.
+        </div>
+      )}
+
+      {/* Consenso de 3 capturas (leitura ao vivo): selo ou divergências. */}
+      {consensusCheck?.status === 'agree' && (
+        <div className="flex items-center gap-2 rounded-lg border border-green-300 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
+          <CheckCircle2 size={18} />
+          Consenso das {consensusCheck.captures} capturas ✓ — as três leituras concordaram questão a questão.
+        </div>
+      )}
+      {consensusCheck?.status === 'disagree' && (
+        <div className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <p className="flex items-center gap-2 font-bold">
+            <AlertTriangle size={18} />
+            As {consensusCheck.captures} capturas discordaram em {consensusCheck.discordances.length}{' '}
+            {consensusCheck.discordances.length === 1 ? 'questão' : 'questões'} — confira e decida:
+          </p>
+          <ul className="mt-2 space-y-1">
+            {consensusCheck.discordances.map((d) => (
+              <li key={d.questionNumber}>
+                <strong>Q{d.questionNumber.toString().padStart(2, '0')}</strong>:{' '}
+                {d.readings.map((r, i) => `captura ${i + 1} leu ${r}`).join(' · ')}
+              </li>
+            ))}
+          </ul>
+          {!readOnly && (
+            <p className="mt-2">
+              A nota <strong>não</strong> foi registrada sozinha. Confira as questões destacadas
+              na imagem anotada e registre.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* Summary */}
       {correction && (
         <div className="card p-5">
@@ -159,51 +272,12 @@ export function OmrReviewPanel({
         </div>
       )}
 
-      {/* Conferência Gemini: selo de concordância, discordâncias para o
-          professor decidir, ou aviso de indisponibilidade (sem travar). */}
-      {geminiCheck?.status === 'agree' && (
-        <div className="flex items-center gap-2 rounded-lg border border-green-300 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
-          <CheckCircle2 size={18} />
-          Conferido pela Gemini ✓ — a segunda leitura concordou com o leitor em todas as questões.
-        </div>
-      )}
-      {geminiCheck?.status === 'disagree' && (
-        <div className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
-          <p className="flex items-center gap-2 font-bold">
-            <AlertTriangle size={18} />
-            A Gemini discordou do leitor em {geminiCheck.discordances.length}{' '}
-            {geminiCheck.discordances.length === 1 ? 'questão' : 'questões'} — confira e decida:
-          </p>
-          <ul className="mt-2 space-y-1">
-            {geminiCheck.discordances.map((d) => (
-              <li key={d.questionNumber}>
-                <strong>Q{d.questionNumber.toString().padStart(2, '0')}</strong>: leitor leu{' '}
-                <strong>{d.omrText}</strong> · Gemini leu <strong>{d.geminiText}</strong>
-              </li>
-            ))}
-          </ul>
-          {!readOnly && (
-            <p className="mt-2">
-              A nota <strong>não</strong> foi registrada sozinha. Toque na alternativa que o aluno
-              realmente marcou nas questões destacadas e registre.
-            </p>
-          )}
-        </div>
-      )}
-      {geminiCheck?.status === 'unavailable' && (
-        <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-          <AlertTriangle size={18} />
-          Conferência Gemini indisponível — a correção seguiu só com o leitor. Confira o gabarito
-          questão a questão.
-        </div>
-      )}
-
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {/* Annotated image */}
         <div className="card p-4">
           <h3 className="mb-3 flex items-center gap-2 font-display text-base font-semibold text-navy-900">
             <Eye size={18} />
-            Imagem processada
+            Imagem anotada de conferência
           </h3>
           <div
             ref={canvasContainerRef}
@@ -216,8 +290,8 @@ export function OmrReviewPanel({
             )}
           </div>
           <div className="mt-3 flex flex-wrap gap-3 text-xs">
-            <LegendItem color="bg-green-500" label="Resposta correta (gabarito)" />
-            <LegendItem color="bg-red-500" label="Conferir / aluno marcou" />
+            <LegendItem color="bg-green-500" label="Certa (gabarito)" />
+            <LegendItem color="bg-red-500" label="Errada, rasurada, dupla ou em branco" />
             <LegendItem color="bg-navy-300" label="Não marcada" />
           </div>
         </div>
@@ -239,6 +313,7 @@ export function OmrReviewPanel({
                   corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
                   onAnswerChange={onAnswerChange}
                   discordance={discordanceByQuestion.get(ans.questionNumber)}
+                  consensusDiscordance={consensusByQuestion.get(ans.questionNumber)}
                   readOnly
                 />
               ))}
@@ -254,6 +329,7 @@ export function OmrReviewPanel({
                     corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
                     onAnswerChange={onAnswerChange}
                     discordance={discordanceByQuestion.get(ans.questionNumber)}
+                  consensusDiscordance={consensusByQuestion.get(ans.questionNumber)}
                   />
                 ))}
               </>
@@ -277,6 +353,7 @@ export function OmrReviewPanel({
                         corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
                         onAnswerChange={onAnswerChange}
                         discordance={discordanceByQuestion.get(ans.questionNumber)}
+                  consensusDiscordance={consensusByQuestion.get(ans.questionNumber)}
                         compact
                         expanded={expandedConfirmed === ans.questionNumber}
                         onToggleExpand={() =>
@@ -297,6 +374,7 @@ export function OmrReviewPanel({
                   corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
                   onAnswerChange={onAnswerChange}
                   discordance={discordanceByQuestion.get(ans.questionNumber)}
+                  consensusDiscordance={consensusByQuestion.get(ans.questionNumber)}
                 />
               ))}
           </div>
@@ -405,6 +483,7 @@ function AnswerRow({
   corr,
   onAnswerChange,
   discordance,
+  consensusDiscordance,
   compact = false,
   expanded = false,
   onToggleExpand,
@@ -414,6 +493,7 @@ function AnswerRow({
   corr: CorrectionAnswer | undefined;
   onAnswerChange: (questionNumber: number, newLabel: string | null) => void;
   discordance?: GeminiDiscordance;
+  consensusDiscordance?: ConsensusDiscordance;
   compact?: boolean;
   expanded?: boolean;
   onToggleExpand?: () => void;
@@ -421,7 +501,7 @@ function AnswerRow({
 }) {
   const cfg = statusConfig[ans.status];
   const StatusIcon = cfg.icon;
-  const isUncertain = ans.status === 'doubtful' || ans.status === 'double' || !!discordance;
+  const isUncertain = ans.status === 'doubtful' || ans.status === 'double' || !!discordance || !!consensusDiscordance;
 
   // Linha compacta: só o essencial da resposta já validada. O seletor de
   // bolhas aparece ao tocar em "Editar", sem sair da lista.
@@ -489,6 +569,11 @@ function AnswerRow({
         </span>
       </div>
 
+      {consensusDiscordance && (
+        <p className="mt-2 rounded-md bg-red-600 px-2 py-1 text-xs font-bold text-white">
+          Capturas discordaram: {consensusDiscordance.readings.map((r, i) => `${i + 1}ª leu ${r}`).join(' · ')} — confira a folha e decida.
+        </p>
+      )}
       {discordance && (
         <p className="mt-2 rounded-md bg-red-600 px-2 py-1 text-xs font-bold text-white">
           Discordância: leitor leu {discordance.omrText} · Gemini leu {discordance.geminiText} — confira a folha e decida.

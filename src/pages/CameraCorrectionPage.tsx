@@ -20,6 +20,7 @@ import { decodeExamQrFromFile } from '@/lib/exam-qr';
 import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, warmUpWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
 import { verifyWithGemini, shrinkDataUrl, type GeminiCheck } from '@/lib/gemini-verify';
+import type { ConsensusCheck } from '@/lib/omr-consensus';
 import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
 import { OmrPhysicalTestPanel } from '@/components/OmrPhysicalTestPanel';
@@ -51,7 +52,7 @@ type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
 // reabrir pode retomar a página suspensa SEM recarregar — bundle e worker
 // antigos continuam rodando. Mostrar a versão e avisar quando há uma nova
 // evita testar código velho achando que é o novo (2026-12-13).
-export const CORRECTION_VERSION = 'leitura v3.4 · conferência Gemini · 13/12/2026';
+export const CORRECTION_VERSION = 'leitura v3.6 · consenso de 3 capturas + imagem anotada · 13/12/2026';
 
 // Nenhuma chamada ao banco pode travar a tela sem resultado: leitura limpa
 // registra a nota sozinha, e se o salvamento pendurar (sessão travada,
@@ -112,6 +113,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [examReloadTick, setExamReloadTick] = useState(0);
   const examSelectorRef = useRef<HTMLDivElement>(null);
   const autoPreselectDone = useRef(false);
+  const loadedExamIdRef = useRef<string | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [imageElement, setImageElement] = useState<HTMLImageElement | null>(null);
   const [omrResult, setOmrResult] = useState<OmrResult | null>(null);
@@ -125,6 +127,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [autoRegistered, setAutoRegistered] = useState(false);
   // Conferência Gemini da leitura atual (segunda leitura independente).
   const [geminiCheck, setGeminiCheck] = useState<GeminiCheck | null>(null);
+  const [consensusCheck, setConsensusCheck] = useState<ConsensusCheck | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [progressLabel, setProgressLabel] = useState<string | null>(null);
@@ -133,6 +136,10 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [totalTime, setTotalTime] = useState<number | null>(null);
   const [opencvError, setOpencvError] = useState<string | null>(null);
   const [updateAvailable, setUpdateAvailable] = useState(false);
+  // Horário da leitura exibida: prova na tela que o resultado é da
+  // captura atual, não um resultado anterior repetido (2026-12-13:
+  // "o app esta repetindo o mesmo resultado", nota 500/4000 antiga).
+  const [lastReadAt, setLastReadAt] = useState<Date | null>(null);
   const errorRef = useRef<HTMLDivElement>(null);
 
   // Erro precisa aparecer onde o professor está olhando: rola até ele.
@@ -142,6 +149,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
 
   // Detecta versão nova publicada (bundle diferente do carregado) ao abrir
   // e ao voltar para o app — no PWA iOS a página suspensa não recarrega.
+  const phaseRef = useRef(phase);
+  phaseRef.current = phase;
   useEffect(() => {
     const check = async () => {
       try {
@@ -150,13 +159,35 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         const res = await fetch('/index.html', { cache: 'no-store' });
         const html = await res.text();
         const latest = html.match(/index-[^"']+\.js/)?.[0];
-        if (latest && !current.includes(latest)) setUpdateAvailable(true);
+        if (!latest || current.includes(latest)) return;
+        setUpdateAvailable(true);
+        // Bundle publicado difere do carregado: página suspensa do PWA
+        // iOS retomada com código e valores antigos repetia o resultado
+        // anterior (2026-12-13). Recarrega sozinho, uma vez por bundle
+        // novo (guarda em sessionStorage evita loop), nunca no meio de
+        // um processamento. Se já recarregou e continua diferente, o
+        // banner manual permanece como saída.
+        if (phaseRef.current === 'processing') return;
+        const guardKey = `omr_reloaded_for_${latest}`;
+        try {
+          if (sessionStorage.getItem(guardKey)) return;
+          sessionStorage.setItem(guardKey, '1');
+        } catch { /* sem sessionStorage: banner manual resolve */ return; }
+        window.location.reload();
       } catch { /* sem rede: mantém a versão atual */ }
     };
     void check();
     const onVisible = () => { if (document.visibilityState === 'visible') void check(); };
     document.addEventListener('visibilitychange', onVisible);
-    return () => document.removeEventListener('visibilitychange', onVisible);
+    // iOS retoma o PWA suspenso sem visibilitychange confiável:
+    // pageshow/focus cobrem a volta ao app.
+    window.addEventListener('pageshow', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('pageshow', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
   }, []);
   const cancelRef = useRef(false);
   const isConfirmingRef = useRef(false);
@@ -216,7 +247,9 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     let cancelled = false;
     setLoadingPdfData(true);
     setExamLoadError(null);
-    setPdfData(null);
+    // Troca de avaliação zera; recarga da MESMA (volta ao app) mantém os
+    // dados atuais na tela até os novos chegarem.
+    if (loadedExamIdRef.current !== selectedExamId) setPdfData(null);
     loadExamForPdf(selectedExamId)
       .then((data) => {
         if (cancelled) return;
@@ -224,6 +257,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           setExamLoadError('Não foi possível carregar esta avaliação (sem questões vinculadas ou falha de conexão). Toque em "Tentar de novo" ou escolha outra avaliação abaixo.');
           return;
         }
+        loadedExamIdRef.current = selectedExamId;
         setPdfData(data);
         setSelectHint(null);
       })
@@ -244,6 +278,25 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       });
     return () => { cancelled = true; };
   }, [selectedExamId, examReloadTick]);
+
+  // Valores e gabarito sempre atuais: se a configuração foi alterada em
+  // outra sessão (ex.: redistribuição 250 → 120 no computador) com esta
+  // página aberta/suspensa no celular, o pdfData em memória continuava
+  // com os valores antigos e a nota saía velha (500/4000 em 2026-12-13).
+  // Ao voltar ao app, recarrega a avaliação selecionada.
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (!selectedExamId || phaseRef.current === 'processing') return;
+      setExamReloadTick((t) => t + 1);
+    };
+    document.addEventListener('visibilitychange', refresh);
+    window.addEventListener('pageshow', refresh);
+    return () => {
+      document.removeEventListener('visibilitychange', refresh);
+      window.removeEventListener('pageshow', refresh);
+    };
+  }, [selectedExamId]);
 
   // Pré-aquece o worker (jsQR + OpenCV) ao entrar na página, para a
   // primeira foto enviada não pagar o download/compilação do WASM (~11 MB).
@@ -298,17 +351,28 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     [objectiveQuestions],
   );
 
+  // Nova captura NUNCA reexibe resultado anterior: limpa leitura, nota,
+  // respostas manuais e conferência antes de qualquer processamento.
+  const clearReadingState = useCallback(() => {
+    setOmrResult(null);
+    setCorrection(null);
+    setManualAnswers([]);
+    setGeminiCheck(null);
+    setConsensusCheck(null);
+    setAutoRegistered(false);
+    setLastReadAt(null);
+  }, []);
+
   const handleSelectExam = useCallback((examId: string) => {
     setSelectHint(null);
     setExamLoadError(null);
     setSelectedExamId(examId);
     setImagePreview(null);
     setImageElement(null);
-    setOmrResult(null);
-    setCorrection(null);
+    clearReadingState();
     setError(null);
     setPhase('upload');
-  }, []);
+  }, [clearReadingState]);
 
   // Botão principal nunca fica morto: sem avaliação carregada, ele leva o
   // professor até o seletor e explica o que falta, em vez de só desabilitar.
@@ -373,6 +437,12 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const handleFileUpload = useCallback((file: File) => {
     setError(null);
     setOpencvError(null);
+    // Foto nova = leitura nova: apaga o resultado anterior na hora e
+    // volta para 'upload' para o processamento automático disparar —
+    // antes, enviar foto com a tela em revisão/salvo mantinha o
+    // resultado velho na tela ("repetindo o mesmo resultado").
+    clearReadingState();
+    setPhase('upload');
     if (file.type === 'application/pdf') {
       renderPdfFirstPage(file).then((img) => {
         if (img) {
@@ -445,7 +515,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         setError('Não foi possível carregar esta foto. Tente de novo ou envie como JPG.');
       }
     })();
-  }, []);
+  }, [clearReadingState]);
 
   /**
    * Salva a correção no banco — o mesmo fluxo para o registro manual e para
@@ -591,6 +661,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       return;
     }
     if (phase === 'processing') return; // prevent double-click during processing
+    clearReadingState();
     setPhase('processing');
     setError(null);
     setOpencvError(null);
@@ -620,6 +691,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         sheetVariant,
       );
       setOmrResult(result);
+      setLastReadAt(new Date());
 
       if (!result.success) {
         setError(result.error ?? 'Falha no processamento do cartão.');
@@ -702,7 +774,21 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       setProgressLabel(null);
       setProgressStep(null);
     }
-  }, [imageElement, imagePreview, objectiveCount, gabarito, phase, saveCorrection]);
+  }, [imageElement, imagePreview, objectiveCount, gabarito, phase, saveCorrection, clearReadingState]);
+
+  // Nota exibida sempre com os valores ATUAIS: se a configuração foi
+  // redistribuída (250 → 120) e os dados recarregaram, a correção em
+  // tela recalcula em vez de repetir a nota antiga.
+  const gabaritoKey = gabarito.map((g) => `${g.correctLabel}:${g.score}`).join('|');
+  const lastGabaritoKeyRef = useRef(gabaritoKey);
+  useEffect(() => {
+    if (lastGabaritoKeyRef.current === gabaritoKey) return;
+    lastGabaritoKeyRef.current = gabaritoKey;
+    if (manualAnswers.length > 0 && gabarito.length > 0) {
+      setCorrection(correctAnswers(manualAnswers, gabarito));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gabaritoKey]);
 
   const handleAnswerChange = useCallback((questionNumber: number, newLabel: string | null) => {
     setManualAnswers((prev) =>
@@ -757,6 +843,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     notes: string;
     auto?: boolean;
     geminiCheck?: GeminiCheck | null;
+    consensusCheck?: ConsensusCheck | null;
   }): Promise<boolean> => {
     if (!selectedExamId) return false;
     const ok = await saveCorrection({ answers: data.answers, correction: data.correction, omrResult: data.omrResult, notes: data.notes });
@@ -768,7 +855,9 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setManualAnswers([...data.answers]);
     setCorrection(data.correction);
     setGeminiCheck(data.geminiCheck ?? null);
+    setConsensusCheck(data.consensusCheck ?? null);
     setAutoRegistered(data.auto ?? false);
+    setLastReadAt(new Date());
     setLiveReaderMode(false);
     if (batchModeRef.current) setBatchCount((c) => c + 1);
     setPhase('saved');
@@ -869,19 +958,15 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   }, [imageElement, phase, objectiveCount, handleProcess]);
 
   const handleReset = useCallback(() => {
-    setOmrResult(null);
-    setCorrection(null);
-    setManualAnswers([]);
+    clearReadingState();
     setImagePreview(null);
     setImageElement(null);
-    setAutoRegistered(false);
-    setGeminiCheck(null);
     // Em lote, o próximo cartão é de outro aluno: limpa o aluno, mantém a avaliação.
     if (batchModeRef.current) setSelectedStudentId(null);
     setPhase('upload');
     setError(null);
     setOpencvError(null);
-  }, []);
+  }, [clearReadingState]);
 
   // Sem avanço automático após o registro: o gabarito completo fica na
   // tela junto da nota até o professor tocar em avançar/corrigir outro
@@ -917,6 +1002,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
 
   const capturePhoto = useCallback(() => {
     if (!videoRef.current || !canvasRef.current) return;
+    clearReadingState();
+    setPhase('upload');
     const video = videoRef.current;
     const canvas = canvasRef.current;
     canvas.width = video.videoWidth;
@@ -936,7 +1023,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     cameraStream?.getTracks().forEach((t) => t.stop());
     setCameraStream(null);
     setCameraActive(false);
-  }, [cameraStream]);
+  }, [cameraStream, clearReadingState]);
 
   const stopCamera = useCallback(() => {
     cameraStream?.getTracks().forEach((t) => t.stop());
@@ -1113,7 +1200,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           className="flex w-full items-center gap-2.5 rounded-lg border border-teal-300 bg-teal-50 px-4 py-3 text-left text-sm font-semibold text-teal-800"
         >
           <RefreshCw size={18} className="shrink-0" />
-          Nova versão do app disponível — toque aqui para atualizar antes de ler as folhas.
+          ⚠️ Versão antiga do app — toque aqui para atualizar ANTES de ler. Ler agora repete resultado e valores antigos.
         </button>
       )}
 
@@ -1378,6 +1465,10 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
+                // Sem resetar, escolher a MESMA foto de novo não dispara
+                // onChange: nada acontece e o resultado anterior fica na
+                // tela, repetido (2026-12-13).
+                e.target.value = '';
                 if (file) handleFileUpload(file);
               }}
             />
@@ -1593,6 +1684,11 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
                     Modelo: v{omrResult.cardVersion}
                   </span>
                 )}
+                {lastReadAt && (
+                  <span className="text-xs font-semibold text-navy-700">
+                    Leitura de {lastReadAt.toLocaleTimeString('pt-BR')} · {CORRECTION_VERSION}
+                  </span>
+                )}
               </div>
             </div>
           )}
@@ -1606,6 +1702,8 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             onReset={handleReset}
             isSaving={isSaving}
             geminiCheck={geminiCheck}
+            sheetVariant={omrResult.sheetVariant}
+            objectiveCount={objectiveCount}
           />
         </>
       )}
@@ -1620,6 +1718,11 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             <h3 className="font-display text-lg font-semibold text-navy-900">
               {autoRegistered ? 'Nota registrada automaticamente' : 'Correção registrada'}
             </h3>
+            {lastReadAt && (
+              <p className="mt-1 text-xs font-semibold text-navy-500">
+                Leitura de {lastReadAt.toLocaleTimeString('pt-BR')} · {CORRECTION_VERSION}
+              </p>
+            )}
             {autoRegistered && correction ? (
               <>
                 <p className="mt-2 font-display text-3xl font-bold text-teal-700">
@@ -1629,6 +1732,11 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
                   Leitura sem dúvidas, registrada automaticamente. Confira o
                   gabarito completo, questão a questão, logo abaixo.
                 </p>
+                {consensusCheck?.status === 'agree' && (
+                  <p className="mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border border-green-300 bg-green-50 px-3 py-1 text-sm font-semibold text-green-800">
+                    <CheckCircle2 size={16} /> Consenso das {consensusCheck.captures} capturas ✓
+                  </p>
+                )}
                 {geminiCheck?.status === 'agree' && (
                   <p className="mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border border-green-300 bg-green-50 px-3 py-1 text-sm font-semibold text-green-800">
                     <CheckCircle2 size={16} /> Conferido pela Gemini ✓
@@ -1687,6 +1795,9 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
               onReset={handleReset}
               isSaving={isSaving}
               geminiCheck={geminiCheck}
+              consensusCheck={consensusCheck}
+              sheetVariant={omrResult.sheetVariant}
+              objectiveCount={objectiveCount}
               readOnly
             />
           )}
