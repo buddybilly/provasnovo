@@ -25,6 +25,12 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   const objectiveQuestions = questions.filter((q) => q.question_type === 'objetiva');
   const discursiveQuestions = questions.filter((q) => q.question_type === 'discursiva');
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  // Metadados neutros: nenhuma menção ao sistema no arquivo baixado.
+  doc.setProperties({
+    title: `${data.exam.name} — Gabarito do Professor`,
+    author: data.professors.join(' / '),
+    creator: '',
+  });
   let y = PAGE_MARGIN;
 
   const ensureSpace = (needed: number) => {

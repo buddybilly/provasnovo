@@ -268,7 +268,10 @@ export function OmrPhysicalTestPanel({ initialExamId, onResetSelection }: Props 
       if (printed) return;
       printed = true;
       window.addEventListener('afterprint', cleanup);
+      const originalTitle = document.title;
+      document.title = 'Folha de respostas';
       window.print();
+      document.title = originalTitle;
       setTimeout(cleanup, 1500);
     };
 

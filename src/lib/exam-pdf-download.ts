@@ -142,10 +142,12 @@ function fitInA4(wPx: number, hPx: number): { w: number; h: number } {
   return { w: wPx * scale, h: hPx * scale };
 }
 
-export async function downloadExamPdf(rootEl: HTMLElement, fileName: string): Promise<void> {
+export async function downloadExamPdf(rootEl: HTMLElement, fileName: string, title?: string): Promise<void> {
   const pages = Array.from(rootEl.querySelectorAll<HTMLElement>('.pdf-page'));
   const elements = pages.length > 0 ? pages : [rootEl];
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
+  // Metadados neutros: nenhuma menção ao sistema no arquivo baixado.
+  doc.setProperties({ title: title ?? fileName.replace(/\.pdf$/i, ''), author: '', creator: '' });
   let firstPage = true;
 
   for (const el of elements) {

@@ -1382,6 +1382,14 @@
   @page {
     size: A4;
     margin: 16mm 16mm 18mm;
+    /* Sem cabeçalho/rodapé impressos: nenhuma menção ao sistema,
+       título ou endereço nas folhas. */
+    @top-left { content: none; }
+    @top-center { content: none; }
+    @top-right { content: none; }
+    @bottom-left { content: none; }
+    @bottom-center { content: none; }
+    @bottom-right { content: none; }
   }
   @page omr-sheet {
     size: A4;

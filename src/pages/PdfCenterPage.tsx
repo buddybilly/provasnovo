@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { generateGabaritoPdf } from '@/lib/gabarito-pdf-generator';
+import { printExamDocument } from '@/lib/print-document';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import type { Exam, Discipline } from '@/types/database';
 import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
@@ -148,8 +149,10 @@ export function PdfCenterPage() {
   }, []);
 
   const handlePrintDocument = useCallback(() => {
-    window.print();
-  }, []);
+    // Título neutro durante a impressão: nenhuma menção ao sistema
+    // no cabeçalho/rodapé do navegador nem no título do PDF salvo.
+    printExamDocument(pdfData?.exam.name ?? 'Avaliação');
+  }, [pdfData]);
 
   const handleDownloadGabarito = useCallback(() => {
     if (!pdfData) return;

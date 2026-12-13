@@ -3,6 +3,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/context/AuthContext';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { downloadExamPdf } from '@/lib/exam-pdf-download';
+import { printExamDocument } from '@/lib/print-document';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
 import { loadSheetVariantPreference, saveSheetVariantPreference } from '@/lib/sheet-variant';
@@ -156,7 +157,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
     setDownloadingPdf(true);
     try {
       const safeName = printExam.name.replace(/[^\wÀ-ÿ-]+/g, '_').replace(/_+/g, '_');
-      await downloadExamPdf(pdfRootRef.current, `${safeName}.pdf`);
+      await downloadExamPdf(pdfRootRef.current, `${safeName}.pdf`, printExam.name);
     } catch (err) {
       setPrintError(err instanceof Error ? err.message : 'Erro ao gerar o PDF para download.');
     } finally {
@@ -172,7 +173,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
       const t = setTimeout(() => { void downloadLoadedPdf(); }, 400);
       return () => clearTimeout(t);
     }
-    const t = setTimeout(() => window.print(), 400);
+    const t = setTimeout(() => printExamDocument(printData.exam.name), 400);
     return () => clearTimeout(t);
   }, [printData, printMode]);
 
@@ -420,7 +421,7 @@ export function DashboardPage({ onNavigate }: { onNavigate: (key: NavKey) => voi
                 </p>
                 <button
                   type="button"
-                  onClick={() => window.print()}
+                  onClick={() => printExamDocument(printExam.name)}
                   className="btn-secondary ml-auto"
                 >
                   <Printer size={18} />
