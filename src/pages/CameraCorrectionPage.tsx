@@ -203,13 +203,17 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     warmUpWorker();
   }, []);
 
-  // Cleanup camera + worker on unmount
+  // Cleanup só ao sair da página. Antes dependia de cameraStream: mudar
+  // o stream terminava o worker no meio de uma leitura, que ficava sem
+  // resultado e sem mensagem (2026-12-13).
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+  cameraStreamRef.current = cameraStream;
   useEffect(() => {
     return () => {
-      cameraStream?.getTracks().forEach((t) => t.stop());
+      cameraStreamRef.current?.getTracks().forEach((t) => t.stop());
       terminateWorker();
     };
-  }, [cameraStream]);
+  }, []);
 
   // Attach the camera stream to the video element once the modal renders.
   // startCamera runs before the modal exists, so videoRef is null there and
@@ -513,7 +517,14 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   }, [selectedExamId, selectedStudentId, objectiveQuestions]);
 
   const handleProcess = useCallback(async () => {
-    if (!imageElement || objectiveCount === 0) return;
+    if (!imageElement) {
+      setError('Envie a foto da folha primeiro e toque em processar.');
+      return;
+    }
+    if (objectiveCount === 0) {
+      setError('A avaliação selecionada não tem questões objetivas carregadas. Selecione a avaliação de novo acima e aguarde carregar.');
+      return;
+    }
     if (phase === 'processing') return; // prevent double-click during processing
     setPhase('processing');
     setError(null);

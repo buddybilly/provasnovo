@@ -76,7 +76,7 @@ function loadJsQR() {
       let attempts = 0;
       const check = () => {
         if (typeof jsQR !== 'undefined') { resolve(jsQR); return; }
-        if (++attempts > 50) { reject(new Error('jsQR não pôde ser carregado')); return; }
+        if (++attempts > 50) { jsqrReady = null; reject(new Error('jsQR não pôde ser carregado')); return; }
         setTimeout(check, 50);
       };
       check();
@@ -89,13 +89,21 @@ function initOpenCVWorker() {
   if (opencvWorkerReady) return opencvWorkerReady;
   opencvWorkerReady = new Promise((resolve, reject) => {
     try {
-      opencvWorker = new Worker('/opencv-loader-worker.js?v=3.1.0');
-      const timeout = setTimeout(() => reject(new Error('OpenCV loader worker timeout (45s)')), 45000);
+      opencvWorker = new Worker('/opencv-loader-worker.js?v=3.2.0');
+      const fail = (err) => {
+        clearTimeout(timeout);
+        // Nao guardar promessa rejeitada: uma falha no pre-aquecimento
+        // envenenava todas as leituras seguintes (2026-12-13).
+        opencvWorkerReady = null;
+        if (opencvWorker) { try { opencvWorker.terminate(); } catch (e2) {} opencvWorker = null; }
+        reject(err);
+      };
+      const timeout = setTimeout(() => fail(new Error('OpenCV loader worker timeout (45s)')), 45000);
       opencvWorker.onmessage = (e) => {
         if (e.data.type === 'ready') { clearTimeout(timeout); resolve(); }
-        else if (e.data.type === 'error') { clearTimeout(timeout); reject(new Error(e.data.message)); }
+        else if (e.data.type === 'error') { fail(new Error(e.data.message)); }
       };
-      opencvWorker.onerror = (e) => { clearTimeout(timeout); reject(new Error('OpenCV loader worker error: ' + (e.message || 'unknown'))); };
+      opencvWorker.onerror = (e) => { fail(new Error('OpenCV loader worker error: ' + (e.message || 'unknown'))); };
       opencvWorker.postMessage({ type: 'init' });
     } catch (err) { reject(new Error('OpenCV loader worker: ' + (err.message || err))); }
   });
@@ -105,7 +113,14 @@ function initOpenCVWorker() {
 function processWithOpenCV(imageData, returnDiagnostics, markerMm, variant) {
   return new Promise((resolve, reject) => {
     if (!opencvWorker) { reject(new Error('OpenCV worker not initialized')); return; }
-    const timeout = setTimeout(() => reject(new Error('OpenCV processing timeout (30s)')), 30000);
+    const timeout = setTimeout(() => {
+      opencvWorker.removeEventListener('message', handler);
+      // Loader travado nao serve para a proxima leitura: encerra e
+      // forca recarregar do zero na tentativa seguinte.
+      try { opencvWorker.terminate(); } catch (e2) {}
+      opencvWorker = null; opencvWorkerReady = null;
+      reject(new Error('OpenCV processing timeout (30s)'));
+    }, 30000);
     const handler = (e) => {
       if (e.data.type === 'result') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); resolve({ cornerMarkers: e.data.cornerMarkers, correctedImageData: e.data.correctedImageData, diagnostics: e.data.diagnostics, alignment: e.data.alignment || null }); }
       else if (e.data.type === 'error') { clearTimeout(timeout); opencvWorker.removeEventListener('message', handler); reject(new Error(e.data.message)); }
@@ -658,6 +673,7 @@ function drawAnnotationsInWorker(imageData, answers, objectiveCount, variant) {
 }
 
 let cancelRequested = false;
+let processChain = Promise.resolve();
 
 self.onmessage = function (e) {
   const msg = e.data;
@@ -704,9 +720,10 @@ self.onmessage = function (e) {
     return { variant: 'oficial', answers: officialAnswers };
   }
 
-  (async () => {
+  // Fila serial: duas leituras ao mesmo tempo cruzavam as respostas do
+  // loader do OpenCV (handlers sem id) e uma podia nunca responder.
+  const runProcess = async () => {
     try {
-      if (cancelRequested) throw new Error('Processamento cancelado pelo usuário.');
 
       // FIX 1: Detect QR on ORIGINAL image first (before perspective correction)
       sendProgress('qr', 'Detectando QR Code (imagem original)');
@@ -849,5 +866,6 @@ self.onmessage = function (e) {
     } catch (err) {
       self.postMessage({ type: 'error', message: err.message || String(err) });
     }
-  })();
+  };
+  processChain = processChain.then(runProcess, runProcess);
 };

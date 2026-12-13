@@ -429,8 +429,18 @@ export function OmrLiveReader({
    * No continuous loop. Processing runs in a Web Worker (non-blocking).
    */
   const handleManualCapture = useCallback(async () => {
-    if (processingRef.current) return;
-    if (cameraState !== 'on') return;
+    if (processingRef.current) {
+      setFeedback({ status: 'processing', message: 'Já estou lendo — aguarde o resultado ou toque em "Parar tudo".' });
+      return;
+    }
+    if (objectiveCountRef.current === 0) {
+      setError('A avaliação selecionada não tem questões objetivas carregadas. Volte, selecione a avaliação de novo e aguarde carregar.');
+      return;
+    }
+    if (cameraState !== 'on') {
+      setError('A câmera não está ativa. Toque em "Ativar câmera" e tente de novo.');
+      return;
+    }
 
     const video = videoRef.current;
     if (!video) {

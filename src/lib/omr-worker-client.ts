@@ -32,47 +32,63 @@ export type WorkerOmrResult = {
 // Versão na URL: arquivo público sem hash ficava preso no cache HTTP
 // do celular — o professor testou com worker antigo sem perceber
 // (2026-12-12). Subir esta versão a cada mudança nos workers.
-const WORKER_URL = '/omr-worker.js?v=3.1.0';
-const PROCESS_TIMEOUT_MS = 30000;
+const WORKER_URL = '/omr-worker.js?v=3.2.0';
+const PROCESS_TIMEOUT_MS = 45000;
+// Sem nenhum sinal do worker por este tempo = worker travado/morto
+// (ex.: OOM do WASM no iPhone, que nem sempre dispara 'error').
+// Rejeita com mensagem visível e recria o worker na próxima leitura,
+// em vez de deixar a tela parada sem resultado e sem erro (2026-12-13).
+const WORKER_INACTIVITY_MS = 25000;
 
 let workerInstance: Worker | null = null;
 let isProcessing = false;
-let pendingReject: ((error: Error) => void) | null = null;
-let activeTimeoutId: ReturnType<typeof setTimeout> | null = null;
+// TODAS as leituras pendentes (ao vivo e foto). Antes, terminateWorker
+// só rejeitava a da foto: a leitura ao vivo pendurada esperava o timeout
+// inteiro com processingRef travado — tocar em capturar não fazia nada
+// e nenhuma mensagem aparecia (falha silenciosa, 2026-12-13).
+const pendingRejects = new Set<(error: Error) => void>();
+
+function rejectAllPending(error: Error): void {
+  const rejects = [...pendingRejects];
+  pendingRejects.clear();
+  for (const reject of rejects) reject(error);
+}
 
 function getWorker(): Worker | null {
   if (workerInstance) return workerInstance;
   if (typeof Worker === 'undefined') return null;
   try {
-    workerInstance = new Worker(WORKER_URL);
-    return workerInstance;
-  } catch (e) {
-    // CSP or security policy may block worker creation
+    const worker = new Worker(WORKER_URL);
+    workerInstance = worker;
+    // Worker que morre fora de uma leitura (ex.: no pré-aquecimento)
+    // não pode ficar guardado como se estivesse vivo: a próxima leitura
+    // postaria para um worker morto e nunca receberia resposta.
+    worker.addEventListener('error', (err) => {
+      if (workerInstance === worker) workerInstance = null;
+      isProcessing = false;
+      rejectAllPending(new Error(
+        'O leitor de folhas parou (' + (err.message || 'erro no worker') +
+        '). Toque em capturar/enviar de novo — ele será reiniciado.',
+      ));
+    });
+    return worker;
+  } catch {
     workerInstance = null;
     return null;
   }
 }
 
-/**
- * Hard-cancel: immediately terminate the worker and release all resources.
- * Use when the worker may be stuck in WASM and won't check a cancel message.
- */
 function hardTerminateWorker(): void {
   if (workerInstance) {
-    workerInstance.terminate();
+    try { workerInstance.terminate(); } catch { /* já morto */ }
     workerInstance = null;
   }
   isProcessing = false;
 }
 
 /**
- * Pré-aquece o worker: cria o Web Worker e pede o carregamento do jsQR e
- * do OpenCV em segundo plano. Chamar quando o usuário entra na correção
- * (abre a câmera ao vivo ou a página de correção), para a primeira leitura
- * não pagar o download/compilação do OpenCV (~11 MB de WASM) no meio da
- * captura. O 'process' posterior reutiliza as mesmas promises em cache no
- * worker. Fire-and-forget: se o aquecimento falhar, o process normal tenta
- * carregar de novo e relata o erro como antes.
+ * Pré-aquece o worker (jsQR + OpenCV) em segundo plano. Fire-and-forget:
+ * se falhar, o process tenta de novo e relata o erro na tela.
  */
 export function warmUpWorker(): void {
   const worker = getWorker();
@@ -80,25 +96,14 @@ export function warmUpWorker(): void {
   try {
     worker.postMessage({ type: 'warmup' });
   } catch {
-    // Worker indisponível — o process normal vai relatar o erro.
+    if (workerInstance === worker) workerInstance = null;
   }
 }
 
-/**
- * Check if Web Worker support is available. Call this before attempting
- * processing to decide whether to show the upload UI or an unsupported-browser
- * message.
- */
 export function isWorkerAvailable(): boolean {
   return typeof Worker !== 'undefined';
 }
 
-/**
- * Convert an HTMLImageElement or HTMLCanvasElement to ImageData at a capped
- * resolution. Handles EXIF orientation if the browser already applied it
- * (createImageBitmap with imageOrientation: 'from-image' should have been
- * used upstream when loading the file).
- */
 function imageElementToImageData(
   source: HTMLImageElement | HTMLCanvasElement,
   maxDim = 1600,
@@ -112,18 +117,15 @@ function imageElementToImageData(
     ih = source.height;
   }
   if (iw === 0 || ih === 0) return null;
-
   const scale = Math.min(1, maxDim / Math.max(iw, ih));
   const w = Math.round(iw * scale);
   const h = Math.round(ih * scale);
-
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
   ctx.drawImage(source, 0, 0, w, h);
-
   try {
     return ctx.getImageData(0, 0, w, h);
   } catch {
@@ -132,12 +134,106 @@ function imageElementToImageData(
 }
 
 /**
- * Process an uploaded image (HTMLImageElement) via the Web Worker.
- *
- * All OpenCV and jsQR work runs in the worker thread, keeping the UI
- * responsive. If the worker is unavailable, rejects with a clear error —
- * never falls back to main-thread OpenCV.
+ * Núcleo único de leitura (ao vivo e foto). Garantias contra falha
+ * silenciosa (2026-12-13: "não aparece escrito nada, só não sai o
+ * resultado"):
+ * - toda leitura termina em resultado OU erro com mensagem;
+ * - watchdog de inatividade: worker sem dar sinal é dado como morto,
+ *   encerrado e recriado na próxima tentativa;
+ * - terminate/cancel rejeitam a leitura na hora (não no timeout);
+ * - postMessage que lança (buffer destacado/clone) não trava o estado.
  */
+function runWorkerProcess(
+  imageData: ImageData,
+  objectiveCount: number,
+  onProgress: ((step: string, label: string) => void) | undefined,
+  variant: OmrVariantMode,
+): Promise<WorkerOmrResult> {
+  const worker = getWorker();
+  if (!worker) {
+    return Promise.reject(new Error(
+      'Não foi possível iniciar o leitor de folhas (Web Worker). ' +
+      'Feche e reabra o app; se continuar, abra o endereço no navegador.',
+    ));
+  }
+  if (isProcessing) {
+    return Promise.reject(new Error('Já existe uma leitura em andamento. Aguarde o resultado ou toque em parar e tente de novo.'));
+  }
+  isProcessing = true;
+
+  return new Promise<WorkerOmrResult>((resolve, reject) => {
+    let settled = false;
+    let inactivityId: ReturnType<typeof setTimeout> | null = null;
+    let totalId: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (inactivityId) clearTimeout(inactivityId);
+      if (totalId) clearTimeout(totalId);
+      worker.removeEventListener('message', onMessage);
+      pendingRejects.delete(rejectPending);
+    };
+    const settle = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      isProcessing = false;
+      fn();
+    };
+    const rejectPending = (error: Error) => settle(() => reject(error));
+    pendingRejects.add(rejectPending);
+
+    const armWatchdog = () => {
+      if (inactivityId) clearTimeout(inactivityId);
+      inactivityId = setTimeout(() => {
+        settle(() => {
+          if (workerInstance === worker) hardTerminateWorker();
+          reject(new Error(
+            'O leitor de folhas não respondeu. Ele foi reiniciado — ' +
+            'toque em capturar/enviar de novo.',
+          ));
+        });
+      }, WORKER_INACTIVITY_MS);
+    };
+    armWatchdog();
+    totalId = setTimeout(() => {
+      settle(() => {
+        if (workerInstance === worker) hardTerminateWorker();
+        reject(new Error('A leitura demorou demais e foi interrompida. Tente de novo com a folha bem enquadrada.'));
+      });
+    }, PROCESS_TIMEOUT_MS);
+
+    const onMessage = (e: MessageEvent) => {
+      if (settled) return;
+      const msg = e.data;
+      if (!msg || typeof msg.type !== 'string') return;
+      if (msg.type === 'progress') {
+        armWatchdog();
+        onProgress?.(msg.step, msg.label);
+        return;
+      }
+      if (msg.type === 'result') {
+        settle(() => resolve(msg as WorkerOmrResult));
+      } else if (msg.type === 'error') {
+        settle(() => reject(new Error(msg.message || 'Erro no leitor de folhas.')));
+      }
+      // warmup-ready/warmup-error: ignorar (não são desta leitura).
+    };
+    worker.addEventListener('message', onMessage);
+
+    try {
+      worker.postMessage(
+        { type: 'process', imageData, width: imageData.width, height: imageData.height, objectiveCount, variant },
+        [imageData.data.buffer],
+      );
+    } catch (err) {
+      settle(() => reject(new Error(
+        'Não foi possível enviar a imagem ao leitor: ' +
+        (err instanceof Error ? err.message : String(err)) + '. Tente de novo.',
+      )));
+    }
+  });
+}
+
 export async function processUploadViaWorker(
   imageSource: HTMLImageElement | HTMLCanvasElement,
   objectiveCount: number,
@@ -146,269 +242,62 @@ export async function processUploadViaWorker(
   variant: OmrVariantMode = 'auto',
 ): Promise<OmrResult> {
   const totalStart = performance.now();
-
   if (!isWorkerAvailable()) {
     throw new Error(
-      'Este navegador não suporta Web Workers, que são necessários para o processamento de cartões-resposta. ' +
-      'Tente um navegador moderno como Chrome, Firefox, Safari ou Edge.',
+      'Este navegador não suporta Web Workers, necessários para ler a folha. ' +
+      'Abra o endereço no Chrome ou Safari atualizado.',
     );
   }
-
-  // Prevent two simultaneous operations on the same worker
-  if (isProcessing) {
-    throw new Error('Já existe um processamento em andamento. Aguarde ou canule antes de iniciar outro.');
-  }
-  isProcessing = true;
-
-  // Convert image to ImageData on the main thread (fast, no OpenCV)
   onProgress?.({ step: 'loading', label: 'Carregando imagem', elapsedMs: 0 });
-  const loadStart = performance.now();
   const imageData = imageElementToImageData(imageSource);
   if (!imageData) {
-    isProcessing = false;
     return {
-      success: false,
-      qrPayload: null,
-      examId: null,
-      cardVersion: null,
-      sheetVariant: null,
-      cornerMarkers: null,
-      answers: [],
+      success: false, qrPayload: null, examId: null, cardVersion: null,
+      sheetVariant: null, cornerMarkers: null, answers: [],
       annotatedCanvas: null,
-      error: 'Não foi possível extrair dados da imagem.',
+      error: 'Não foi possível extrair dados da imagem. Envie a foto de novo (JPG ou PNG).',
       warnings: [],
     };
   }
-  onProgress?.({ step: 'loading', label: 'Carregando imagem', elapsedMs: performance.now() - loadStart });
-
-  if (shouldCancel?.()) {
-    isProcessing = false;
-    throw new Error('Processamento cancelado pelo usuário.');
-  }
-
-  const worker = getWorker();
-
-  if (!worker) {
-    isProcessing = false;
-    throw new Error(
-      'Não foi possível iniciar o processamento em segundo plano (Web Worker). ' +
-      'Isto pode ocorrer por restrições de segurança (CSP) do navegador ou servidor. ' +
-      'Verifique se o arquivo /omr-worker.js está acessível e tente novamente.',
-    );
-  }
-
-  return new Promise<OmrResult>((resolve, reject) => {
-    let settled = false;
-    let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (timeoutId) clearTimeout(timeoutId);
-      if (workerInstance) {
-        workerInstance.removeEventListener('message', onMessage);
-        workerInstance.removeEventListener('error', onError);
-      }
-    };
-
-    const finalize = () => {
-      cleanup();
-      isProcessing = false;
-      pendingReject = null;
-      activeTimeoutId = null;
-    };
-
-    pendingReject = reject;
-
-    activeTimeoutId = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      finalize();
-      // Hard-terminate the stuck worker — releases all WASM memory
-      hardTerminateWorker();
-      reject(new Error(
-        'Timeout: o processamento demorou mais de ' + (PROCESS_TIMEOUT_MS / 1000) +
-        's e foi interrompido. Tente novamente.',
-      ));
-    }, PROCESS_TIMEOUT_MS);
-    timeoutId = activeTimeoutId;
-
-    const onMessage = (e: MessageEvent) => {
-      if (settled) return;
-      const msg = e.data;
-
-      if (msg.type === 'progress') {
-        onProgress?.({ step: msg.step, label: msg.label, elapsedMs: 0 });
-        return;
-      }
-
-      if (msg.type === 'result') {
-        settled = true;
-        finalize();
-
-        const wr = msg as WorkerOmrResult;
-        const omrResult = workerResultToOmrResult(wr);
-        omrResult.timings = { total: performance.now() - totalStart };
-        onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: performance.now() - totalStart });
-        resolve(omrResult);
-      } else if (msg.type === 'error') {
-        settled = true;
-        finalize();
-        reject(new Error(msg.message));
-      }
-    };
-
-    const onError = (err: ErrorEvent) => {
-      if (settled) return;
-      settled = true;
-      finalize();
-      // Worker crashed or CSP blocked script load — hard-terminate and recreate
-      hardTerminateWorker();
-      const detail = err.message || (err.filename ? `${err.filename}:${err.lineno}` : '') || 'erro desconhecido';
-      reject(new Error(
-        'Erro ao processar no worker: ' + detail +
-        '. Se o problema persistir, pode ser uma restrição de segurança (CSP) do navegador.',
-      ));
-    };
-
-    worker.addEventListener('message', onMessage);
-    worker.addEventListener('error', onError);
-
-    // Transfer the underlying ArrayBuffer for zero-copy performance
-    const transferables = [imageData.data.buffer];
-    worker.postMessage(
-      {
-        type: 'process',
-        imageData,
-        width: imageData.width,
-        height: imageData.height,
-        objectiveCount,
-        variant,
-      },
-      transferables,
-    );
-  });
+  if (shouldCancel?.()) throw new Error('Processamento cancelado pelo usuário.');
+  const wr = await runWorkerProcess(
+    imageData, objectiveCount,
+    (step, label) => onProgress?.({ step: step as never, label, elapsedMs: 0 }),
+    variant,
+  );
+  const omrResult = workerResultToOmrResult(wr);
+  omrResult.timings = { total: performance.now() - totalStart };
+  onProgress?.({ step: 'done', label: 'Concluído', elapsedMs: performance.now() - totalStart });
+  return omrResult;
 }
 
-/**
- * Cancel any in-progress worker processing.
- *
- * Sends a cancel message first (cooperative cancel — worker checks at each
- * stage). Then immediately hard-terminates the worker to guarantee no
- * pending operations remain, even if the worker is stuck in WASM and can't
- * check the message. The next processUploadViaWorker call will create a
- * fresh worker.
- */
-export function cancelWorkerProcessing(): void {
-  if (workerInstance) {
-    try {
-      workerInstance.postMessage({ type: 'cancel' });
-    } catch {
-      // Worker may already be dead — ignore
-    }
-  }
-  // Clear the pending timeout so it doesn't fire after we've already rejected
-  if (activeTimeoutId) {
-    clearTimeout(activeTimeoutId);
-    activeTimeoutId = null;
-  }
-  // Reject the pending promise so the UI can exit the processing state
-  // immediately, rather than waiting for the 30s timeout.
-  if (pendingReject) {
-    pendingReject(new Error('Processamento cancelado pelo usuário.'));
-    pendingReject = null;
-  }
-  // Hard-terminate to release all resources immediately
-  hardTerminateWorker();
-}
-
-/**
- * Process an ImageData via the Web Worker. The ImageData buffer is transferred
- * (not copied), so the caller must not use it after calling this function.
- *
- * Rejects if the worker is unavailable — does NOT fall back to main thread.
- * onProgress (opcional) recebe as etapas reais do worker ("Detectando QR…",
- * "Corrigindo perspectiva…", "Lendo bolhas…") para a interface mostrar o
- * que está acontecendo em vez de um "Processando..." parado.
- */
 export function processViaWorker(
   imageData: ImageData,
   objectiveCount: number,
   onProgress?: (step: string, label: string) => void,
   variant: OmrVariantMode = 'auto',
 ): Promise<WorkerOmrResult> {
-  const worker = getWorker();
+  return runWorkerProcess(imageData, objectiveCount, onProgress, variant);
+}
 
-  if (!worker) {
-    return Promise.reject(new Error(
-      'Web Worker não disponível. O processamento de cartões-resposta requer um navegador com suporte a Web Workers.',
-    ));
+/** Cancela a leitura em andamento e encerra o worker (recriado depois). */
+export function cancelWorkerProcessing(): void {
+  if (workerInstance) {
+    try { workerInstance.postMessage({ type: 'cancel' }); } catch { /* morto */ }
   }
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-
-    const timeoutId = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      worker.removeEventListener('message', onMessage);
-      worker.removeEventListener('error', onError);
-      worker.terminate();
-      workerInstance = null;
-      reject(new Error('Timeout: o processamento demorou mais de ' + (PROCESS_TIMEOUT_MS / 1000) + 's.'));
-    }, PROCESS_TIMEOUT_MS);
-
-    const onMessage = (e: MessageEvent) => {
-      if (settled) return;
-      const msg = e.data;
-      if (msg.type === 'progress') {
-        onProgress?.(msg.step, msg.label);
-        return;
-      }
-      if (msg.type === 'result') {
-        settled = true;
-        clearTimeout(timeoutId);
-        worker.removeEventListener('message', onMessage);
-        worker.removeEventListener('error', onError);
-        resolve(msg as WorkerOmrResult);
-      } else if (msg.type === 'error') {
-        settled = true;
-        clearTimeout(timeoutId);
-        worker.removeEventListener('message', onMessage);
-        worker.removeEventListener('error', onError);
-        reject(new Error(msg.message));
-      }
-    };
-
-    const onError = (err: ErrorEvent) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timeoutId);
-      worker.removeEventListener('message', onMessage);
-      worker.removeEventListener('error', onError);
-      reject(new Error('Erro no worker: ' + (err.message || err.filename || 'erro desconhecido')));
-    };
-
-    worker.addEventListener('message', onMessage);
-    worker.addEventListener('error', onError);
-
-    const transferables = [imageData.data.buffer];
-    worker.postMessage(
-      {
-        type: 'process',
-        imageData,
-        width: imageData.width,
-        height: imageData.height,
-        objectiveCount,
-        variant,
-      },
-      transferables,
-    );
-  });
+  rejectAllPending(new Error('Processamento cancelado pelo usuário.'));
+  hardTerminateWorker();
 }
 
 /**
- * Convert a WorkerOmrResult (with ImageData) to an OmrResult (with HTMLCanvasElement)
- * so it can be consumed by the existing OmrReviewPanel.
+ * Encerra o worker. Rejeita TODAS as leituras pendentes na hora, para
+ * nenhuma tela ficar esperando sem resultado e sem mensagem.
  */
+export function terminateWorker(): void {
+  rejectAllPending(new Error('Leitura interrompida. Toque em capturar/enviar de novo.'));
+  hardTerminateWorker();
+}
+
 export function workerResultToOmrResult(wr: WorkerOmrResult): OmrResult {
   let annotatedCanvas: HTMLCanvasElement | null = null;
   if (wr.annotatedImageData) {
@@ -437,22 +326,6 @@ export function workerResultToOmrResult(wr: WorkerOmrResult): OmrResult {
 /**
  * Terminate the worker and release resources. Call on unmount or emergency exit.
  * The next processViaWorker/processUploadViaWorker call will create a fresh worker.
- */
-export function terminateWorker(): void {
-  if (activeTimeoutId) {
-    clearTimeout(activeTimeoutId);
-    activeTimeoutId = null;
-  }
-  if (pendingReject) {
-    pendingReject(new Error('Processamento interrompido.'));
-    pendingReject = null;
-  }
-  hardTerminateWorker();
-}
-
-/**
- * Capture a video frame as ImageData (suitable for transfer to the worker).
- * Returns null if the video isn't ready.
  */
 export function captureVideoFrameImageData(
   video: HTMLVideoElement,
