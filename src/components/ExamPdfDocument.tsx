@@ -1,4 +1,4 @@
-import { forwardRef, useMemo } from 'react';
+import { forwardRef, Fragment, useMemo } from 'react';
 import { buildExamQrPayload, examQrMatrix } from '@/lib/exam-qr';
 import type { PdfExamData, PdfQuestion } from '@/lib/pdf-data';
 import type { OmrSheetVariant } from '@/lib/omr-layout';
@@ -414,10 +414,34 @@ function InstitutionalAnswerSheetPage({ data, filledCorrect = false, chunk, chun
   );
 }
 
+/**
+ * Verso em branco intencional (pedido do professor, 2026-12-13): a
+ * impressão das provas é frente e verso, e a folha de respostas precisa
+ * ficar isolada — sem conteúdo no verso — para não haver transparência
+ * do texto de trás atrapalhando a nitidez das bolhas na leitura.
+ * Inserida depois de CADA folha de respostas (inclusive quando ela é a
+ * última página, para o duplex fechar a folha física): na impressão
+ * frente e verso, esta página cai no verso da folha e o conteúdo
+ * seguinte começa na frente da próxima folha física.
+ * A marca mínima no rodapé é segura para o OMR: fica nesta página em
+ * branco, nunca na folha lida; se alguém escanear o verso, não há QR
+ * nem moldura e a leitura é recusada, sem nota errada.
+ */
+function BlankVersoPage() {
+  return (
+    <div className="pdf-document pdf-page pdf-blank-verso" aria-hidden="true">
+      <p className="pdf-blank-verso-note">Verso intencionalmente em branco</p>
+    </div>
+  );
+}
+
 function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
   const chunks = objectiveChunks(orderedQuestions(data).filter((q) => q.question_type === 'objetiva'));
   return (<>{chunks.map((chunk, i) => (
-    <InstitutionalAnswerSheetPage key={i} data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+    <Fragment key={i}>
+      <InstitutionalAnswerSheetPage data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+      <BlankVersoPage />
+    </Fragment>
   ))}</>);
 }
 
@@ -613,7 +637,10 @@ function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, chunk, ch
 function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
   const chunks = objectiveChunks(orderedQuestions(data).filter((q) => q.question_type === 'objetiva'));
   return (<>{chunks.map((chunk, i) => (
-    <MobileOptimizedAnswerSheetPage key={i} data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+    <Fragment key={i}>
+      <MobileOptimizedAnswerSheetPage data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+      <BlankVersoPage />
+    </Fragment>
   ))}</>);
 }
 

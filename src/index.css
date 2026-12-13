@@ -97,6 +97,21 @@
   page-break-after: always;
 }
 
+/* Verso em branco intencional atrás de cada folha de respostas
+   (impressão frente e verso sem transparência na folha — 2026-12-13).
+   Só a marca mínima no rodapé; nada que possa ser lido como marcação. */
+.pdf-blank-verso {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+.pdf-blank-verso-note {
+  margin: 0;
+  font-size: 8pt;
+  color: #b5b5b5;
+  text-align: center;
+}
+
 /* Folha de respostas institucional v2.0 — reproduz o modelo da instituição.
    Medidas medidas no PDF oficial (p. 1): margens laterais 17,9mm; cabeçalho
    (.omr-sheet-head) de 104mm, então a grade começa a 120mm do topo
@@ -1303,6 +1318,17 @@
   .pdf-page {
     break-after: page;
     page-break-after: always;
+  }
+  /* Verso em branco: ocupa a página imprimível inteira (A4 menos as
+     margens do @page: 297-16-18=263mm; 255mm evita vazar p/ outra
+     página) e o break-after garante o conteúdo seguinte na frente da
+     próxima folha física. */
+  .pdf-document.pdf-blank-verso {
+    height: 255mm;
+    min-height: 255mm;
+  }
+  .pdf-blank-verso-note {
+    margin-bottom: 4mm;
   }
   .pdf-page:last-child {
     break-after: auto;
