@@ -197,8 +197,8 @@ export function OmrReviewPanel({
       {geminiCheck?.status === 'unavailable' && (
         <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
           <AlertTriangle size={18} />
-          Conferência Gemini indisponível — a correção seguiu só com o leitor. Confira o gabarito
-          questão a questão.
+          Conferência Gemini indisponível ({geminiCheck.reason}) — a correção seguiu só com o
+          leitor. Confira o gabarito questão a questão.
         </div>
       )}
 

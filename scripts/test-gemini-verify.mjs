@@ -28,7 +28,7 @@ globalThis.__mockSupabase = {
 const mod = await import(
   'data:text/javascript;base64,' + Buffer.from(outputText).toString('base64')
 );
-const { compareReadings, verifyWithGemini, omrMarkedLabels } = mod;
+const { compareReadings, verifyWithGemini, omrMarkedLabels, geminiUnavailableReason } = mod;
 
 let failures = 0;
 const check = (name, cond, extra = '') => {
@@ -128,6 +128,33 @@ check('verify: envia imagem base64 + 20 questões',
   sentBody.mimeType === 'image/jpeg' &&
   sentBody.questions.length === 20 &&
   sentBody.questions[10].omrStatus === 'doubtful');
+
+// 11. Motivo real vem do corpo do erro (error.context), não do genérico
+mockInvoke(async () => ({
+  data: null,
+  error: {
+    message: 'Edge Function returned a non-2xx status code',
+    context: { clone: () => ({ json: async () => ({ error: 'timeout no modelo gemini-3.8-flash' }) }) },
+  },
+}));
+r = await verifyWithGemini(img, omr);
+check('verify: timeout distinguido no motivo',
+  r.status === 'unavailable' && /tempo esgotado/.test(r.reason), r.reason);
+
+// 12. 429/quota distinguido de timeout
+mockInvoke(async () => ({
+  data: null,
+  error: {
+    message: 'Edge Function returned a non-2xx status code',
+    context: { clone: () => ({ json: async () => ({ error: 'Gemini API error 429: quota' }) }) },
+  },
+}));
+r = await verifyWithGemini(img, omr);
+check('verify: 429 distinguido no motivo',
+  r.status === 'unavailable' && /limite de uso/.test(r.reason), r.reason);
+
+check('reason: JWT/sessão', /não autenticada/.test(geminiUnavailableReason('Usuário não autenticado')));
+check('reason: sem rede', /sem conexão/.test(geminiUnavailableReason('Failed to fetch')));
 
 console.log(failures === 0 ? '\nTODOS OS TESTES PASSARAM' : `\n${failures} FALHA(S)`);
 process.exit(failures === 0 ? 0 : 1);

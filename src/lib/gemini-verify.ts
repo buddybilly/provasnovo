@@ -99,7 +99,35 @@ export function compareReadings(
   return discordances;
 }
 
-const VERIFY_TIMEOUT_MS = 15000;
+// Cliente espera MAIS que o teto do servidor (24s na edge function):
+// antes eram 15s aqui contra 18s lá, então o cliente desistia antes de
+// a função terminar os modelos de reserva — "indisponível" garantido
+// sempre que a Gemini demorava (2026-12-13 10:48).
+const VERIFY_TIMEOUT_MS = 28000;
+
+/** Motivo legível da indisponibilidade, distinguindo as causas. */
+export function geminiUnavailableReason(raw: string): string {
+  const msg = raw || '';
+  if (/tempo esgotado|timeout|abort/i.test(msg)) {
+    return 'a Gemini demorou demais para responder (tempo esgotado)';
+  }
+  if (/\b429\b|quota|rate|limite/i.test(msg)) {
+    return 'limite de uso da Gemini atingido no momento (429)';
+  }
+  if (/\b401\b|\b403\b|não autenticado|jwt/i.test(msg)) {
+    return 'sessão não autenticada para a conferência';
+  }
+  if (/não configurada/i.test(msg)) {
+    return 'chave da Gemini não configurada no servidor';
+  }
+  if (/resposta vazia|formato|não devolveu/i.test(msg)) {
+    return 'a Gemini respondeu sem leitura utilizável';
+  }
+  if (/failed to fetch|network|load failed/i.test(msg)) {
+    return 'sem conexão com o servidor de conferência';
+  }
+  return msg.slice(0, 160);
+}
 
 /**
  * Chama a edge function verify-reading. Nunca lança: qualquer falha
@@ -131,7 +159,22 @@ export async function verifyWithGemini(
     );
     const { data, error } = await Promise.race([invoke, timeout]);
     if (error) {
-      return { status: 'unavailable', reason: error.message || 'função indisponível' };
+      // O invoke resume qualquer non-2xx em "Edge Function returned a
+      // non-2xx status code"; o motivo real vem no corpo (error.context).
+      let detail = '';
+      try {
+        const ctx = (error as { context?: Response }).context;
+        if (ctx && typeof ctx.clone === 'function') {
+          const body = await ctx.clone().json();
+          detail = body?.error || body?.message || '';
+        }
+      } catch {
+        /* corpo ilegível: fica a mensagem genérica */
+      }
+      return {
+        status: 'unavailable',
+        reason: geminiUnavailableReason(detail || error.message || 'função indisponível'),
+      };
     }
     const readings = (data as { readings?: unknown })?.readings;
     if (!Array.isArray(readings)) {
@@ -160,12 +203,14 @@ export async function verifyWithGemini(
   } catch (err) {
     return {
       status: 'unavailable',
-      reason: err instanceof Error ? err.message : 'erro desconhecido',
+      reason: geminiUnavailableReason(
+        err instanceof Error ? err.message : 'erro desconhecido',
+      ),
     };
   }
 }
 
-/** Reduz um dataURL de imagem para lado maior ≤1280px, JPEG 0.8. */
+/** Reduz um dataURL de imagem para lado maior ≤1280px, JPEG 0.72 (upload menor, bolha legível). */
 export async function shrinkDataUrl(dataUrl: string, maxSide = 1280): Promise<string> {
   try {
     const img = new Image();
@@ -182,7 +227,7 @@ export async function shrinkDataUrl(dataUrl: string, maxSide = 1280): Promise<st
     const ctx = canvas.getContext('2d');
     if (!ctx) return dataUrl;
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.8);
+    return canvas.toDataURL('image/jpeg', 0.72);
   } catch {
     return dataUrl;
   }
@@ -198,14 +243,14 @@ export function imageDataToDataUrl(imageData: ImageData, maxSide = 1280): string
     if (!srcCtx) return null;
     srcCtx.putImageData(imageData, 0, 0);
     const scale = Math.min(1, maxSide / Math.max(imageData.width, imageData.height));
-    if (scale === 1) return src.toDataURL('image/jpeg', 0.8);
+    if (scale === 1) return src.toDataURL('image/jpeg', 0.72);
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(imageData.width * scale));
     canvas.height = Math.max(1, Math.round(imageData.height * scale));
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
     ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.8);
+    return canvas.toDataURL('image/jpeg', 0.72);
   } catch {
     return null;
   }

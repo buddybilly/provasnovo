@@ -94,21 +94,25 @@ async function callGeminiVision(
 
   // Mesmos modelos gratuitos já usados na generate-questions.
   const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
+  // Orçamento por modelo: visão com imagem de 1280px raramente responde
+  // em <9s no flash (o teto antigo de 9s/modelo + 15s no cliente
+  // derrubava a conferência — 2026-12-13 10:48). Primeiro modelo ganha
+  // 12s; os de reserva, o que restar do teto total de 24s (cliente: 28s).
+  const budgets = [12000, 7000, 7000];
   let lastError = "";
-  // Teto total da conferência: 3 modelos × 25s fazia a correção
-  // "demorar muito" (2026-12-13). Modelo lento = indisponível rápido,
-  // a correção segue só com o OMR e avisa.
-  const deadline = Date.now() + 18000;
+  const deadline = Date.now() + 24000;
+  const retried = new Set<string>();
 
-  for (const model of models) {
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
     const remaining = deadline - Date.now();
-    if (remaining < 3000) break;
+    if (remaining < 4000) break;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     try {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(Math.min(9000, remaining)),
+        signal: AbortSignal.timeout(Math.min(budgets[i], remaining)),
         body: JSON.stringify({
           system_instruction: {
             parts: [{
@@ -126,21 +130,37 @@ async function callGeminiVision(
           ],
           generation_config: {
             temperature: 0,
-            max_output_tokens: 1200,
+            // 1200 incluía os tokens de raciocínio do modelo e podia
+            // truncar/esvaziar a resposta; a leitura em si é curta.
+            max_output_tokens: 4096,
             response_mime_type: "application/json",
           },
         }),
       });
 
       if (!response.ok) {
-        lastError = `Gemini API error ${response.status}: ${await response.text()}`;
+        lastError = `Gemini API error ${response.status}: ${(await response.text()).slice(0, 300)}`;
+        // 429/503 transitório: uma repetição curta do mesmo modelo,
+        // dentro do teto total, antes de cair para o de reserva.
+        if (
+          (response.status === 429 || response.status === 503) &&
+          !retried.has(model) &&
+          deadline - Date.now() > 6000
+        ) {
+          retried.add(model);
+          await new Promise((r) => setTimeout(r, 1200));
+          i--;
+        }
         continue;
       }
 
       const data = await response.json();
-      const content = data.candidates?.[0]?.content?.parts?.[0]?.text;
+      const candidate = data.candidates?.[0];
+      const content = (candidate?.content?.parts ?? [])
+        .map((p: { text?: string }) => p.text ?? "")
+        .join("");
       if (!content) {
-        lastError = "Resposta vazia do Gemini";
+        lastError = `Resposta vazia do Gemini (finishReason: ${candidate?.finishReason ?? "?"})`;
         continue;
       }
 
@@ -170,9 +190,15 @@ async function callGeminiVision(
 
       return { model, readings };
     } catch (err) {
-      lastError = err instanceof Error ? err.message : "Erro desconhecido do Gemini";
-      // Timeout não tenta o próximo modelo: só somaria espera.
-      if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) break;
+      const isTimeout =
+        err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+      lastError = isTimeout
+        ? `timeout no modelo ${model}`
+        : err instanceof Error
+        ? err.message
+        : "Erro desconhecido do Gemini";
+      // Timeout do flash ainda tenta o lite (mais rápido) se restar
+      // orçamento; o laço para sozinho quando o teto acaba.
     }
   }
 
@@ -252,6 +278,14 @@ Deno.serve(async (req: Request) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : "Erro desconhecido";
     console.error("[verify-reading]", message);
-    return errorResponse(message, 500);
+    // Status distingue a causa para o cliente mostrar o motivo certo.
+    const status = /timeout/i.test(message)
+      ? 504
+      : /\b429\b/.test(message)
+      ? 429
+      : /não configurada/i.test(message)
+      ? 500
+      : 502;
+    return errorResponse(message, status);
   }
 });

@@ -1744,7 +1744,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
                 )}
                 {geminiCheck?.status === 'unavailable' && (
                   <p className="mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-800">
-                    <AlertTriangle size={16} /> Conferência Gemini indisponível — registrado só pelo leitor
+                    <AlertTriangle size={16} /> Conferência Gemini indisponível ({geminiCheck.reason}) — registrado só pelo leitor
                   </p>
                 )}
               </>
