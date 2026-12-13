@@ -19,6 +19,7 @@ import { correctAnswers, type OmrAnswer, type OmrResult, type CorrectionResult, 
 import { decodeExamQrFromFile } from '@/lib/exam-qr';
 import { processUploadViaWorker, cancelWorkerProcessing, terminateWorker, warmUpWorker, isWorkerAvailable } from '@/lib/omr-worker-client';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
+import { verifyWithGemini, shrinkDataUrl, type GeminiCheck } from '@/lib/gemini-verify';
 import { DiscursiveOcrSection } from '@/components/DiscursiveOcrSection';
 import { OmrValidationPanel } from '@/components/OmrValidationPanel';
 import { OmrPhysicalTestPanel } from '@/components/OmrPhysicalTestPanel';
@@ -50,7 +51,7 @@ type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
 // reabrir pode retomar a página suspensa SEM recarregar — bundle e worker
 // antigos continuam rodando. Mostrar a versão e avisar quando há uma nova
 // evita testar código velho achando que é o novo (2026-12-13).
-export const CORRECTION_VERSION = 'leitura v3.2 · 13/12/2026';
+export const CORRECTION_VERSION = 'leitura v3.4 · conferência Gemini · 13/12/2026';
 
 // Nenhuma chamada ao banco pode travar a tela sem resultado: leitura limpa
 // registra a nota sozinha, e se o salvamento pendurar (sessão travada,
@@ -119,11 +120,11 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   // Nota registrada sem revisão manual (leitura limpa). Na tela de salvo, a
-  // nota aparece em destaque como "registrada automaticamente"; em lote, o
-  // fluxo avança sozinho para o próximo cartão (ver efeito abaixo).
+  // nota aparece em destaque como "registrada automaticamente" JUNTO do
+  // gabarito completo questão a questão (OmrReviewPanel readOnly).
   const [autoRegistered, setAutoRegistered] = useState(false);
-  // Contagem regressiva (segundos) do avanço automático no lote.
-  const [autoAdvanceIn, setAutoAdvanceIn] = useState<number | null>(null);
+  // Conferência Gemini da leitura atual (segunda leitura independente).
+  const [geminiCheck, setGeminiCheck] = useState<GeminiCheck | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [progressLabel, setProgressLabel] = useState<string | null>(null);
@@ -342,7 +343,6 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setSelectedStudentId(null);
     setPdfData(null);
     setAutoRegistered(false);
-    setAutoAdvanceIn(null);
     setPhase('select');
   }, []);
 
@@ -653,10 +653,19 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       const corr = correctAnswers(result.answers, gabarito);
       setCorrection(corr);
 
+      // Conferência Gemini: segunda leitura independente da folha antes
+      // de registrar sozinho. Discordância → revisão (não registra);
+      // indisponível → segue só com o OMR, com aviso no gabarito.
+      setProgressLabel('Conferindo com Gemini…');
+      const check = imagePreview
+        ? await verifyWithGemini(await shrinkDataUrl(imagePreview), result.answers)
+        : ({ status: 'unavailable', reason: 'sem imagem para conferir' } as GeminiCheck);
+      setGeminiCheck(check);
+
       // Leitura limpa: registra a nota sozinha, sem pedir confirmação.
       // Se o registro falhar, cai na revisão manual com a leitura intacta
       // (o erro já foi exibido acima) — nunca se perde a leitura.
-      if (isCleanRead(result.answers)) {
+      if (isCleanRead(result.answers) && check.status !== 'disagree') {
         setProgressLabel('Leitura limpa — registrando a nota automaticamente...');
         const ok = await saveCorrection({ answers: result.answers, correction: corr, omrResult: result, notes: '' });
         if (ok) {
@@ -693,7 +702,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       setProgressLabel(null);
       setProgressStep(null);
     }
-  }, [imageElement, objectiveCount, gabarito, phase, saveCorrection]);
+  }, [imageElement, imagePreview, objectiveCount, gabarito, phase, saveCorrection]);
 
   const handleAnswerChange = useCallback((questionNumber: number, newLabel: string | null) => {
     setManualAnswers((prev) =>
@@ -747,15 +756,22 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     omrResult: OmrResult;
     notes: string;
     auto?: boolean;
+    geminiCheck?: GeminiCheck | null;
   }): Promise<boolean> => {
     if (!selectedExamId) return false;
     const ok = await saveCorrection({ answers: data.answers, correction: data.correction, omrResult: data.omrResult, notes: data.notes });
     if (!ok) return false;
+    // Guarda a leitura na página para a tela de salvo mostrar o gabarito
+    // completo junto da nota (antes, leitura limpa ao vivo mostrava só a
+    // nota, sem questão a questão — relato de 2026-12-13).
+    setOmrResult(data.omrResult);
+    setManualAnswers([...data.answers]);
+    setCorrection(data.correction);
+    setGeminiCheck(data.geminiCheck ?? null);
     setAutoRegistered(data.auto ?? false);
     setLiveReaderMode(false);
     if (batchModeRef.current) setBatchCount((c) => c + 1);
     setPhase('saved');
-    setCorrection(data.correction);
     return true;
   }, [selectedExamId, saveCorrection]);
 
@@ -859,7 +875,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setImagePreview(null);
     setImageElement(null);
     setAutoRegistered(false);
-    setAutoAdvanceIn(null);
+    setGeminiCheck(null);
     // Em lote, o próximo cartão é de outro aluno: limpa o aluno, mantém a avaliação.
     if (batchModeRef.current) setSelectedStudentId(null);
     setPhase('upload');
@@ -867,25 +883,10 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     setOpencvError(null);
   }, []);
 
-  // Lote + registro automático: depois de um cartão com leitura limpa, a nota
-  // já está registrada — avança sozinho para o próximo cartão após 3s, para
-  // o professor só posicionar a próxima folha. O botão "Avançar agora" pula
-  // a espera; "Encerrar lote" cancela. Registro manual não avança sozinho.
-  useEffect(() => {
-    if (phase !== 'saved' || !autoRegistered || !batchMode) {
-      setAutoAdvanceIn(null);
-      return;
-    }
-    setAutoAdvanceIn(3);
-    const timer = window.setInterval(() => {
-      setAutoAdvanceIn((s) => (s === null || s <= 1 ? 0 : s - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [phase, autoRegistered, batchMode]);
-
-  useEffect(() => {
-    if (autoAdvanceIn === 0) handleReset();
-  }, [autoAdvanceIn, handleReset]);
+  // Sem avanço automático após o registro: o gabarito completo fica na
+  // tela junto da nota até o professor tocar em avançar/corrigir outro
+  // (2026-12-13: "não está dando aquele gabarito como antes" — a tela de
+  // salvo mostrava só a nota e, em lote, ainda sumia em 3s).
 
   const handleCancelProcess = useCallback(() => {
     cancelRef.current = true;
@@ -1067,9 +1068,11 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         <span>
           <strong>MVP em validação.</strong> O reconhecimento óptico funciona com fotografias de cartões impressos,
           mas ainda não foi testado com fotos reais de cartões preenchidos por alunos.
-          Leituras sem dúvidas são registradas automaticamente; só as questões duvidosas ou com
-          marcação dupla pedem sua revisão antes do registro — e todo cartão registrado pode
-          ser revisado depois.
+          Leituras sem dúvidas são registradas automaticamente e o gabarito completo
+          aparece junto da nota; só as questões duvidosas ou com marcação dupla pedem
+          sua revisão antes do registro. Antes de registrar sozinho, a Gemini faz uma
+          segunda leitura de conferência: se discordar do leitor, a revisão abre para
+          você decidir.
         </span>
       </div>
 
@@ -1602,6 +1605,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
             onConfirm={handleConfirm}
             onReset={handleReset}
             isSaving={isSaving}
+            geminiCheck={geminiCheck}
           />
         </>
       )}
@@ -1622,12 +1626,17 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
                   Nota: {correction.totalScore.toFixed(2).replace('.', ',')} / {correction.maxScore.toFixed(2).replace('.', ',')}
                 </p>
                 <p className="mx-auto mt-2 max-w-md text-sm text-navy-500">
-                  Leitura sem dúvidas — registrada sem revisão manual. O cartão continua
-                  revisável depois, em Avaliações Entregues.
+                  Leitura sem dúvidas, registrada automaticamente. Confira o
+                  gabarito completo, questão a questão, logo abaixo.
                 </p>
-                {batchMode && autoAdvanceIn !== null && autoAdvanceIn > 0 && (
-                  <p className="mx-auto mt-3 max-w-md rounded-lg bg-teal-50 px-4 py-2 text-sm font-semibold text-teal-700">
-                    Próxima folha em {autoAdvanceIn}s — prepare o próximo cartão.
+                {geminiCheck?.status === 'agree' && (
+                  <p className="mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border border-green-300 bg-green-50 px-3 py-1 text-sm font-semibold text-green-800">
+                    <CheckCircle2 size={16} /> Conferido pela Gemini ✓
+                  </p>
+                )}
+                {geminiCheck?.status === 'unavailable' && (
+                  <p className="mx-auto mt-3 inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-3 py-1 text-sm font-semibold text-amber-800">
+                    <AlertTriangle size={16} /> Conferência Gemini indisponível — registrado só pelo leitor
                   </p>
                 )}
               </>
@@ -1644,7 +1653,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
                 className="btn-secondary"
               >
                 <RefreshCw size={16} />
-                {batchMode ? (autoRegistered ? 'Avançar agora' : 'Próxima prova do lote') : 'Corrigir outro cartão'}
+                {batchMode ? 'Próxima prova do lote' : 'Corrigir outro cartão'}
               </button>
               {batchMode && (
                 <button
@@ -1664,6 +1673,23 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
               </button>
             </div>
           </div>
+
+          {/* Gabarito completo junto da nota, sempre após a leitura
+              (automática, foto ou confirmação manual): questão a questão,
+              verde = certa/gabarito, vermelho = errada/rasurada/branco. */}
+          {omrResult && manualAnswers.length > 0 && correction && (
+            <OmrReviewPanel
+              annotatedCanvas={omrResult.annotatedCanvas}
+              answers={manualAnswers}
+              correction={correction}
+              onAnswerChange={handleAnswerChange}
+              onConfirm={handleConfirm}
+              onReset={handleReset}
+              isSaving={isSaving}
+              geminiCheck={geminiCheck}
+              readOnly
+            />
+          )}
 
           {/* Respostas discursivas: o aluno escreve nas linhas da prova — o celular lê a escrita à mão. */}
           {discursiveQuestions.length > 0 && selectedExamId && (

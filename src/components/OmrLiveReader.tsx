@@ -32,6 +32,7 @@ import {
 } from '@/lib/omr-processor';
 import { recognizeHandwriting, warmUpOcr } from '@/lib/handwriting-ocr';
 import { OmrReviewPanel, isCleanRead } from '@/components/OmrReviewPanel';
+import { verifyWithGemini, imageDataToDataUrl, type GeminiCheck } from '@/lib/gemini-verify';
 import {
   Camera,
   RefreshCw,
@@ -75,6 +76,8 @@ type LiveConfirmData = {
   notes: string;
   /** Verdadeiro quando o registro foi automático (leitura limpa). */
   auto?: boolean;
+  /** Conferência Gemini da leitura (selo/aviso na tela de salvo). */
+  geminiCheck?: GeminiCheck | null;
 };
 
 type Props = {
@@ -205,6 +208,7 @@ export function OmrLiveReader({
   const [isCapturing, setIsCapturing] = useState(false);
   /** Etapa real do worker durante o processamento ("Lendo bolhas…"). */
   const [processingStage, setProcessingStage] = useState('');
+  const [geminiCheck, setGeminiCheck] = useState<GeminiCheck | null>(null);
 
   // Leitura automática (sem fotografar) + modo discursiva.
   const [mode, setMode] = useState<'objetiva' | 'discursiva'>('objetiva');
@@ -554,11 +558,23 @@ export function OmrLiveReader({
       const corr = correctAnswers(result.answers, gabaritoRef.current);
       setCorrection(corr);
 
+      // Conferência Gemini: segunda leitura independente do frame antes
+      // de registrar sozinho. Discordância → revisão; indisponível →
+      // segue só com o OMR, com aviso no gabarito.
+      setFeedback({ status: 'processing', message: 'Conferindo com Gemini…' });
+      setProcessingStage('Conferindo com Gemini…');
+      const frameDataUrl = imageDataToDataUrl(imageData);
+      const check: GeminiCheck = frameDataUrl
+        ? await verifyWithGemini(frameDataUrl, result.answers)
+        : { status: 'unavailable', reason: 'sem imagem para conferir' };
+      if (!mountedRef.current) return;
+      setGeminiCheck(check);
+
       // Leitura limpa: registra a nota sozinha, sem pedir confirmação.
       // Se o registro falhar, cai na revisão manual com a leitura intacta.
-      if (isCleanRead(result.answers)) {
+      if (isCleanRead(result.answers) && check.status !== 'disagree') {
         setFeedback({ status: 'processing', message: 'Leitura limpa — registrando a nota automaticamente...' });
-        const ok = await confirmWith({ answers: result.answers, correction: corr, omrResult: result, notes: '', auto: true });
+        const ok = await confirmWith({ answers: result.answers, correction: corr, omrResult: result, notes: '', auto: true, geminiCheck: check });
         stopCamera();
         if (ok) return;
         setError('Não foi possível registrar a nota automaticamente (pode já existir um cartão para este aluno, ou a conexão falhou). Confira as respostas abaixo e toque em "Registrar nota" para tentar de novo.');
@@ -784,11 +800,11 @@ export function OmrLiveReader({
 
   const handleConfirm = useCallback(async (notes: string) => {
     if (!omrResult || !correction) return;
-    const ok = await confirmWith({ answers: manualAnswers, correction, omrResult, notes });
+    const ok = await confirmWith({ answers: manualAnswers, correction, omrResult, notes, geminiCheck });
     if (!ok) {
       setError('Não foi possível registrar a nota (pode já existir um cartão para este aluno, ou a conexão falhou). Confira as respostas abaixo e toque em "Registrar nota" para tentar de novo.');
     }
-  }, [confirmWith, omrResult, correction, manualAnswers]);
+  }, [confirmWith, omrResult, correction, manualAnswers, geminiCheck]);
 
   /** Confirma a nota sugerida da discursiva (o professor pode ajustar antes). */
   const handleSaveDiscursive = useCallback(async () => {
@@ -826,6 +842,7 @@ export function OmrLiveReader({
     setOmrResult(null);
     setCorrection(null);
     setManualAnswers([]);
+    setGeminiCheck(null);
     setError(null);
     setPhase('idle');
     setCameraState('off');
@@ -921,6 +938,7 @@ export function OmrLiveReader({
           onConfirm={handleConfirm}
           onReset={handleReset}
           isSaving={isSaving}
+          geminiCheck={geminiCheck}
         />
       </div>
     );

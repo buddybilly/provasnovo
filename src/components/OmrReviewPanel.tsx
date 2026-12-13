@@ -18,6 +18,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import type { OmrAnswer, BubbleStatus, CorrectionResult } from '@/lib/omr-processor';
+import type { GeminiCheck, GeminiDiscordance } from '@/lib/gemini-verify';
 
 type Props = {
   annotatedCanvas: HTMLCanvasElement | null;
@@ -27,6 +28,19 @@ type Props = {
   onConfirm: (notes: string) => void;
   onReset: () => void;
   isSaving: boolean;
+  /**
+   * Gabarito somente leitura, exibido DEPOIS do registro (leitura limpa
+   * automática ou confirmação manual): mostra questão a questão
+   * (verde = certa/gabarito, vermelho = conferir/errada/branco) e a nota,
+   * sem permitir alterar respostas nem registrar de novo.
+   */
+  readOnly?: boolean;
+  /**
+   * Conferência Gemini (segunda leitura independente): concordância vira
+   * selo; discordância destaca as questões (OMR leu X, Gemini leu Y) para
+   * o professor decidir; indisponível avisa sem travar a correção.
+   */
+  geminiCheck?: GeminiCheck | null;
 };
 
 /**
@@ -66,6 +80,8 @@ export function OmrReviewPanel({
   onConfirm,
   onReset,
   isSaving,
+  readOnly = false,
+  geminiCheck = null,
 }: Props) {
   const [notes, setNotes] = useState('');
   const [confirmed, setConfirmed] = useState(false);
@@ -83,8 +99,17 @@ export function OmrReviewPanel({
     }
   }, [annotatedCanvas]);
 
-  const uncertainAnswers = answers.filter((a) => a.status === 'doubtful' || a.status === 'double');
-  const confirmedAnswers = answers.filter((a) => a.status !== 'doubtful' && a.status !== 'double');
+  const discordanceByQuestion = new Map(
+    geminiCheck?.status === 'disagree'
+      ? geminiCheck.discordances.map((d) => [d.questionNumber, d])
+      : [],
+  );
+  // Discordância com a Gemini também exige conferência, mesmo em questão
+  // que o OMR leu como limpa.
+  const uncertainAnswers = answers.filter(
+    (a) => a.status === 'doubtful' || a.status === 'double' || discordanceByQuestion.has(a.questionNumber),
+  );
+  const confirmedAnswers = answers.filter((a) => !uncertainAnswers.includes(a));
   const doubtfulCount = uncertainAnswers.length;
   const canConfirm = correction !== null;
 
@@ -120,7 +145,7 @@ export function OmrReviewPanel({
             já incluída em "Erros". <span className="font-semibold text-green-700">Verde = resposta correta (gabarito)</span>;{' '}
             <span className="font-semibold text-red-600">vermelho = conferir / alternativa que o aluno marcou</span>.
           </p>
-          {doubtfulCount > 0 && (
+          {doubtfulCount > 0 && !readOnly && (
             <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
               <AlertTriangle size={18} className="mt-0.5 shrink-0" />
               <span>
@@ -131,6 +156,45 @@ export function OmrReviewPanel({
               </span>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Conferência Gemini: selo de concordância, discordâncias para o
+          professor decidir, ou aviso de indisponibilidade (sem travar). */}
+      {geminiCheck?.status === 'agree' && (
+        <div className="flex items-center gap-2 rounded-lg border border-green-300 bg-green-50 px-4 py-3 text-sm font-semibold text-green-800">
+          <CheckCircle2 size={18} />
+          Conferido pela Gemini ✓ — a segunda leitura concordou com o leitor em todas as questões.
+        </div>
+      )}
+      {geminiCheck?.status === 'disagree' && (
+        <div className="rounded-lg border-2 border-red-300 bg-red-50 px-4 py-3 text-sm text-red-800">
+          <p className="flex items-center gap-2 font-bold">
+            <AlertTriangle size={18} />
+            A Gemini discordou do leitor em {geminiCheck.discordances.length}{' '}
+            {geminiCheck.discordances.length === 1 ? 'questão' : 'questões'} — confira e decida:
+          </p>
+          <ul className="mt-2 space-y-1">
+            {geminiCheck.discordances.map((d) => (
+              <li key={d.questionNumber}>
+                <strong>Q{d.questionNumber.toString().padStart(2, '0')}</strong>: leitor leu{' '}
+                <strong>{d.omrText}</strong> · Gemini leu <strong>{d.geminiText}</strong>
+              </li>
+            ))}
+          </ul>
+          {!readOnly && (
+            <p className="mt-2">
+              A nota <strong>não</strong> foi registrada sozinha. Toque na alternativa que o aluno
+              realmente marcou nas questões destacadas e registre.
+            </p>
+          )}
+        </div>
+      )}
+      {geminiCheck?.status === 'unavailable' && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+          <AlertTriangle size={18} />
+          Conferência Gemini indisponível — a correção seguiu só com o leitor. Confira o gabarito
+          questão a questão.
         </div>
       )}
 
@@ -162,10 +226,23 @@ export function OmrReviewPanel({
             compactas, já validadas pela leitura, e continuam editáveis. */}
         <div className="card p-4">
           <h3 className="mb-3 font-display text-base font-semibold text-navy-900">
-            Respostas reconhecidas
+            {readOnly ? 'Gabarito da correção — questão a questão' : 'Respostas reconhecidas'}
           </h3>
           <div className="max-h-[500px] space-y-2 overflow-auto">
-            {doubtfulCount > 0 && (
+            {/* Após o registro, o gabarito completo fica visível: todas as
+                questões expandidas, sem esconder as confirmadas. */}
+            {readOnly &&
+              answers.map((ans) => (
+                <AnswerRow
+                  key={ans.questionNumber}
+                  ans={ans}
+                  corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
+                  onAnswerChange={onAnswerChange}
+                  discordance={discordanceByQuestion.get(ans.questionNumber)}
+                  readOnly
+                />
+              ))}
+            {!readOnly && doubtfulCount > 0 && (
               <>
                 <p className="rounded-md bg-red-600 px-2 py-1 text-xs font-bold uppercase tracking-wide text-white">
                   ⚠ Para conferir ({uncertainAnswers.length}) — contam como erradas se ficarem assim
@@ -176,12 +253,13 @@ export function OmrReviewPanel({
                     ans={ans}
                     corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
                     onAnswerChange={onAnswerChange}
+                    discordance={discordanceByQuestion.get(ans.questionNumber)}
                   />
                 ))}
               </>
             )}
 
-            {doubtfulCount > 0 && confirmedAnswers.length > 0 && (
+            {!readOnly && doubtfulCount > 0 && confirmedAnswers.length > 0 && (
               <div className="pt-2">
                 <button
                   type="button"
@@ -198,6 +276,7 @@ export function OmrReviewPanel({
                         ans={ans}
                         corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
                         onAnswerChange={onAnswerChange}
+                        discordance={discordanceByQuestion.get(ans.questionNumber)}
                         compact
                         expanded={expandedConfirmed === ans.questionNumber}
                         onToggleExpand={() =>
@@ -210,20 +289,31 @@ export function OmrReviewPanel({
               </div>
             )}
 
-            {doubtfulCount === 0 &&
+            {!readOnly && doubtfulCount === 0 &&
               answers.map((ans) => (
                 <AnswerRow
                   key={ans.questionNumber}
                   ans={ans}
                   corr={correction?.answers.find((c) => c.questionNumber === ans.questionNumber)}
                   onAnswerChange={onAnswerChange}
+                  discordance={discordanceByQuestion.get(ans.questionNumber)}
                 />
               ))}
           </div>
         </div>
       </div>
 
-      {/* Confirmation area */}
+      {/* Confirmation area — no gabarito pós-registro, só o aviso de que a
+          nota já está registrada (nada para confirmar de novo). */}
+      {readOnly ? (
+        <div className="card border-2 border-green-200 p-5">
+          <p className="flex items-center gap-2 text-sm font-semibold text-green-700">
+            <CheckCircle2 size={18} />
+            Nota já registrada{correction ? `: ${correction.totalScore.toFixed(2).replace('.', ',')} / ${correction.maxScore.toFixed(2).replace('.', ',')}` : ''}.
+            Este é o gabarito da leitura — verde = certa, vermelho = errada, rasurada ou em branco.
+          </p>
+        </div>
+      ) : (
       <div className="card border-2 border-teal-200 p-5">
         <h3 className="mb-2 font-display text-base font-semibold text-navy-900">
           Confirmação do professor
@@ -303,6 +393,7 @@ export function OmrReviewPanel({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }
@@ -313,20 +404,24 @@ function AnswerRow({
   ans,
   corr,
   onAnswerChange,
+  discordance,
   compact = false,
   expanded = false,
   onToggleExpand,
+  readOnly = false,
 }: {
   ans: OmrAnswer;
   corr: CorrectionAnswer | undefined;
   onAnswerChange: (questionNumber: number, newLabel: string | null) => void;
+  discordance?: GeminiDiscordance;
   compact?: boolean;
   expanded?: boolean;
   onToggleExpand?: () => void;
+  readOnly?: boolean;
 }) {
   const cfg = statusConfig[ans.status];
   const StatusIcon = cfg.icon;
-  const isUncertain = ans.status === 'doubtful' || ans.status === 'double';
+  const isUncertain = ans.status === 'doubtful' || ans.status === 'double' || !!discordance;
 
   // Linha compacta: só o essencial da resposta já validada. O seletor de
   // bolhas aparece ao tocar em "Editar", sem sair da lista.
@@ -394,6 +489,12 @@ function AnswerRow({
         </span>
       </div>
 
+      {discordance && (
+        <p className="mt-2 rounded-md bg-red-600 px-2 py-1 text-xs font-bold text-white">
+          Discordância: leitor leu {discordance.omrText} · Gemini leu {discordance.geminiText} — confira a folha e decida.
+        </p>
+      )}
+
       {/* Bolhas: VERDE = resposta correta (gabarito); VERMELHO =
           alternativa que o aluno marcou / questão para conferir.
           Se o aluno marcou a correta numa questão duvidosa, a bolha
@@ -408,6 +509,7 @@ function AnswerRow({
             <button
               key={label}
               type="button"
+              disabled={readOnly}
               title={
                 isCorrect
                   ? `${label} — resposta correta (gabarito)`
@@ -445,7 +547,7 @@ function AnswerRow({
           </span>
           {isUncertain && (
             <span className="font-semibold text-red-700">
-              {' '}— se ficar assim, conta como errada (0 pontos). Toque na alternativa para confirmar o que o aluno marcou.
+              {' '}— conta como errada (0 pontos){readOnly ? '.' : '. Toque na alternativa para confirmar o que o aluno marcou.'}
             </span>
           )}
           {ans.status === 'blank' && (

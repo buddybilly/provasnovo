@@ -825,8 +825,8 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
   // Adaptive fill ratio: measures darkness relative to local background
   // instead of using a fixed brightness < 100 threshold.
   // This recognizes pencil 2B marks (brightness ~100-160) on white paper.
-  const measureFromBuffer = (bx: number, by: number): number => {
-    if (!gridData) return 0;
+  const measureFromBuffer = (bx: number, by: number): { ratio: number; annulus: number; minSector: number } => {
+    if (!gridData) return { ratio: 0, annulus: 0, minSector: 0 };
     const r = effectiveRadius;
     const x0 = Math.max(0, Math.floor(bx - r));
     const y0 = Math.max(0, Math.floor(by - r));
@@ -834,10 +834,12 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
     const y1 = Math.min(A4_H, Math.ceil(by + r));
     const w = x1 - x0;
     const h = y1 - y0;
-    if (w <= 0 || h <= 0) return 0;
+    if (w <= 0 || h <= 0) return { ratio: 0, annulus: 0, minSector: 0 };
 
-    // Collect brightness values inside the bubble
+    // Collect brightness values inside the bubble, com o setor (8 fatias)
+    // de cada pixel — sólido cobre todos; X/rasura deixa setores claros.
     const brightnessValues: number[] = [];
+    const sectorOf: number[] = [];
     for (let py = 0; py < h; py++) {
       for (let px = 0; px < w; px++) {
         const dx = px - (bx - x0);
@@ -846,9 +848,10 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
         const dataIdx = ((y0 - regionY + py) * regionW + (x0 - regionX + px)) * 4;
         const brightness = (gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3;
         brightnessValues.push(brightness);
+        sectorOf.push(Math.floor(((Math.atan2(-dy, dx) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8);
       }
     }
-    if (brightnessValues.length === 0) return 0;
+    if (brightnessValues.length === 0) return { ratio: 0, annulus: 0, minSector: 0 };
 
     // Sample local background from a ring OUTSIDE the bubble (1.3x-2.0x the
     // bubble radius). The old ring (0.7x-1.26x) overlapped the bubble itself,
@@ -899,20 +902,48 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
     const adaptiveThreshold = Math.max(40, bgMedian - 50);
 
     let darkPixels = 0;
-    for (const b of brightnessValues) {
-      if (b < adaptiveThreshold) darkPixels++;
+    const sectorDark = new Array(8).fill(0);
+    const sectorTotal = new Array(8).fill(0);
+    for (let i = 0; i < brightnessValues.length; i++) {
+      sectorTotal[sectorOf[i]]++;
+      if (brightnessValues[i] < adaptiveThreshold) { darkPixels++; sectorDark[sectorOf[i]]++; }
     }
-    const innerRatio = darkPixels / brightnessValues.length;
+    const minSector = Math.min(...sectorTotal.map((t, i) => (t ? sectorDark[i] / t : 0)));
 
-    return innerRatio;
+    // Tinta fora da bolha (anel 1,08–1,5× o raio): X/rasura vaza para
+    // fora; sólido fica dentro (~0,03 medido, anel impresso + grade).
+    const radius = bubbleDiameter / 2;
+    let annTotal = 0, annDark = 0;
+    const annInner = radius * 1.08, annOuter = radius * 1.5;
+    for (let py = Math.max(0, Math.floor(by - annOuter)); py <= Math.min(A4_H - 1, Math.ceil(by + annOuter)); py++) {
+      for (let px = Math.max(0, Math.floor(bx - annOuter)); px <= Math.min(A4_W - 1, Math.ceil(bx + annOuter)); px++) {
+        const dx = px - bx, dy = py - by;
+        const distSq = dx * dx + dy * dy;
+        if (distSq < annInner * annInner || distSq > annOuter * annOuter) continue;
+        const dataIdx = ((py - regionY) * regionW + (px - regionX)) * 4;
+        if (dataIdx < 0 || dataIdx + 2 >= gridData.length) continue;
+        const brightness = (gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3;
+        annTotal++;
+        if (brightness < adaptiveThreshold) annDark++;
+      }
+    }
+
+    return {
+      ratio: darkPixels / brightnessValues.length,
+      annulus: annTotal ? annDark / annTotal : 0,
+      minSector,
+    };
   };
 
   // Second pass: measure fill ratios from shared buffer
   const fillByQuestion: Record<number, Record<string, number>> = {};
+  const metricsByQuestion: Record<number, Record<string, { annulus: number; minSector: number }>> = {};
   for (const pos of positions) {
-    const ratio = measureFromBuffer(pos.bx, pos.by);
+    const mark = measureFromBuffer(pos.bx, pos.by);
     if (!fillByQuestion[pos.qIdx]) fillByQuestion[pos.qIdx] = {};
-    fillByQuestion[pos.qIdx][BUBBLE_LABELS[pos.bIdx]] = ratio;
+    if (!metricsByQuestion[pos.qIdx]) metricsByQuestion[pos.qIdx] = {};
+    fillByQuestion[pos.qIdx][BUBBLE_LABELS[pos.bIdx]] = mark.ratio;
+    metricsByQuestion[pos.qIdx][BUBBLE_LABELS[pos.bIdx]] = mark;
   }
 
   // Classify — thresholds tuned against the 11-variant harness (2026-12-07):
@@ -940,17 +971,34 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
     let selectedLabel: string | null = null;
     let confidence = 0;
 
-    if (top1.ratio >= FILL_THRESHOLD) {
+    // Rasura/X (2026-12-13, precisão — espelho de omr-worker.js):
+    // cobertura parcial com tinta fora do anel ou setores desiguais é
+    // duvidosa (errada se ficar assim), nunca preenchimento simples.
+    // Medido na folha teste exame1: X 0,39–0,42 / anel externo 0,15;
+    // sólida 1,00 / 0,03.
+    const topMark = metricsByQuestion[qIdx]?.[top1.label] ?? { annulus: 0, minSector: 1 };
+    const isScratch =
+      top1.ratio >= 0.18 && top1.ratio < 0.68 &&
+      (topMark.annulus >= 0.09 || (top1.ratio >= 0.25 && topMark.minSector <= top1.ratio * 0.72));
+    const isDouble =
+      top1.ratio >= FILL_THRESHOLD &&
+      (top2.ratio >= 0.5 || (top2.ratio >= DOUBLE_THRESHOLD && top1.ratio - top2.ratio < 0.25));
+
+    if (isDouble) {
       // "Double" only when the runner-up is itself a solid mark (≥0.50)
       // or a strong mark close behind (≥0.35 with margin < 0.25). A smudge
       // next to a solid mark (measured 0.36–0.38 vs 0.85–1.00, margin
       // ≥0.49) is not a second answer — accept the strong one. Two real
       // marks (measured 0.85–1.00 vs 0.95–1.00) still read as double.
-      if (top2.ratio >= 0.5 || (top2.ratio >= DOUBLE_THRESHOLD && top1.ratio - top2.ratio < 0.25)) {
-        status = 'double';
-        selectedLabel = null;
-        confidence = 0.3;
-      } else if (top1.ratio - top2.ratio < DOUBTFUL_MARGIN) {
+      status = 'double';
+      selectedLabel = null;
+      confidence = 0.3;
+    } else if (isScratch) {
+      status = 'doubtful';
+      selectedLabel = top1.label;
+      confidence = 0.35;
+    } else if (top1.ratio >= FILL_THRESHOLD) {
+      if (top1.ratio - top2.ratio < DOUBTFUL_MARGIN) {
         status = 'doubtful';
         selectedLabel = top1.label;
         confidence = 0.5;

@@ -89,7 +89,7 @@ function initOpenCVWorker() {
   if (opencvWorkerReady) return opencvWorkerReady;
   opencvWorkerReady = new Promise((resolve, reject) => {
     try {
-      opencvWorker = new Worker('/opencv-loader-worker.js?v=3.2.0');
+      opencvWorker = new Worker('/opencv-loader-worker.js?v=3.3.0');
       const fail = (err) => {
         clearTimeout(timeout);
         // Nao guardar promessa rejeitada: uma falha no pre-aquecimento
@@ -514,9 +514,12 @@ function detectBubblesInWorker(imageData, objectiveCount, variant) {
 
   for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
     const fillRatios = {};
+    const markMetrics = {};
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
       const p = posByQ[qIdx][bIdx];
-      fillRatios[BUBBLE_LABELS[bIdx]] = measureFillRatioAdaptive(imageData, p.bx, p.by, bubbleDiameter / 2, A4_W, A4_H);
+      const mark = measureFillRatioAdaptive(imageData, p.bx, p.by, bubbleDiameter / 2, A4_W, A4_H);
+      fillRatios[BUBBLE_LABELS[bIdx]] = mark.ratio;
+      markMetrics[BUBBLE_LABELS[bIdx]] = mark;
     }
     const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
     const top1 = sorted[0], top2 = sorted[1];
@@ -527,12 +530,25 @@ function detectBubblesInWorker(imageData, objectiveCount, variant) {
     // do celular usa ESTE worker, não o processador da thread principal.
     const FILL_THRESHOLD = 0.45, DOUBLE_THRESHOLD = 0.35, DOUBTFUL_MARGIN = 0.12;
     const LIGHT_FILL_MIN = 0.3, LIGHT_FILL_MAX_SECOND = 0.2, LIGHT_FILL_MARGIN = 0.15;
-    if (top1.ratio >= FILL_THRESHOLD) {
+    // Rasura/X (2026-12-13, precisão): cobertura parcial da bolha com
+    // tinta vazando para fora do anel ou setores muito desiguais NÃO é
+    // preenchimento — é rasurada/duvidosa (errada se ficar assim, só
+    // pontua com confirmação do professor na revisão). Medido na folha
+    // teste exame1: X ratio 0,39–0,42, anel externo 0,15, setor mínimo
+    // 0,27–0,36; preenchida sólida ratio 1,00, anel externo 0,03.
+    // Antes o X caía em "marca leve inequívoca" e lia como simples.
+    const topMark = markMetrics[top1.label] || { annulus: 0, minSector: 1 };
+    const isScratch = top1.ratio >= 0.18 && top1.ratio < 0.68 &&
+      (topMark.annulus >= 0.09 || (top1.ratio >= 0.25 && topMark.minSector <= top1.ratio * 0.72));
+    const isDouble = top1.ratio >= FILL_THRESHOLD &&
+      (top2.ratio >= 0.5 || (top2.ratio >= DOUBLE_THRESHOLD && top1.ratio - top2.ratio < 0.25));
+    if (isDouble) { status = 'double'; selectedLabel = null; confidence = 0.3; }
+    else if (isScratch) { status = 'doubtful'; selectedLabel = top1.label; confidence = 0.35; }
+    else if (top1.ratio >= FILL_THRESHOLD) {
       // "Dupla" só quando o segundo colocado é marca sólida (≥0,50) ou marca
       // forte logo atrás (≥0,35 com margem < 0,25). Borrão ao lado de marca
       // forte não é segunda resposta — aceita a forte.
-      if (top2.ratio >= 0.5 || (top2.ratio >= DOUBLE_THRESHOLD && top1.ratio - top2.ratio < 0.25)) { status = 'double'; selectedLabel = null; confidence = 0.3; }
-      else if (top1.ratio - top2.ratio < DOUBTFUL_MARGIN) { status = 'doubtful'; selectedLabel = top1.label; confidence = 0.5; }
+      if (top1.ratio - top2.ratio < DOUBTFUL_MARGIN) { status = 'doubtful'; selectedLabel = top1.label; confidence = 0.5; }
       else { status = 'filled'; selectedLabel = top1.label; confidence = Math.min(top1.ratio, 0.99); }
     } else if (top1.ratio >= LIGHT_FILL_MIN && top2.ratio < LIGHT_FILL_MAX_SECOND && top1.ratio - top2.ratio >= LIGHT_FILL_MARGIN) {
       // Marca leve mas inequívoca: um só sinal claro, resto em nível de ruído.
@@ -554,8 +570,11 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
   if (w <= 0 || h <= 0) return 0;
   const data = imageData.data;
 
-  // Pass 1: collect brightness values inside the bubble circle
+  // Pass 1: collect brightness values inside the bubble circle, com o
+  // setor (8 fatias) de cada pixel — preenchimento sólido cobre todos
+  // os setores; X/rasura deixa setores claros.
   const brightnessValues = [];
+  const sectorOf = [];
   for (let py = 0; py < h; py++) {
     for (let px = 0; px < w; px++) {
       const dx = px - (cx - x0), dy = py - (cy - y0);
@@ -563,9 +582,10 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
       const idx = ((y0 + py) * canvasW + (x0 + px)) * 4;
       const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
       brightnessValues.push(brightness);
+      sectorOf.push(Math.floor(((Math.atan2(-dy, dx) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8);
     }
   }
-  if (brightnessValues.length === 0) return 0;
+  if (brightnessValues.length === 0) return { ratio: 0, annulus: 0, minSector: 0 };
 
   // Pass 2: sample the local background from a ring OUTSIDE the bubble
   // (1.3x-2.0x the bubble radius). The old ring (0.7x-1.26x) overlapped the
@@ -612,10 +632,36 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
   const adaptiveThreshold = Math.max(40, bgMedian - 50);
 
   let darkPixels = 0;
-  for (const b of brightnessValues) {
-    if (b < adaptiveThreshold) darkPixels++;
+  const sectorDark = new Array(8).fill(0);
+  const sectorTotal = new Array(8).fill(0);
+  for (let i = 0; i < brightnessValues.length; i++) {
+    sectorTotal[sectorOf[i]]++;
+    if (brightnessValues[i] < adaptiveThreshold) { darkPixels++; sectorDark[sectorOf[i]]++; }
   }
-  return darkPixels / brightnessValues.length;
+  const sectorRatios = sectorTotal.map((t, i) => (t ? sectorDark[i] / t : 0));
+  const minSector = Math.min(...sectorRatios);
+
+  // Tinta FORA da bolha (anel 1,08–1,5× o raio): X e rasura vazam para
+  // fora; preenchimento sólido fica dentro (só o anel impresso e as
+  // linhas da grade, ~0,03 medido). Mesmo limiar adaptativo.
+  let annTotal = 0, annDark = 0;
+  const annInner = radius * 1.08, annOuter = radius * 1.5;
+  const annX0 = Math.max(0, Math.floor(cx - annOuter)), annX1 = Math.min(canvasW, Math.ceil(cx + annOuter));
+  const annY0 = Math.max(0, Math.floor(cy - annOuter)), annY1 = Math.min(canvasH, Math.ceil(cy + annOuter));
+  for (let py = annY0; py < annY1; py++) {
+    for (let px = annX0; px < annX1; px++) {
+      const dx = px - cx, dy = py - cy;
+      const distSq = dx * dx + dy * dy;
+      if (distSq < annInner * annInner || distSq > annOuter * annOuter) continue;
+      const idx = (py * canvasW + px) * 4;
+      const brightness = (data[idx] + data[idx + 1] + data[idx + 2]) / 3;
+      annTotal++;
+      if (brightness < adaptiveThreshold) annDark++;
+    }
+  }
+  const annulus = annTotal ? annDark / annTotal : 0;
+
+  return { ratio: darkPixels / brightnessValues.length, annulus, minSector };
 }
 
 // ─── Annotation drawing ────────────────────────────────────────────────────────
@@ -839,7 +885,7 @@ self.onmessage = function (e) {
       // não por texto livre de aviso, que foi o furo anterior (erro
       // do OpenCV e marcadores estimados passavam sem rejeição).
       if (!cornerMarkers || alignment.method === 'none' ||
-          (sheetVariant === 'celular' && alignment.quality < 0.6)) {
+          (sheetVariant === 'celular' && alignment.quality < 0.75)) {
         warnings.push('ALINHAMENTO_NAO_CONFIRMADO: método=' + alignment.method +
           ' qualidade=' + Number(alignment.quality || 0).toFixed(2));
       }

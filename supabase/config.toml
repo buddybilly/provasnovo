@@ -12,3 +12,6 @@ verify_jwt = true
 
 [functions.complete-answer-key]
 verify_jwt = true
+
+[functions.verify-reading]
+verify_jwt = true
