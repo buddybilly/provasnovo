@@ -23,6 +23,10 @@ import { CreationSteps } from '@/components/CreationSteps';
 import { CompositionSuggestions } from '@/components/CompositionSuggestions';
 import { sortQuestionsByMethodology } from '@/lib/question-order';
 import {
+  applyExamQuestionScoreSync,
+  prepareExamQuestionScoreSync,
+} from '@/lib/exam-question-scores';
+import {
   blockTotals,
   compositionSuggestions,
   DEFAULT_DISCURSIVE_PERCENT,
@@ -875,50 +879,64 @@ export function ExamConfigPage({ examId, onNavigate, onBackToIdentification }: P
       question_items: itemsToSave,
     };
 
-    if (existingConfig) {
-      const { error: updateError } = await supabase
-        .from('exam_configs')
-        .update(payload)
-        .eq('id', existingConfig.id);
+    try {
+      // Valida o mapeamento para as questões REAIS vinculadas antes de
+      // gravar qualquer coisa: composição incompatível para aqui, com
+      // o motivo, em vez de salvar configuração divergente das questões.
+      const scoreSync = await prepareExamQuestionScoreSync(examId, itemsToSave);
 
-      if (updateError) setError(updateError.message);
-      else {
-        // Nota total aberta: grava se ele trocou nesta tela. Salvar a
-        // configuração não "desentrega" avaliação entregue/aplicada.
-        const examPatch: { max_score?: number; status?: string } = {};
-        if (maxScore !== Math.round(savedMaxScore)) examPatch.max_score = maxScore;
-        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada')
-          examPatch.status = 'configurada';
-        if (Object.keys(examPatch).length > 0) {
-          await supabase.from('exams').update(examPatch).eq('id', examId);
-          if (examPatch.max_score) setExam((prev) => (prev ? { ...prev, max_score: maxScore } : prev));
-        }
-        setSuccess('Configuração salva com sucesso!');
-        setShowGeneration(true);
+      if (existingConfig) {
+        const { error: updateError } = await supabase
+          .from('exam_configs')
+          .update(payload)
+          .eq('id', existingConfig.id);
+        if (updateError) throw new Error(updateError.message);
+      } else {
+        const { data: inserted, error: insertError } = await supabase
+          .from('exam_configs')
+          .insert(payload)
+          .select('*')
+          .maybeSingle();
+        if (insertError) throw new Error(insertError.message);
+        if (inserted) setExistingConfig(inserted as ExamConfig);
       }
-    } else {
-      const { error: insertError } = await supabase
-        .from('exam_configs')
-        .insert(payload);
 
-      if (insertError) setError(insertError.message);
-      else {
-        // Nota total aberta: grava se ele trocou nesta tela. Salvar a
-        // configuração não "desentrega" avaliação entregue/aplicada.
-        const examPatch: { max_score?: number; status?: string } = {};
-        if (maxScore !== Math.round(savedMaxScore)) examPatch.max_score = maxScore;
-        if (!exam || exam.status === 'rascunho' || exam.status === 'configurada')
-          examPatch.status = 'configurada';
-        if (Object.keys(examPatch).length > 0) {
-          await supabase.from('exams').update(examPatch).eq('id', examId);
-          if (examPatch.max_score) setExam((prev) => (prev ? { ...prev, max_score: maxScore } : prev));
-        }
-        setSuccess('Configuração salva com sucesso!');
-        setShowGeneration(true);
+      // Nota total aberta: grava se ele trocou nesta tela. Salvar a
+      // configuração não "desentrega" avaliação entregue/aplicada.
+      const examPatch: { max_score?: number; status?: string } = {};
+      if (maxScore !== Math.round(savedMaxScore)) examPatch.max_score = maxScore;
+      if (!exam || exam.status === 'rascunho' || exam.status === 'configurada')
+        examPatch.status = 'configurada';
+      if (Object.keys(examPatch).length > 0) {
+        const { error: examError } = await supabase
+          .from('exams')
+          .update(examPatch)
+          .eq('id', examId);
+        if (examError) throw new Error(examError.message);
+        if (examPatch.max_score) setExam((prev) => (prev ? { ...prev, max_score: maxScore } : prev));
       }
+
+      // O valor ao lado de cada questão na prova/folha/gabarito vem de
+      // exam_questions.score: regrava os vínculos com a distribuição
+      // salva (ex.: objetivas 120, discursivas 600), sem tocar
+      // enunciados, alternativas ou gabarito.
+      const updatedLinks = await applyExamQuestionScoreSync(scoreSync);
+
+      setSuccess(
+        updatedLinks > 0
+          ? `Configuração salva e valor atualizado ao lado de ${updatedLinks} questão(ões) vinculada(s).`
+          : 'Configuração salva com sucesso!',
+      );
+      setShowGeneration(true);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Não foi possível salvar os valores: ${err.message}`
+          : 'Não foi possível salvar os valores.',
+      );
+    } finally {
+      setSubmitting(false);
     }
-
-    setSubmitting(false);
   }
 
   if (loading) {

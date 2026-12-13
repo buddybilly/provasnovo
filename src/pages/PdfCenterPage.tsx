@@ -347,6 +347,13 @@ export function PdfCenterPage() {
                   </div>
                 </div>
 
+                {pdfData.scoreWarning && (
+                  <div className="mt-3 flex items-start gap-2.5 rounded-lg border-2 border-red-400 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800" role="alert">
+                    <AlertCircle size={18} className="mt-0.5 shrink-0" />
+                    <span>{pdfData.scoreWarning}</span>
+                  </div>
+                )}
+
                 {(selectedDoc === 'gabarito' || selectedDoc === 'gabarito-folha') && (
                   <div className="mt-3 flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700">
                     <AlertCircle size={14} className="mt-0.5 shrink-0" />

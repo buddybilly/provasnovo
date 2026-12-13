@@ -76,6 +76,10 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   if (data.exam.semester) {
     writeText(`Semestre: ${data.exam.semester}${data.exam.academic_year ? ` / ${data.exam.academic_year}` : ''}`, { fontSize: 10, color: [51, 51, 51] });
   }
+  if (data.scoreWarning) {
+    y += 2;
+    writeText(data.scoreWarning, { fontSize: 10, bold: true, color: [153, 27, 27], lineHeight: 5.5 });
+  }
   y += 3;
   doc.setDrawColor(26, 26, 26);
   doc.setLineWidth(0.6);
@@ -146,7 +150,7 @@ export function generateGabaritoPdf(data: PdfExamData): void {
     doc.setFont('helvetica', 'bold');
     doc.text(answer, colX[3] + 8, y + 4, { align: 'center' });
     doc.setFont('helvetica', 'normal');
-    doc.text(q.exam_score.toFixed(2).replace('.', ','), colX[4] + 2, y + 4);
+    doc.text(Math.round(q.exam_score).toLocaleString('pt-BR'), colX[4] + 2, y + 4);
     y += rowH;
   }
 
@@ -157,7 +161,7 @@ export function generateGabaritoPdf(data: PdfExamData): void {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.text('Nota máxima da avaliação (objetivas + discursivas)', colX[0] + 2, y + 4);
-  doc.text(data.maxScore.toFixed(2).replace('.', ','), colX[4] + 2, y + 4);
+  doc.text(Math.round(data.maxScore).toLocaleString('pt-BR'), colX[4] + 2, y + 4);
   y += 10;
 
   // ── Questions detail ──
@@ -172,7 +176,7 @@ export function generateGabaritoPdf(data: PdfExamData): void {
     doc.setTextColor(26, 26, 26);
     doc.text(`Questão ${number}`, PAGE_MARGIN, y);
     const diffLabel = difficultyLabels[q.difficulty] ?? q.difficulty;
-    const scoreText = `(${q.exam_score.toFixed(2).replace('.', ',')} pontos)`;
+    const scoreText = `(${Math.round(q.exam_score).toLocaleString('pt-BR')} pontos)`;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9);
     doc.setTextColor(102, 102, 102);

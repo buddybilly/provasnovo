@@ -861,9 +861,36 @@ function AnswerCard({ data, sheetVariant = 'celular', filledCorrect = false }: {
 }
 
 
+/**
+ * Divergência de valores nunca sai em silêncio: se a soma ao lado das
+ * questões não fecha com a nota total (e a configuração salva não
+ * resolveu), uma página de aviso precede o documento.
+ */
+function ScoreWarningPage({ data }: { data: PdfExamData }) {
+  if (!data.scoreWarning) return null;
+  return (
+    <div className="pdf-document pdf-page" role="alert">
+      <div
+        style={{
+          border: '3px solid #b91c1c',
+          background: '#fef2f2',
+          color: '#991b1b',
+          padding: '16px',
+          fontSize: '14pt',
+          fontWeight: 700,
+          lineHeight: 1.5,
+        }}
+      >
+        {data.scoreWarning}
+      </div>
+    </div>
+  );
+}
+
 export const ExamPdfDocument = forwardRef<HTMLDivElement, Props>(({ data, docType, sheetVariant = 'celular' }, ref) => {
   return (
     <div ref={ref} className="pdf-print-root">
+      <ScoreWarningPage data={data} />
       {docType === 'prova' && <ExamPaper data={data} sheetVariant={sheetVariant} />}
       {docType === 'gabarito' && <AnswerKeyPaper data={data} />}
       {docType === 'cartao' && <AnswerCard data={data} sheetVariant={sheetVariant} />}

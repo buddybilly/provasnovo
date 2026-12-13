@@ -1,6 +1,7 @@
 import { supabase } from '@/lib/supabase';
 import { sortQuestionsByMethodology } from '@/lib/question-order';
-import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question, InstitutionalHeader, Institution, ClassRoom, ExamProfessor } from '@/types/database';
+import { reconcilePrintedScores } from '@/lib/exam-question-scores';
+import type { Exam, Discipline, Alternative, AnswerKey, ExamQuestion, Question, InstitutionalHeader, Institution, ClassRoom, ExamProfessor, QuestionItem } from '@/types/database';
 
 export type PdfQuestion = Question & {
   alternatives: Alternative[];
@@ -24,6 +25,11 @@ export type PdfExamData = {
   classRoom: ClassRoom | null;
   /** Professores da avaliação (responsável + incluídos), sem duplicatas. */
   professors: string[];
+  /**
+   * Aviso de divergência de valores (soma ao lado das questões ≠ nota
+   * total). Null quando fecha. Nunca imprimir divergente em silêncio.
+   */
+  scoreWarning: string | null;
 };
 
 export async function loadExamForPdf(examId: string): Promise<PdfExamData | null> {
@@ -113,19 +119,31 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     (q) => q.order_index,
   ).map((q, position) => ({ ...q, order_index: position }));
 
-  // SEM VALORES QUEBRADOS (regra do professor, 2026-12-12): avaliação
-  // antiga pode ter valor fracionado gravado (ex.: discursivas 833,33 =
-  // 4.999,98 num total de 10.000). Na impressão, cada bloco é convertido
-  // para inteiros somando exatamente o total do bloco (+1 nas primeiras).
-  for (const type of ['objetiva', 'discursiva'] as const) {
-    const group = orderedQuestions.filter((q) => q.question_type === type);
-    if (group.length && group.some((q) => !Number.isInteger(q.exam_score))) {
-      const total = Math.round(group.reduce((a, q) => a + q.exam_score, 0));
-      const base = Math.floor(total / group.length);
-      const rest = total - base * group.length;
-      group.forEach((q, i) => { q.exam_score = base + (i < rest ? 1 : 0); });
-    }
-  }
+  // VALORES COERENTES COM A CONFIGURAÇÃO SALVA (bug 2026-12-13):
+  // redistribuir (total 6.000, objetivas 120, discursivas 600) gravava
+  // configuração e nota total, mas os vínculos exam_questions.score
+  // continuavam antigos (250 e 834/833) — e era deles que a impressão
+  // lia o valor ao lado de cada questão. Agora: configuração coerente
+  // com a nota total manda na impressão; sem ela, valem os vínculos
+  // (fração antiga convertida para inteiros por bloco); divergência
+  // restante vira scoreWarning explícito, nunca silenciosa.
+  const { data: configData } = await supabase
+    .from('exam_configs')
+    .select('question_items')
+    .eq('exam_id', examId)
+    .maybeSingle();
+  const configItems =
+    configData && Array.isArray(configData.question_items)
+      ? (configData.question_items as QuestionItem[])
+      : null;
+  const reconciled = reconcilePrintedScores(
+    orderedQuestions,
+    configItems,
+    Math.round(Number(exam.max_score)),
+  );
+  orderedQuestions.forEach((q, i) => {
+    q.exam_score = reconciled.scores[i] ?? q.exam_score;
+  });
 
   const objectiveCount = orderedQuestions.filter((q) => q.question_type === 'objetiva').length;
   const discursiveCount = orderedQuestions.filter((q) => q.question_type === 'discursiva').length;
@@ -188,5 +206,6 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     institution,
     classRoom,
     professors: professorNames,
+    scoreWarning: reconciled.warning,
   };
 }
