@@ -347,6 +347,36 @@ export function OmrLiveReader({
     }
   }, []);
 
+  // A fase 'processing' desmonta o <video>; ao voltar para 'camera' o
+  // elemento novo nasce sem stream (tela preta, videoWidth 0) e a leitura
+  // automática nunca mais amostra nada — "fotografa mas não dá resultado"
+  // (2026-12-13). Reconecta o stream sempre que a câmera volta à tela.
+  useEffect(() => {
+    if (phase !== 'camera' || cameraState !== 'on') return;
+    const video = videoRef.current;
+    const stream = streamRef.current;
+    if (video && stream && video.srcObject !== stream) {
+      video.srcObject = stream;
+      video.play().catch(() => {});
+    }
+  }, [phase, cameraState]);
+
+  // No PWA iOS, suspender/retomar o app mata as tracks da câmera sem
+  // avisar: a tela fica "câmera ativa" com imagem congelada/preta e a
+  // leitura automática não dispara. Ao voltar para o app, se a track
+  // morreu, reinicia a câmera sozinho.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      if (cameraState !== 'on') return;
+      const tracks = streamRef.current?.getVideoTracks() ?? [];
+      const alive = tracks.some((t) => t.readyState === 'live' && !t.muted);
+      if (!alive) void startCamera(facingMode);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [cameraState, facingMode, startCamera]);
+
   const handleSwitchCamera = useCallback(() => {
     const newMode = facingMode === 'environment' ? 'user' : 'environment';
     setFacingMode(newMode);
@@ -677,7 +707,10 @@ export function OmrLiveReader({
       // Na discursiva, só lê de novo quando ainda não há resultado.
       if (modeRef.current === 'discursiva' && discStatusRef.current !== 'idle' && discStatusRef.current !== 'error') return;
       const sample = sampleFrame();
-      if (!sample) return;
+      if (!sample) {
+        setFeedback({ status: 'searching', message: 'Aguardando imagem da câmera... se não aparecer, toque em "Parar tudo" e ative a câmera de novo.' });
+        return;
+      }
       if (sample.avg < 40) {
         stableCountRef.current = 0;
         lastSampleRef.current = sample.data;

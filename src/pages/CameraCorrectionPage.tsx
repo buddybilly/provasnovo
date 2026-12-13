@@ -46,6 +46,27 @@ import {
 
 type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
 
+// Versão visível na tela de correção: no app instalado (PWA iOS), fechar e
+// reabrir pode retomar a página suspensa SEM recarregar — bundle e worker
+// antigos continuam rodando. Mostrar a versão e avisar quando há uma nova
+// evita testar código velho achando que é o novo (2026-12-13).
+export const CORRECTION_VERSION = 'leitura v3.2 · 13/12/2026';
+
+// Nenhuma chamada ao banco pode travar a tela sem resultado: leitura limpa
+// registra a nota sozinha, e se o salvamento pendurar (sessão travada,
+// rede), a tela ficava em "processando" para sempre, sem nota e sem erro
+// (2026-12-13, os dois fluxos). Com timeout, cai na revisão com a nota
+// visível e o erro explicado.
+function withTimeout<T>(promise: PromiseLike<T>, ms: number, label: string): Promise<T> {
+  return Promise.race([
+    Promise.resolve(promise),
+    new Promise<never>((_, reject) =>
+      setTimeout(() => reject(new Error(`${label} demorou demais e foi interrompido. A leitura não se perdeu — confira a nota abaixo e toque em registrar de novo.`)), ms),
+    ),
+  ]);
+}
+const SAVE_TIMEOUT_MS = 15000;
+
 type CameraCorrectionPageProps = {
   initialCardExamId?: string | null;
   onCardExamConsumed?: () => void;
@@ -110,6 +131,32 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [stageTimes, setStageTimes] = useState<Record<string, number>>({});
   const [totalTime, setTotalTime] = useState<number | null>(null);
   const [opencvError, setOpencvError] = useState<string | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const errorRef = useRef<HTMLDivElement>(null);
+
+  // Erro precisa aparecer onde o professor está olhando: rola até ele.
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }, [error]);
+
+  // Detecta versão nova publicada (bundle diferente do carregado) ao abrir
+  // e ao voltar para o app — no PWA iOS a página suspensa não recarrega.
+  useEffect(() => {
+    const check = async () => {
+      try {
+        const current = [...document.scripts].map((sc) => sc.src).find((src) => /index-[^/]+\.js/.test(src));
+        if (!current) return;
+        const res = await fetch('/index.html', { cache: 'no-store' });
+        const html = await res.text();
+        const latest = html.match(/index-[^"']+\.js/)?.[0];
+        if (latest && !current.includes(latest)) setUpdateAvailable(true);
+      } catch { /* sem rede: mantém a versão atual */ }
+    };
+    void check();
+    const onVisible = () => { if (document.visibilityState === 'visible') void check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
   const cancelRef = useRef(false);
   const isConfirmingRef = useRef(false);
   const initialCardConsumed = useRef(false);
@@ -335,51 +382,69 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           setError('Não foi possível renderizar o PDF. Tente exportar como imagem (JPG/PNG) e enviar novamente.');
         }
       });
-    } else if (file.type.startsWith('image/')) {
-      // Use createImageBitmap with imageOrientation: 'from-image' to respect EXIF
-      // orientation tags from phone cameras. This prevents the card appearing
-      // rotated 90° when drawn to canvas. Fallback to plain Image for browsers
-      // that don't support createImageBitmap.
-      if (typeof createImageBitmap === 'function') {
-        createImageBitmap(file, { imageOrientation: 'from-image' })
-          .then((bitmap) => {
-            const canvas = document.createElement('canvas');
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            const ctx = canvas.getContext('2d');
-            if (!ctx) throw new Error('Sem contexto de canvas');
-            ctx.drawImage(bitmap, 0, 0);
-            bitmap.close();
-            const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-            const img = new Image();
-            img.onload = () => {
-              setImageElement(img);
-              setImagePreview(img.src);
-            };
-            img.src = dataUrl;
-          })
-          .catch(() => {
-            // Fallback: load without EXIF correction
-            const img = new Image();
-            img.onload = () => {
-              setImageElement(img);
-              setImagePreview(img.src);
-            };
-            img.onerror = () => setError('Não foi possível carregar a imagem.');
-            img.src = URL.createObjectURL(file);
-          });
-      } else {
-        const img = new Image();
-        img.onload = () => {
-          setImageElement(img);
-          setImagePreview(img.src);
-        };
-        img.onerror = () => setError('Não foi possível carregar a imagem.');
-        img.src = URL.createObjectURL(file);
-      }
-    } else {
-      setError('Formato não suportado. Envie uma imagem (JPG, PNG) ou arquivo PDF.');
+      return;
     }
+    const isHeic = /heic|heif/.test(file.type) || /\.(heic|heif)$/i.test(file.name);
+    if (!file.type.startsWith('image/') && !isHeic) {
+      setError('Formato não suportado. Envie uma imagem (JPG, PNG) ou arquivo PDF.');
+      return;
+    }
+    // Foto do iPhone vem em resolução total (até 48 MP): decodificar,
+    // desenhar em canvas integral e gerar dataURL gigante estoura a
+    // memória do PWA no iOS — o app é morto e volta à tela inicial sem
+    // resultado (2026-12-13). Reduz para 1600px no lado maior ANTES de
+    // qualquer canvas/dataURL; o leitor já trabalha nessa resolução.
+    const MAX_SIDE = 1600;
+    const loadBitmap = async (blob: Blob): Promise<ImageBitmap> => {
+      try {
+        return await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      } catch {
+        return createImageBitmap(blob);
+      }
+    };
+    const process = async (blob: Blob) => {
+      const bitmap = await loadBitmap(blob);
+      const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Sem contexto de canvas');
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      const img = new Image();
+      await new Promise<void>((resolve, reject) => {
+        img.onload = () => resolve();
+        img.onerror = () => reject(new Error('Não foi possível carregar a imagem.'));
+        img.src = dataUrl;
+      });
+      setImageElement(img);
+      setImagePreview(img.src);
+    };
+    void (async () => {
+      try {
+        if (isHeic) {
+          // HEIC não decodifica em canvas: converte com o heic2any local.
+          const w = window as unknown as { heic2any?: (o: { blob: Blob; toType: string; quality: number }) => Promise<Blob | Blob[]> };
+          if (!w.heic2any) {
+            await new Promise<void>((resolve, reject) => {
+              const script = document.createElement('script');
+              script.src = '/heic2any.min.js';
+              script.onload = () => resolve();
+              script.onerror = () => reject(new Error('Não foi possível carregar o conversor HEIC.'));
+              document.head.appendChild(script);
+            });
+          }
+          const converted = await w.heic2any!({ blob: file, toType: 'image/jpeg', quality: 0.9 });
+          await process(Array.isArray(converted) ? converted[0] : converted);
+        } else {
+          await process(file);
+        }
+      } catch {
+        setError('Não foi possível carregar esta foto. Tente de novo ou envie como JPG.');
+      }
+    })();
   }, []);
 
   /**
@@ -409,13 +474,13 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       // Duplicate check: only when a student is selected.
       // Anonymous cards (no student) are allowed to have multiples per exam.
       if (selectedStudentId) {
-        const { data: existing } = await supabase
+        const { data: existing } = await withTimeout(supabase
           .from('answer_cards')
           .select('id, scan_status')
           .eq('exam_id', selectedExamId)
           .eq('student_id', selectedStudentId)
           .neq('scan_status', 'descartado')
-          .maybeSingle();
+          .maybeSingle(), SAVE_TIMEOUT_MS, 'A verificação de duplicidade');
 
         if (existing) {
           setError('Já existe um cartão processado para este aluno nesta avaliação. Descarte o cartão anterior antes de processar novamente.');
@@ -458,7 +523,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       }
 
       // Insert answer_card
-      const { data: cardData, error: cardError } = await supabase
+      const { data: cardData, error: cardError } = await withTimeout(supabase
         .from('answer_cards')
         .insert({
           exam_id: selectedExamId,
@@ -475,7 +540,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           processed_at: new Date().toISOString(),
         })
         .select()
-        .maybeSingle();
+        .maybeSingle(), SAVE_TIMEOUT_MS, 'O registro da nota');
 
       if (cardError) throw cardError;
 
@@ -486,13 +551,13 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
       }
 
       // Insert responses — if this fails, rollback the answer_card by its exact ID
-      const { error: responsesError } = await supabase.from('responses').insert(responseRows);
+      const { error: responsesError } = await withTimeout(supabase.from('responses').insert(responseRows), SAVE_TIMEOUT_MS, 'O registro das respostas');
 
       if (responsesError) {
-        const { error: rollbackError } = await supabase
+        const { error: rollbackError } = await withTimeout(supabase
           .from('answer_cards')
           .delete()
-          .eq('id', cardRow.id);
+          .eq('id', cardRow.id), SAVE_TIMEOUT_MS, 'A remoção do cartão incompleto');
 
         if (rollbackError) {
           setError(`Falha ao salvar respostas individuais: ${responsesError.message}. ` +
@@ -776,6 +841,17 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
     if (error) throw error;
   }, []);
 
+  // Fotografou/enviou = quer o resultado: processa sozinho ao receber a
+  // foto, sem exigir tocar em "Processar" abaixo da dobra (2026-12-13:
+  // "mostra a folha fotografada, não dá o resultado e volta a tela").
+  const autoProcessedRef = useRef<HTMLImageElement | null>(null);
+  useEffect(() => {
+    if (!imageElement || phase !== 'upload' || objectiveCount === 0) return;
+    if (autoProcessedRef.current === imageElement) return;
+    autoProcessedRef.current = imageElement;
+    void handleProcess();
+  }, [imageElement, phase, objectiveCount, handleProcess]);
+
   const handleReset = useCallback(() => {
     setOmrResult(null);
     setCorrection(null);
@@ -953,7 +1029,7 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
           </div>
           <div>
             <h1 className="font-display text-xl font-bold text-navy-900 sm:text-2xl">Correção de Provas</h1>
-            <p className="text-sm text-navy-500">Leitura óptica de cartões-resposta via smartphone ou scanner.</p>
+            <p className="text-sm text-navy-500">Leitura óptica de cartões-resposta via smartphone ou scanner. <span className="text-xs text-navy-400">({CORRECTION_VERSION})</span></p>
           </div>
         </div>
         <div className="flex gap-2">
@@ -1027,8 +1103,19 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
         </span>
       </div>
 
+      {updateAvailable && (
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="flex w-full items-center gap-2.5 rounded-lg border border-teal-300 bg-teal-50 px-4 py-3 text-left text-sm font-semibold text-teal-800"
+        >
+          <RefreshCw size={18} className="shrink-0" />
+          Nova versão do app disponível — toque aqui para atualizar antes de ler as folhas.
+        </button>
+      )}
+
       {error && (
-        <div className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div ref={errorRef} className="flex items-start gap-2.5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
           <AlertCircle size={18} className="mt-0.5 shrink-0" />
           <span>{error}</span>
         </div>
