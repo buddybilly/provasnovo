@@ -89,7 +89,7 @@ function initOpenCVWorker() {
   if (opencvWorkerReady) return opencvWorkerReady;
   opencvWorkerReady = new Promise((resolve, reject) => {
     try {
-      opencvWorker = new Worker('/opencv-loader-worker.js?v=3.3.0');
+      opencvWorker = new Worker('/opencv-loader-worker.js?v=3.4.0');
       const fail = (err) => {
         clearTimeout(timeout);
         // Nao guardar promessa rejeitada: uma falha no pre-aquecimento
@@ -163,6 +163,20 @@ function detectQRInWorker(imageData, jsqrFn) {
     if (code && code.data) return parseQRPayload(code.data);
   }
 
+  // Attempt 2b: folha de cabeça para baixo — QR no canto inferior
+  // esquerdo. Sem isto, foto invertida caía na varredura da imagem
+  // inteira com vários pré-processamentos (lento no celular).
+  const oppRegion = cropImageRegion(imageData, 0, Math.max(0, h - qrH), qrW, qrH);
+  if (oppRegion) {
+    code = jsqrFn(oppRegion.data, oppRegion.width, oppRegion.height, { inversionAttempts: 'attemptBoth' });
+    if (code && code.data) return parseQRPayload(code.data);
+    const oppEnhanced = enhanceImageForQR(oppRegion);
+    if (oppEnhanced) {
+      code = jsqrFn(oppEnhanced.data, oppEnhanced.width, oppEnhanced.height, { inversionAttempts: 'attemptBoth' });
+      if (code && code.data) return parseQRPayload(code.data);
+    }
+  }
+
   // Attempt 3: binarized QR region at multiple thresholds
   for (const thresh of [100, 128, 150]) {
     const binarized = binarizeForQR(qrRegion, thresh);
@@ -223,13 +237,6 @@ function scanFullImageForQR(imageData, jsqrFn) {
     if (code && code.data) return parseQRPayload(code.data);
   }
 
-  // Blurred full image — screen moiré fallback when the QR is not in the
-  // expected region.
-  const blurred = blurImage(imageData);
-  if (blurred) {
-    code = jsqrFn(blurred.data, blurred.width, blurred.height, { inversionAttempts: 'attemptBoth' });
-    if (code && code.data) return parseQRPayload(code.data);
-  }
   return { payload: null, examId: null, version: null };
 }
 
@@ -521,7 +528,30 @@ function detectBubblesInWorker(imageData, objectiveCount, variant) {
       fillRatios[BUBBLE_LABELS[bIdx]] = mark.ratio;
       markMetrics[BUBBLE_LABELS[bIdx]] = mark;
     }
-    const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
+    let sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
+    // Recentragem local da marca principal parcial: procura o centro
+    // real da tinta a ±30% do diâmetro. Só aceita se a cobertura
+    // saltar para sólida (≥0,62) — X/rasura não chega lá recentrado.
+    if (sorted[0].ratio >= 0.15 && sorted[0].ratio < 0.68) {
+      const pTop = posByQ[qIdx][BUBBLE_LABELS.indexOf(sorted[0].label)];
+      const thr = (markMetrics[sorted[0].label] || {}).threshold ?? 128;
+      let best = { ratio: sorted[0].ratio, bx: pTop.bx, by: pTop.by };
+      for (let oy = -0.3; oy <= 0.301; oy += 0.1) {
+        for (let ox = -0.3; ox <= 0.301; ox += 0.1) {
+          if (ox === 0 && oy === 0) continue;
+          const bx = pTop.bx + ox * bubbleDiameter, by = pTop.by + oy * bubbleDiameter;
+          const ratio = fastDarkRatio(imageData, bx, by, bubbleDiameter / 2, thr);
+          if (ratio > best.ratio) best = { ratio, bx, by };
+        }
+      }
+      if (best.ratio >= 0.62 && best.ratio > sorted[0].ratio + 0.15) {
+        const mark = measureFillRatioAdaptive(imageData, best.bx, best.by, bubbleDiameter / 2, A4_W, A4_H);
+        fillRatios[sorted[0].label] = mark.ratio;
+        markMetrics[sorted[0].label] = mark;
+        pTop.bx = best.bx; pTop.by = best.by;
+        sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] })).sort((a, b) => b.ratio - a.ratio);
+      }
+    }
     const top1 = sorted[0], top2 = sorted[1];
     let status = 'blank', selectedLabel = null, confidence = 0;
     // Mesmos limiares de omr-processor.ts (ajustes 2026-12-07, validados no
@@ -555,9 +585,35 @@ function detectBubblesInWorker(imageData, objectiveCount, variant) {
       status = 'filled'; selectedLabel = top1.label; confidence = 0.7;
     } else if (top1.ratio >= 0.25) { status = 'doubtful'; selectedLabel = top1.label; confidence = 0.4; }
     else { status = 'blank'; selectedLabel = null; confidence = 0.9; }
-    answers.push({ questionNumber: qIdx + 1, selectedLabel, status, confidence, fillRatios });
+    const bubblePositions = {};
+    for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
+      const pp = posByQ[qIdx][bIdx];
+      bubblePositions[BUBBLE_LABELS[bIdx]] = { x: pp.bx / A4_W, y: pp.by / A4_H };
+    }
+    answers.push({ questionNumber: qIdx + 1, selectedLabel, status, confidence, fillRatios, bubblePositions });
   }
   return answers;
+}
+
+// Fração escura rápida (mesmo limiar já calculado) para recentrar a
+// marca: bolha sólida amostrada fora do centro por erro residual de
+// perspectiva tem cobertura parcial e caía como rasura/duvidosa
+// (2026-12-13: Q01/Q02 sólidas a 35%). Recentrar no máximo de tinta
+// devolve a cobertura real; X recentrado continua parcial.
+function fastDarkRatio(imageData, cx, cy, radius, threshold) {
+  const r = Math.max(3, radius * 0.7);
+  const data = imageData.data, W = imageData.width, H = imageData.height;
+  let dark = 0, total = 0;
+  for (let py = Math.max(0, Math.floor(cy - r)); py <= Math.min(H - 1, Math.ceil(cy + r)); py++) {
+    for (let px = Math.max(0, Math.floor(cx - r)); px <= Math.min(W - 1, Math.ceil(cx + r)); px++) {
+      const dx = px - cx, dy = py - cy;
+      if (dx * dx + dy * dy > r * r) continue;
+      const i = (py * W + px) * 4;
+      total++;
+      if ((data[i] + data[i + 1] + data[i + 2]) / 3 < threshold) dark++;
+    }
+  }
+  return total ? dark / total : 0;
 }
 
 function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
@@ -585,7 +641,7 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
       sectorOf.push(Math.floor(((Math.atan2(-dy, dx) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8);
     }
   }
-  if (brightnessValues.length === 0) return { ratio: 0, annulus: 0, minSector: 0 };
+  if (brightnessValues.length === 0) return { ratio: 0, annulus: 0, minSector: 0, threshold: 128 };
 
   // Pass 2: sample the local background from a ring OUTSIDE the bubble
   // (1.3x-2.0x the bubble radius). The old ring (0.7x-1.26x) overlapped the
@@ -661,7 +717,7 @@ function measureFillRatioAdaptive(imageData, cx, cy, radius, canvasW, canvasH) {
   }
   const annulus = annTotal ? annDark / annTotal : 0;
 
-  return { ratio: darkPixels / brightnessValues.length, annulus, minSector };
+  return { ratio: darkPixels / brightnessValues.length, annulus, minSector, threshold: adaptiveThreshold };
 }
 
 // ─── Annotation drawing ────────────────────────────────────────────────────────
@@ -701,8 +757,9 @@ function drawAnnotationsInWorker(imageData, answers, objectiveCount, variant) {
     const bubblesStartX = colX + qNumWidth;
     const rowTopY = tableTopY + headerHeight + row * rowHeight;
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
-      const by = rowTopY + rowHeight / 2;
+      const refined = ans.bubblePositions && ans.bubblePositions[BUBBLE_LABELS[bIdx]];
+      const bx = refined ? refined.x * A4_W : bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = refined ? refined.y * A4_H : rowTopY + rowHeight / 2;
       let r = 200, g = 200, b = 200, alpha = 0.6;
       if (ans.selectedLabel === BUBBLE_LABELS[bIdx]) {
         if (ans.status === 'filled') { r = 0; g = 180; b = 0; alpha = 0.8; }

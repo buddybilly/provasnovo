@@ -99,7 +99,7 @@ export function compareReadings(
   return discordances;
 }
 
-const VERIFY_TIMEOUT_MS = 30000;
+const VERIFY_TIMEOUT_MS = 15000;
 
 /**
  * Chama a edge function verify-reading. Nunca lança: qualquer falha

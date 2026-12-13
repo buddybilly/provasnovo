@@ -42,6 +42,9 @@ export type OmrAnswer = {
   status: BubbleStatus;
   confidence: number;
   fillRatios: Record<string, number>;
+  /** Centros refinados das bolhas (frações da imagem corrigida), para a
+   * imagem anotada cair sobre as bolhas reais, não na geometria nominal. */
+  bubblePositions?: Record<string, { x: number; y: number }>;
 };
 
 export type CornerMarkers = {
@@ -715,8 +718,9 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
     const rowTopY = tableTopY + headerHeight + rowInCol * rowHeight;
 
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
-      const by = rowTopY + rowHeight / 2;
+      const refined = ans.bubblePositions?.[BUBBLE_LABELS[bIdx]];
+      const bx = refined ? refined.x * A4_W : bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = refined ? refined.y * annotated.height : rowTopY + rowHeight / 2;
       positions.push({ qIdx, bIdx, col, row: rowInCol, bx, by });
       minX = Math.min(minX, bx - measureOuter);
       minY = Math.min(minY, by - measureOuter);
@@ -825,8 +829,8 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
   // Adaptive fill ratio: measures darkness relative to local background
   // instead of using a fixed brightness < 100 threshold.
   // This recognizes pencil 2B marks (brightness ~100-160) on white paper.
-  const measureFromBuffer = (bx: number, by: number): { ratio: number; annulus: number; minSector: number } => {
-    if (!gridData) return { ratio: 0, annulus: 0, minSector: 0 };
+  const measureFromBuffer = (bx: number, by: number): { ratio: number; annulus: number; minSector: number; threshold: number } => {
+    if (!gridData) return { ratio: 0, annulus: 0, minSector: 0, threshold: 128 };
     const r = effectiveRadius;
     const x0 = Math.max(0, Math.floor(bx - r));
     const y0 = Math.max(0, Math.floor(by - r));
@@ -851,7 +855,7 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
         sectorOf.push(Math.floor(((Math.atan2(-dy, dx) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI / 4)) % 8);
       }
     }
-    if (brightnessValues.length === 0) return { ratio: 0, annulus: 0, minSector: 0 };
+    if (brightnessValues.length === 0) return { ratio: 0, annulus: 0, minSector: 0, threshold: 128 };
 
     // Sample local background from a ring OUTSIDE the bubble (1.3x-2.0x the
     // bubble radius). The old ring (0.7x-1.26x) overlapped the bubble itself,
@@ -932,12 +936,32 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
       ratio: darkPixels / brightnessValues.length,
       annulus: annTotal ? annDark / annTotal : 0,
       minSector,
+      threshold: adaptiveThreshold,
     };
+  };
+
+  // Fração escura rápida p/ recentrar marca parcial (espelho do worker):
+  // sólida amostrada fora do centro caía como rasura/duvidosa.
+  const fastDarkRatio = (bx: number, by: number, threshold: number): number => {
+    if (!gridData) return 0;
+    const r = effectiveRadius;
+    let dark = 0, total = 0;
+    for (let py = Math.max(0, Math.floor(by - r)); py <= Math.min(A4_H - 1, Math.ceil(by + r)); py++) {
+      for (let px = Math.max(0, Math.floor(bx - r)); px <= Math.min(A4_W - 1, Math.ceil(bx + r)); px++) {
+        const dx = px - bx, dy = py - by;
+        if (dx * dx + dy * dy > r * r) continue;
+        const dataIdx = ((py - regionY) * regionW + (px - regionX)) * 4;
+        if (dataIdx < 0 || dataIdx + 2 >= gridData.length) continue;
+        total++;
+        if ((gridData[dataIdx] + gridData[dataIdx + 1] + gridData[dataIdx + 2]) / 3 < threshold) dark++;
+      }
+    }
+    return total ? dark / total : 0;
   };
 
   // Second pass: measure fill ratios from shared buffer
   const fillByQuestion: Record<number, Record<string, number>> = {};
-  const metricsByQuestion: Record<number, Record<string, { annulus: number; minSector: number }>> = {};
+  const metricsByQuestion: Record<number, Record<string, { annulus: number; minSector: number; threshold: number }>> = {};
   for (const pos of positions) {
     const mark = measureFromBuffer(pos.bx, pos.by);
     if (!fillByQuestion[pos.qIdx]) fillByQuestion[pos.qIdx] = {};
@@ -963,7 +987,30 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
   const answers: OmrAnswer[] = [];
   for (let qIdx = 0; qIdx < objectiveCount; qIdx++) {
     const fillRatios = fillByQuestion[qIdx] ?? {};
-    const sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] ?? 0 })).sort((a, b) => b.ratio - a.ratio);
+    let sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] ?? 0 })).sort((a, b) => b.ratio - a.ratio);
+    if (sorted[0].ratio >= 0.15 && sorted[0].ratio < 0.68) {
+      const pTop = positions.find((pp) => pp.qIdx === qIdx && BUBBLE_LABELS[pp.bIdx] === sorted[0].label);
+      const thr = metricsByQuestion[qIdx]?.[sorted[0].label]?.threshold ?? 128;
+      if (pTop) {
+        let best = { ratio: sorted[0].ratio, bx: pTop.bx, by: pTop.by };
+        for (let oy = -0.3; oy <= 0.301; oy += 0.1) {
+          for (let ox = -0.3; ox <= 0.301; ox += 0.1) {
+            if (ox === 0 && oy === 0) continue;
+            const bx = pTop.bx + ox * bubbleDiameter, by = pTop.by + oy * bubbleDiameter;
+            const ratio = fastDarkRatio(bx, by, thr);
+            if (ratio > best.ratio) best = { ratio, bx, by };
+          }
+        }
+        if (best.ratio >= 0.62 && best.ratio > sorted[0].ratio + 0.15) {
+          const mark = measureFromBuffer(best.bx, best.by);
+          fillRatios[sorted[0].label] = mark.ratio;
+          if (!metricsByQuestion[qIdx]) metricsByQuestion[qIdx] = {};
+          metricsByQuestion[qIdx][sorted[0].label] = mark;
+          pTop.bx = best.bx; pTop.by = best.by;
+          sorted = BUBBLE_LABELS.map((l) => ({ label: l, ratio: fillRatios[l] ?? 0 })).sort((a, b) => b.ratio - a.ratio);
+        }
+      }
+    }
     const top1 = sorted[0];
     const top2 = sorted[1];
 
@@ -1026,12 +1073,17 @@ function detectBubbles(canvas: HTMLCanvasElement, objectiveCount: number, varian
       confidence = 0.9;
     }
 
+    const bubblePositions: Record<string, { x: number; y: number }> = {};
+    for (const pp of positions.filter((x) => x.qIdx === qIdx)) {
+      bubblePositions[BUBBLE_LABELS[pp.bIdx]] = { x: pp.bx / A4_W, y: pp.by / A4_H };
+    }
     answers.push({
       questionNumber: qIdx + 1,
       selectedLabel,
       status,
       confidence,
       fillRatios,
+      bubblePositions,
     });
   }
 
@@ -1078,8 +1130,9 @@ function drawAnnotations(
     const rowTopY = tableTopY + headerHeight + row * rowHeight;
 
     for (let bIdx = 0; bIdx < BUBBLE_LABELS.length; bIdx++) {
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
-      const by = rowTopY + rowHeight / 2;
+      const refined = ans.bubblePositions?.[BUBBLE_LABELS[bIdx]];
+      const bx = refined ? refined.x * A4_W : bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = refined ? refined.y * annotated.height : rowTopY + rowHeight / 2;
 
       let color = 'rgba(200,200,200,0.6)';
       let strokeWidth = 1;

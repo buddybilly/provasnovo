@@ -122,7 +122,17 @@ function approxQuad(cv, contour) {
   return null;
 }
 
-function findGridFrame(cv, gray, imgW, imgH) {
+function findGridFrame(cv, grayFull, imgW, imgH) {
+  // Detecção em ~900px: contornos em resolução cheia (1600px) eram o
+  // maior custo da leitura no celular; os cantos são escalados de
+  // volta e o warp continua na imagem original.
+  const detScale = Math.min(1, 900 / imgW);
+  let gray = grayFull;
+  if (detScale < 1) {
+    gray = new cv.Mat();
+    cv.resize(grayFull, gray, { width: Math.round(imgW * detScale), height: Math.round(imgH * detScale) });
+  }
+  const detW = gray.cols, detH = gray.rows;
   // Binarização INVERTIDA própria: o findContours trata pixel != 0
   // como primeiro plano, então com o Otsu normal ele enxerga o papel
   // branco e a moldura preta vira só um furo sem contorno próprio.
@@ -134,7 +144,7 @@ function findGridFrame(cv, gray, imgW, imgH) {
   const hierarchy = new cv.Mat();
   cv.findContours(binaryInv, contours, hierarchy, cv.RETR_CCOMP, cv.CHAIN_APPROX_SIMPLE);
   binaryInv.delete();
-  const imgArea = imgW * imgH;
+  const imgArea = detW * detH;
   let best = null;
   for (let i = 0; i < contours.size(); i++) {
     const contour = contours.get(i);
@@ -153,7 +163,11 @@ function findGridFrame(cv, gray, imgW, imgH) {
     const quad = approxQuad(cv, contour);
     contour.delete();
     if (!quad) continue;
-    const ordered = orderCorners(quad);
+    const orderedRaw = orderCorners(quad);
+    const ordered = {};
+    for (const k of ['tl', 'tr', 'br', 'bl']) {
+      ordered[k] = { x: orderedRaw[k].x / detScale, y: orderedRaw[k].y / detScale };
+    }
     const w = (dist(ordered.tr, ordered.tl) + dist(ordered.br, ordered.bl)) / 2;
     const h = (dist(ordered.bl, ordered.tl) + dist(ordered.br, ordered.tr)) / 2;
     if (h <= 0) continue;
@@ -163,6 +177,7 @@ function findGridFrame(cv, gray, imgW, imgH) {
     if (!best || score > best.score) best = { corners: ordered, area, aspect, holeRatio, score };
   }
   contours.delete(); hierarchy.delete();
+  if (gray !== grayFull) gray.delete();
   return best;
 }
 
@@ -311,10 +326,10 @@ function findGridFrameLineCandidates(cv, gray, imgW, imgH) {
 }
 
 // Warp a partir dos cantos da moldura do quadro para a folha A4
-// corrigida (1240×1754), com os cantos da moldura nas suas posições
+// corrigida (1050×1485 — warp menor, leitura mais rápida no celular; geometria escala pela largura), com os cantos da moldura nas suas posições
 // reais em mm — a geometria das bolhas não muda.
 function warpFromGridFrame(cv, srcMat, corners) {
-  const A4_W = 1240, A4_H = 1754;
+  const A4_W = 1050, A4_H = 1485;
   const px = (mm) => (mm / 210) * A4_W;
   const srcPts = new cv.Mat(4, 1, cv.CV_32FC2);
   const dstPts = new cv.Mat(4, 1, cv.CV_32FC2);
@@ -331,7 +346,7 @@ function warpFromGridFrame(cv, srcMat, corners) {
   cv.warpPerspective(srcMat, dst, M, { width: A4_W, height: A4_H });
   srcPts.delete(); dstPts.delete(); M.delete();
   const imageData = new ImageData(A4_W, A4_H);
-  for (let i = 0; i < A4_W * A4_H * 4; i++) imageData.data[i] = dst.data[i];
+  imageData.data.set(dst.data.subarray(0, A4_W * A4_H * 4));
   dst.delete();
   return imageData;
 }
@@ -394,6 +409,48 @@ function rectDarkness(imageData, x0mm, y0mm, x1mm, y1mm) {
     }
   }
   return n ? sum / n : 0;
+}
+
+function rotate180ImageData(imageData) {
+  const w = imageData.width, h = imageData.height;
+  const out = new ImageData(w, h);
+  const src = imageData.data, dst = out.data;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const si = (y * w + x) * 4;
+      const di = ((h - 1 - y) * w + (w - 1 - x)) * 4;
+      dst[di] = src[si]; dst[di + 1] = src[si + 1];
+      dst[di + 2] = src[si + 2]; dst[di + 3] = src[si + 3];
+    }
+  }
+  return out;
+}
+
+// A grade de bolhas é simétrica a 180° (anéis alinham dos dois jeitos),
+// então qualidade de alinhamento NÃO distingue folha invertida — foi o
+// que entregou leitura espelhada em 2026-12-13 (foto de cabeça para
+// baixo, 2 acertos). Quem decide é o QR: centro no canto inferior
+// esquerdo = girar. Sem decodificar, a escuridão densa do QR no canto
+// oposto decide, com margem para o texto das discursivas não vencer.
+function orientationNeeds180(imageData) {
+  // Escuridão primeiro (barata): QR denso vence o texto das
+  // discursivas com margem larga nos dois sentidos. Varredura jsQR
+  // da imagem inteira só no caso ambíguo — ela custava ~1s/leitura.
+  const topRight = rectDarkness(imageData, 150, 15, 196, 62);
+  const bottomLeft = rectDarkness(imageData, 14, 235, 60, 282);
+  if (bottomLeft > topRight * 1.35 && bottomLeft - topRight > 8) return true;
+  if (topRight > bottomLeft * 1.35 && topRight - bottomLeft > 8) return false;
+  try {
+    const fn = ensureJsQR();
+    if (fn) {
+      const found = tryQROnCorrected(imageData, fn, false);
+      if (found && found.center) {
+        if (qrInTopRightQuadrant(found.center, imageData.width, imageData.height)) return false;
+        if (found.center.x < imageData.width / 2 && found.center.y > imageData.height / 2) return true;
+      }
+    }
+  } catch (e) { /* sem QR: fica a escuridão */ }
+  return bottomLeft > topRight;
 }
 
 // Order 4 points as { tl, tr, br, bl } in photo coordinates.
@@ -528,9 +585,6 @@ function findSheetCorners(cv, contours, contourAreas, imgW, imgH) {
 
 function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
   const gray = new cv.Mat();
-  const binary = new cv.Mat();
-  const contours = new cv.MatVector();
-  const hierarchy = new cv.Mat();
   cv.cvtColor(srcMat, gray, cv.COLOR_RGBA2GRAY);
 
   // Brightness stats
@@ -547,11 +601,6 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
     }
   }
   avgBrightness = sampleCount > 0 ? avgBrightness / sampleCount : 128;
-
-  // Otsu threshold
-  const otsuThreshold = cv.threshold(gray, binary, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
-
-  cv.findContours(binary, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
   const imgW = srcMat.cols, imgH = srcMat.rows;
   const scale = imgW / 1240;
@@ -577,7 +626,7 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
     // y 15–62mm); se ele estiver no canto oposto, folha de cabeça
     // para baixo — refaz o warp girado (um warp só no caso comum).
     let use180 = false;
-    if (rectDarkness(corrected, 14, 235, 60, 282) > rectDarkness(corrected, 150, 15, 196, 62)) {
+    if (orientationNeeds180(corrected)) {
       use180 = true;
       corrected = warpFromGridFrame(cv, srcMat, { tl: c.br, tr: c.bl, br: c.tl, bl: c.tr });
     }
@@ -594,7 +643,7 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
   if (gridFrame) {
     const byQuad = tryFrameCorners(gridFrame.corners, 'grid-frame');
     if (byQuad && !byQuad.rejectedQuality) {
-      gray.delete(); binary.delete(); contours.delete(); hierarchy.delete();
+      gray.delete();
       return byQuad;
     }
   }
@@ -612,10 +661,18 @@ function findCornerMarkers(cv, srcMat, returnDiagnostics, markerMm) {
     if (!cropped) continue;
     const byLines = tryFrameCorners(candidate, 'grid-frame-lines');
     if (byLines && !byLines.rejectedQuality) {
-      gray.delete(); binary.delete(); contours.delete(); hierarchy.delete();
+      gray.delete();
       return byLines;
     }
   }
+
+  // Contornos principais só agora: quando a moldura resolve (caso
+  // comum), esta varredura inteira era trabalho jogado fora.
+  const binary = new cv.Mat();
+  const contours = new cv.MatVector();
+  const hierarchy = new cv.Mat();
+  const otsuThreshold = cv.threshold(gray, binary, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
+  cv.findContours(binary, contours, hierarchy, cv.RETR_LIST, cv.CHAIN_APPROX_SIMPLE);
 
   // Proportional thresholds
   const minArea = Math.max(30, Math.round(200 * scale * scale * 0.3));
@@ -900,6 +957,10 @@ function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics, ma
     orientationResults.push(geom);
 
     if (!geomValid) continue;
+    // Folha em retrato só pode estar a 0°/180°; em paisagem, 90°/270°.
+    // Tentar as 4 fazia 2 warps + varreduras de QR inúteis por leitura.
+    if (aspect < 1 && (r.rot === 90 || r.rot === 270)) continue;
+    if (aspect >= 1 && (r.rot === 0 || r.rot === 180)) continue;
 
     // Try perspective correction + QR
     // First try QR in expected top-right region (strict), then full image (lenient).
@@ -989,7 +1050,7 @@ function tryOrientations(cv, srcMat, markers, diagnostics, returnDiagnostics, ma
 // ─── Perspective correction ───────────────────────────────────────────────────
 
 function correctPerspective(cv, srcMat, corners, markerMm) {
-  const A4_W = 1240, A4_H = 1754;
+  const A4_W = 1050, A4_H = 1485;
   // Destino = posição do CENTRÓIDE do L na folha (não o centro do
   // quadrado) — ver markerGeometry.
   const geom = markerGeometry(markerMm);
@@ -1005,8 +1066,7 @@ function correctPerspective(cv, srcMat, corners, markerMm) {
   cv.warpPerspective(srcMat, dst, M, { width: A4_W, height: A4_H });
   srcPts.delete(); dstPts.delete(); M.delete();
   const imageData = new ImageData(A4_W, A4_H);
-  const data = dst.data;
-  for (let i = 0; i < A4_W * A4_H * 4; i++) imageData.data[i] = data[i];
+  imageData.data.set(dst.data.subarray(0, A4_W * A4_H * 4));
   dst.delete();
   return imageData;
 }
@@ -1051,6 +1111,17 @@ self.onmessage = function (e) {
         // If corners found but no corrected image yet (e.g. aspect-ratio fallback), correct now
         if (cornerMarkers && !correctedImageData) {
           correctedImageData = correctPerspective(cvInstance, srcMat, cornerMarkers, markerMm);
+        }
+        // Trava final de orientação (todos os caminhos): warp de folha
+        // invertida alinha os anéis e passava como válido, entregando
+        // leitura espelhada. QR no canto inferior esquerdo = girar 180°.
+        if (correctedImageData && orientationNeeds180(correctedImageData)) {
+          correctedImageData = rotate180ImageData(correctedImageData);
+          if (cornerMarkers) {
+            cornerMarkers = { tl: cornerMarkers.br, tr: cornerMarkers.bl, br: cornerMarkers.tl, bl: cornerMarkers.tr };
+          }
+          if (result.alignment) result.alignment = { ...result.alignment, method: result.alignment.method + '-rot180' };
+          if (diagnostics) diagnostics.orientationCorrected180 = true;
         }
         // Alinhamento: método + qualidade medida nos anéis das bolhas.
         // Sem warp ou com qualidade baixa, o chamador REJEITA a leitura

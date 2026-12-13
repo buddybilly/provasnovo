@@ -97,8 +97,9 @@ export function drawConferenceAnnotations(
     for (let bIdx = 0; bIdx < LABELS.length; bIdx++) {
       const label = LABELS[bIdx];
       const color = bubbleAnnotationColor(ans, label, correctLabel);
-      const bx = bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
-      const by = rowTopY + rowHeight / 2;
+      const refined = ans.bubblePositions?.[label];
+      const bx = refined ? refined.x * canvas.width : bubblesStartX + bIdx * bubbleSpacing + bubbleSpacing / 2;
+      const by = refined ? refined.y * canvas.height : rowTopY + rowHeight / 2;
       ctx.strokeStyle = COLORS[color];
       ctx.lineWidth = color === 'gray' ? 1 : Math.max(3, bubbleDiameter * 0.14);
       ctx.beginPath();

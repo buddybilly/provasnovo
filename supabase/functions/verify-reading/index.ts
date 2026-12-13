@@ -95,14 +95,20 @@ async function callGeminiVision(
   // Mesmos modelos gratuitos já usados na generate-questions.
   const models = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"];
   let lastError = "";
+  // Teto total da conferência: 3 modelos × 25s fazia a correção
+  // "demorar muito" (2026-12-13). Modelo lento = indisponível rápido,
+  // a correção segue só com o OMR e avisa.
+  const deadline = Date.now() + 18000;
 
   for (const model of models) {
+    const remaining = deadline - Date.now();
+    if (remaining < 3000) break;
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
     try {
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(Math.min(9000, remaining)),
         body: JSON.stringify({
           system_instruction: {
             parts: [{
@@ -120,6 +126,7 @@ async function callGeminiVision(
           ],
           generation_config: {
             temperature: 0,
+            max_output_tokens: 1200,
             response_mime_type: "application/json",
           },
         }),
@@ -164,6 +171,8 @@ async function callGeminiVision(
       return { model, readings };
     } catch (err) {
       lastError = err instanceof Error ? err.message : "Erro desconhecido do Gemini";
+      // Timeout não tenta o próximo modelo: só somaria espera.
+      if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) break;
     }
   }
 

@@ -52,7 +52,7 @@ type Phase = 'select' | 'upload' | 'processing' | 'review' | 'saved';
 // reabrir pode retomar a página suspensa SEM recarregar — bundle e worker
 // antigos continuam rodando. Mostrar a versão e avisar quando há uma nova
 // evita testar código velho achando que é o novo (2026-12-13).
-export const CORRECTION_VERSION = 'leitura v3.6 · consenso de 3 capturas + imagem anotada · 13/12/2026';
+export const CORRECTION_VERSION = 'leitura v3.7 · folha invertida + marca recentrada · 13/12/2026';
 
 // Nenhuma chamada ao banco pode travar a tela sem resultado: leitura limpa
 // registra a nota sozinha, e se o salvamento pendurar (sessão travada,

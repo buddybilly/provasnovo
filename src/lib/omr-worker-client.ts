@@ -32,7 +32,7 @@ export type WorkerOmrResult = {
 // Versão na URL: arquivo público sem hash ficava preso no cache HTTP
 // do celular — o professor testou com worker antigo sem perceber
 // (2026-12-12). Subir esta versão a cada mudança nos workers.
-const WORKER_URL = '/omr-worker.js?v=3.3.0';
+const WORKER_URL = '/omr-worker.js?v=3.4.0';
 const PROCESS_TIMEOUT_MS = 45000;
 // Sem nenhum sinal do worker por este tempo = worker travado/morto
 // (ex.: OOM do WASM no iPhone, que nem sempre dispara 'error').
