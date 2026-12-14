@@ -280,7 +280,7 @@ function objectiveChunks(objectiveQuestions: PdfQuestion[]): PdfQuestion[][] {
   return chunks;
 }
 
-function InstitutionalAnswerSheetPage({ data, filledCorrect = false, chunk, chunkStart, isLast, pageNum }: { data: PdfExamData; filledCorrect?: boolean; chunk: PdfQuestion[]; chunkStart: number; isLast: boolean; pageNum: number }) {
+function InstitutionalAnswerSheetPage({ data, filledCorrect = false, mcOnly = false, chunk, chunkStart, isLast, pageNum }: { data: PdfExamData; filledCorrect?: boolean; mcOnly?: boolean; chunk: PdfQuestion[]; chunkStart: number; isLast: boolean; pageNum: number }) {
   const { exam } = data;
 
   const ordered = orderedQuestions(data);
@@ -366,15 +366,17 @@ function InstitutionalAnswerSheetPage({ data, filledCorrect = false, chunk, chun
               ({objectiveQuestions.length} questões = {fmt(objTotal)} pontos)
             </p>
           )}
-          {discursiveQuestions.length > 0 && (
+          {!mcOnly && discursiveQuestions.length > 0 && (
             <p>
               Discursivas: {discEach ? `${discEach} pontos cada ` : ''}
               ({discursiveQuestions.length} questões = {fmt(discTotal)} pontos)
             </p>
           )}
-          <p>
-            <strong>TOTAL DA AVALIAÇÃO: {fmt(data.maxScore)} PONTOS</strong>
-          </p>
+          {!mcOnly && (
+            <p>
+              <strong>TOTAL DA AVALIAÇÃO: {fmt(data.maxScore)} PONTOS</strong>
+            </p>
+          )}
         </div>
       </div>
 
@@ -415,10 +417,10 @@ function InstitutionalAnswerSheetPage({ data, filledCorrect = false, chunk, chun
           Marque apenas uma alternativa por questão, preenchendo completamente o círculo.
           Preencha com caneta preta ou azul, sem rasuras.
         </p>
-        <p>As respostas discursivas devem ser registradas nos espaços próprios da avaliação.</p>
+        {!mcOnly && <p>As respostas discursivas devem ser registradas nos espaços próprios da avaliação.</p>}
       </div>
 
-      {isLast && discursiveQuestions.length > 0 && (
+      {!mcOnly && isLast && discursiveQuestions.length > 0 && (
         <div className="omr-sheet-discursive">
           <p className="omr-sheet-discursive-title">QUESTÕES DISCURSIVAS</p>
           <div className={discursiveQuestions.length > 2 ? 'omr-sheet-discursive-grid' : undefined}>
@@ -463,11 +465,11 @@ function BlankVersoPage() {
   );
 }
 
-function InstitutionalAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
+function InstitutionalAnswerSheet({ data, filledCorrect = false, mcOnly = false }: { data: PdfExamData; filledCorrect?: boolean; mcOnly?: boolean }) {
   const chunks = objectiveChunks(orderedQuestions(data).filter((q) => q.question_type === 'objetiva'));
   return (<>{chunks.map((chunk, i) => (
     <Fragment key={i}>
-      <InstitutionalAnswerSheetPage data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+      <InstitutionalAnswerSheetPage data={data} filledCorrect={filledCorrect} mcOnly={mcOnly} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
       <BlankVersoPage />
     </Fragment>
   ))}</>);
@@ -485,7 +487,7 @@ const CARTAO_MOBILE_VERSION = '3.0';
  * linhas 13mm, passo 14mm, marcadores em L de 14mm, preto/branco puro
  * e moldura de enquadramento para alinhar na leitura ao vivo.
  */
-function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, chunk, chunkStart, isLast, pageNum }: { data: PdfExamData; filledCorrect?: boolean; chunk: PdfQuestion[]; chunkStart: number; isLast: boolean; pageNum: number }) {
+function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, mcOnly = false, chunk, chunkStart, isLast, pageNum }: { data: PdfExamData; filledCorrect?: boolean; mcOnly?: boolean; chunk: PdfQuestion[]; chunkStart: number; isLast: boolean; pageNum: number }) {
   const { exam } = data;
 
   const ordered = orderedQuestions(data);
@@ -586,15 +588,17 @@ function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, chunk, ch
               ({objectiveQuestions.length} questões = {fmt(objTotal)} pontos)
             </p>
           )}
-          {discursiveQuestions.length > 0 && (
+          {!mcOnly && discursiveQuestions.length > 0 && (
             <p>
               Discursivas: {discEach ? `${discEach} pontos cada ` : ''}
               ({discursiveQuestions.length} questões = {fmt(discTotal)} pontos)
             </p>
           )}
-          <p>
-            <strong>TOTAL DA AVALIAÇÃO: {fmt(data.maxScore)} PONTOS</strong>
-          </p>
+          {!mcOnly && (
+            <p>
+              <strong>TOTAL DA AVALIAÇÃO: {fmt(data.maxScore)} PONTOS</strong>
+            </p>
+          )}
         </div>
       </div>
 
@@ -635,10 +639,10 @@ function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, chunk, ch
           Marque apenas uma alternativa por questão, preenchendo completamente o círculo.
           Preencha com caneta preta ou azul, sem rasuras.
         </p>
-        <p>As respostas discursivas devem ser registradas nos espaços próprios da avaliação.</p>
+        {!mcOnly && <p>As respostas discursivas devem ser registradas nos espaços próprios da avaliação.</p>}
       </div>
 
-      {isLast && discursiveQuestions.length > 0 && (
+      {!mcOnly && isLast && discursiveQuestions.length > 0 && (
         <div className="omr-m-discursive">
           <p className="omr-m-discursive-title">QUESTÕES DISCURSIVAS</p>
           <div className={discursiveQuestions.length > 2 ? 'omr-m-discursive-grid' : undefined}>
@@ -662,11 +666,11 @@ function MobileOptimizedAnswerSheetPage({ data, filledCorrect = false, chunk, ch
   );
 }
 
-function MobileOptimizedAnswerSheet({ data, filledCorrect = false }: { data: PdfExamData; filledCorrect?: boolean }) {
+function MobileOptimizedAnswerSheet({ data, filledCorrect = false, mcOnly = false }: { data: PdfExamData; filledCorrect?: boolean; mcOnly?: boolean }) {
   const chunks = objectiveChunks(orderedQuestions(data).filter((q) => q.question_type === 'objetiva'));
   return (<>{chunks.map((chunk, i) => (
     <Fragment key={i}>
-      <MobileOptimizedAnswerSheetPage data={data} filledCorrect={filledCorrect} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
+      <MobileOptimizedAnswerSheetPage data={data} filledCorrect={filledCorrect} mcOnly={mcOnly} chunk={chunk} chunkStart={i * 20} isLast={i === chunks.length - 1} pageNum={i + 1} />
       <BlankVersoPage />
     </Fragment>
   ))}</>);
@@ -880,11 +884,11 @@ function QrCodeBlock({
  * primeira folha da prova — uma única folha para preencher e corrigir.
  * Com sheetVariant 'celular', usa a folha otimizada v3.0.
  */
-function AnswerCard({ data, sheetVariant = 'celular', filledCorrect = false }: { data: PdfExamData; sheetVariant?: OmrSheetVariant; filledCorrect?: boolean }) {
+function AnswerCard({ data, sheetVariant = 'celular', filledCorrect = false, mcOnly = false }: { data: PdfExamData; sheetVariant?: OmrSheetVariant; filledCorrect?: boolean; mcOnly?: boolean }) {
   return sheetVariant === 'celular' ? (
-    <MobileOptimizedAnswerSheet data={data} filledCorrect={filledCorrect} />
+    <MobileOptimizedAnswerSheet data={data} filledCorrect={filledCorrect} mcOnly={mcOnly} />
   ) : (
-    <InstitutionalAnswerSheet data={data} filledCorrect={filledCorrect} />
+    <InstitutionalAnswerSheet data={data} filledCorrect={filledCorrect} mcOnly={mcOnly} />
   );
 }
 
@@ -921,7 +925,7 @@ export const ExamPdfDocument = forwardRef<HTMLDivElement, Props>(({ data, docTyp
       <ScoreWarningPage data={data} />
       {docType === 'prova' && <ExamPaper data={data} sheetVariant={sheetVariant} />}
       {docType === 'gabarito' && <AnswerKeyPaper data={data} />}
-      {docType === 'cartao' && <AnswerCard data={data} sheetVariant={sheetVariant} />}
+      {docType === 'cartao' && <AnswerCard data={data} sheetVariant="celular" mcOnly />}
       {docType === 'gabarito-folha' && <AnswerCard data={data} sheetVariant={sheetVariant} filledCorrect />}
     </div>
   );

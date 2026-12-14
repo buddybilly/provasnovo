@@ -43,6 +43,15 @@ const docConfigs: DocConfig[] = [
     borderColor: 'border-blue-300',
   },
   {
+    type: 'cartao',
+    label: 'Só a Folha de Respostas — Múltipla Escolha',
+    description: 'Documento isolado: SÓ a folha v3.1 com as bolhas A–E (borda grossa, QR, logo da instituição), sem a prova e sem as discursivas. 1 página A4 + verso em branco para frente e verso. Imprimir em 100%.',
+    icon: ClipboardList,
+    color: 'text-teal-700',
+    bgColor: 'bg-teal-50',
+    borderColor: 'border-teal-300',
+  },
+  {
     type: 'gabarito',
     label: 'Gabarito do Professor — TODAS as questões',
     description: 'Gabarito completo de qualquer prova: letra correta de todas as múltiplas escolhas (tabela no início) + resposta esperada das discursivas. Confidencial.',
@@ -59,15 +68,6 @@ const docConfigs: DocConfig[] = [
     color: 'text-green-700',
     bgColor: 'bg-green-50',
     borderColor: 'border-green-300',
-  },
-  {
-    type: 'cartao',
-    label: 'Folha de Respostas',
-    description: 'A mesma primeira folha da prova: identificação do aluno, valor das questões e bolhas A–E para correção pela câmera do celular.',
-    icon: ClipboardList,
-    color: 'text-teal-700',
-    bgColor: 'bg-teal-50',
-    borderColor: 'border-teal-300',
   },
 ];
 
@@ -400,7 +400,17 @@ export function PdfCenterPage() {
                   </div>
                 )}
 
-                {(selectedDoc === 'prova' || selectedDoc === 'cartao' || selectedDoc === 'gabarito-folha') && (
+                {selectedDoc === 'cartao' && (
+                  <div className="mt-3 flex items-start gap-2.5 rounded-lg border-2 border-teal-400 bg-teal-50 px-4 py-3 text-sm font-semibold text-teal-800" role="status">
+                    <ClipboardList size={18} className="mt-0.5 shrink-0" />
+                    <span>
+                      Só a folha de respostas de múltipla escolha — sem prova e sem discursivas.
+                      Folha v3.1 com borda grossa, 1 página A4 + verso em branco. Imprimir em 100%.
+                    </span>
+                  </div>
+                )}
+
+                {(selectedDoc === 'prova' || selectedDoc === 'gabarito-folha') && (
                   <div className="mt-4 rounded-lg border border-navy-100 bg-navy-50/50 p-4">
                     <p className="flex items-center gap-2 text-sm font-semibold text-navy-900">
                       <ScanLine size={16} className="text-teal-600" />
