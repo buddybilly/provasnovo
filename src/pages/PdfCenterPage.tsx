@@ -3,6 +3,7 @@ import { supabase } from '@/lib/supabase';
 import { loadExamForPdf, type PdfExamData } from '@/lib/pdf-data';
 import { generateGabaritoPdf } from '@/lib/gabarito-pdf-generator';
 import { printExamDocument } from '@/lib/print-document';
+import { downloadExamPdf } from '@/lib/exam-pdf-download';
 import { ExamPdfDocument } from '@/components/ExamPdfDocument';
 import type { Exam, Discipline } from '@/types/database';
 import { OMR_VARIANT_LABELS, type OmrSheetVariant } from '@/lib/omr-layout';
@@ -94,6 +95,7 @@ export function PdfCenterPage() {
   const [pdfData, setPdfData] = useState<PdfExamData | null>(null);
   const [loadingExams, setLoadingExams] = useState(true);
   const [loadingPdf, setLoadingPdf] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Variante da folha de respostas (só afeta 'prova' e 'cartao', que
   // trazem a folha). Regra do professor: imprimir sempre em modo
@@ -153,6 +155,29 @@ export function PdfCenterPage() {
     // no cabeçalho/rodapé do navegador nem no título do PDF salvo.
     printExamDocument(pdfData?.exam.name ?? 'Avaliação');
   }, [pdfData]);
+
+  // Baixar PDF = baixar o arquivo de verdade (download direto do
+  // documento em pré-visualização), SEM abrir a janela de impressão.
+  // Imprimir é o botão separado, que chama handlePrintDocument.
+  const handleDownloadPdf = useCallback(async () => {
+    if (!pdfData || !selectedDoc || !previewRef.current || downloadingPdf) return;
+    setDownloadingPdf(true);
+    setError(null);
+    try {
+      const safeName = pdfData.exam.name.replace(/[^\wÀ-ÿ-]+/g, '_').replace(/_+/g, '_');
+      const suffix: Record<DocType, string> = {
+        prova: 'prova-do-aluno',
+        cartao: 'folha-de-respostas',
+        gabarito: 'gabarito-do-professor',
+        'gabarito-folha': 'folha-com-bolhas-corretas',
+      };
+      await downloadExamPdf(previewRef.current, `${safeName}-${suffix[selectedDoc]}.pdf`, pdfData.exam.name);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Erro ao gerar o PDF para download.');
+    } finally {
+      setDownloadingPdf(false);
+    }
+  }, [pdfData, selectedDoc, downloadingPdf]);
 
   const handleDownloadGabarito = useCallback(() => {
     if (!pdfData) return;
@@ -340,11 +365,16 @@ export function PdfCenterPage() {
                     ) : (
                       <button
                         type="button"
-                        onClick={handlePrintDocument}
+                        onClick={() => void handleDownloadPdf()}
+                        disabled={downloadingPdf}
                         className="btn-primary"
                       >
-                        <FileDown size={16} />
-                        Baixar PDF
+                        {downloadingPdf ? (
+                          <Loader2 size={16} className="animate-spin" />
+                        ) : (
+                          <FileDown size={16} />
+                        )}
+                        {downloadingPdf ? 'Gerando PDF...' : 'Baixar PDF'}
                       </button>
                     )}
                   </div>
@@ -473,7 +503,7 @@ export function PdfCenterPage() {
               <div className="pdf-preview-container">
                 <div className="mb-4 flex items-center gap-2 text-sm text-navy-500">
                   <Eye size={16} />
-                  Pré-visualização A4 — use "Baixar Gabarito em PDF" para salvar o arquivo
+                  Pré-visualização A4 — "Baixar PDF" salva o arquivo; "Imprimir" abre a impressão
                 </div>
                 <ExamPdfDocument key={`${pdfData.exam.id}-${selectedDoc}-${sheetVariant}`} ref={previewRef} data={pdfData} docType={selectedDoc} sheetVariant={sheetVariant} />
               </div>
