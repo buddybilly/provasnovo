@@ -147,7 +147,10 @@ export function generateGabaritoPdf(data: PdfExamData): void {
     doc.setFontSize(8);
     doc.setTextColor(26, 26, 26);
 
-    const answer = q.answer_key?.correct_label ?? '—';
+    const answer =
+      q.answer_key?.correct_label ??
+      q.alternatives.find((a) => a.is_correct)?.label ??
+      'SEM GABARITO';
     const diff = difficultyLabels[q.difficulty] ?? q.difficulty;
 
     doc.text(String(qNum), colX[0] + 2, y + 4);
@@ -199,9 +202,12 @@ export function generateGabaritoPdf(data: PdfExamData): void {
 
     if (q.question_type === 'objetiva') {
       const alts = q.alternatives.sort((a, b) => a.label.localeCompare(b.label));
+      const gabaritoLabel =
+        q.answer_key?.correct_label ?? alts.find((a) => a.is_correct)?.label ?? null;
       for (const alt of alts) {
-        const altText = `${alt.label}) ${alt.text}${alt.is_correct ? '  ✓ Correta' : ''}`;
-        if (alt.is_correct) {
+        const isGabarito = alt.is_correct || alt.label === gabaritoLabel;
+        const altText = `${alt.label}) ${alt.text}${isGabarito ? '  ✓ Correta' : ''}`;
+        if (isGabarito) {
           const wrappedAlt = doc.splitTextToSize(altText, CONTENT_WIDTH - 4);
           const altHeight = wrappedAlt.length * 4.5 + 1;
           ensureSpace(altHeight);
@@ -217,7 +223,10 @@ export function generateGabaritoPdf(data: PdfExamData): void {
         }
       }
 
-      const correctAlt = alts.find((a) => a.is_correct);
+      if (!gabaritoLabel) {
+        writeText('SEM GABARITO CADASTRADO PARA ESTA QUESTÃO.', { fontSize: 9, bold: true, color: [153, 27, 27] });
+      }
+      const correctAlt = alts.find((a) => a.is_correct) ?? alts.find((a) => a.label === gabaritoLabel);
       if (correctAlt?.justification) {
         y += 1;
         const wrappedJust = doc.splitTextToSize(`Justificativa: ${correctAlt.justification}`, CONTENT_WIDTH - 6);

@@ -155,7 +155,8 @@ function StudentInfoFields({ fields }: { fields?: string[] | null }) {
 
 function ObjectiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQuestion; number: number; showAnswer: boolean; showDifficulty?: boolean }) {
   const alts = q.alternatives.sort((a, b) => a.label.localeCompare(b.label));
-  const correctAlt = alts.find((a) => a.is_correct);
+  const gabarito = correctLabel(q);
+  const correctAlt = alts.find((a) => a.is_correct) ?? alts.find((a) => a.label === gabarito);
 
   return (
     <div className="pdf-question">
@@ -168,17 +169,25 @@ function ObjectiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQu
       </div>
       <p className="pdf-q-content">{q.content}</p>
       <div className="pdf-alternatives">
-        {alts.map((alt) => (
+        {alts.map((alt) => {
+          const isGabarito = alt.is_correct || alt.label === gabarito;
+          return (
           <div
             key={alt.id}
-            className={`pdf-alt ${showAnswer && alt.is_correct ? 'pdf-alt-correct' : ''}`}
+            className={`pdf-alt ${showAnswer && isGabarito ? 'pdf-alt-correct' : ''}`}
           >
             <span className="pdf-alt-label">{alt.label})</span>
             <span className="pdf-alt-text">{alt.text}</span>
-            {showAnswer && alt.is_correct && <span className="pdf-alt-marker">✓ Correta</span>}
+            {showAnswer && isGabarito && <span className="pdf-alt-marker">✓ Correta</span>}
           </div>
-        ))}
+          );
+        })}
       </div>
+      {showAnswer && !gabarito && (
+        <div className="pdf-justification">
+          <strong>⚠ Sem gabarito cadastrado para esta questão.</strong>
+        </div>
+      )}
       {showAnswer && correctAlt?.justification && (
         <div className="pdf-justification">
           <strong>Justificativa:</strong> {correctAlt.justification}
@@ -224,6 +233,11 @@ function DiscursiveQuestion({ q, number, showAnswer, showDifficulty }: { q: PdfQ
         <div className="pdf-correction-criteria">
           <strong>Critérios de correção:</strong>
           <p>{q.answer_key.correction_criteria}</p>
+        </div>
+      )}
+      {showAnswer && !q.answer_key?.expected_answer && !q.answer_key?.correction_criteria && (
+        <div className="pdf-expected-answer">
+          <strong>⚠ Sem resposta esperada cadastrada para esta discursiva.</strong>
         </div>
       )}
     </div>
@@ -746,7 +760,7 @@ function AnswerKeyPaper({ data }: { data: PdfExamData }) {
                 <td>{i + 1}</td>
                 <td>Objetiva</td>
                 <td>{difficultyLabels[q.difficulty] ?? q.difficulty}</td>
-                <td className="pdf-summary-answer">{q.answer_key?.correct_label ?? '—'}</td>
+                <td className="pdf-summary-answer">{correctLabel(q) ?? 'SEM GABARITO'}</td>
                 <td>{Math.round(q.exam_score).toLocaleString('pt-BR')}</td>
               </tr>
             ))}

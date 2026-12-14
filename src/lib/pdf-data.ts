@@ -76,11 +76,14 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
     .in('question_id', questionIds)
     .order('label', { ascending: true });
 
+  // Gabarito de TODAS as questões da prova: busca por questão e prefere
+  // a chave desta avaliação, mas aceita a chave da questão registrada
+  // sem exam_id ou em outra avaliação — filtrar só por exam_id fazia
+  // gabaritos existentes sumirem da Central de PDFs (2026-12-14).
   const { data: keysData } = await supabase
     .from('answer_keys')
     .select('*')
-    .in('question_id', questionIds)
-    .eq('exam_id', examId);
+    .in('question_id', questionIds);
 
   const altMap = new Map<string, Alternative[]>();
   for (const alt of (altsData ?? []) as Alternative[]) {
@@ -91,7 +94,12 @@ export async function loadExamForPdf(examId: string): Promise<PdfExamData | null
 
   const keyMap = new Map<string, AnswerKey>();
   for (const key of (keysData ?? []) as AnswerKey[]) {
-    keyMap.set(key.question_id, key);
+    const existing = keyMap.get(key.question_id);
+    // A chave desta avaliação manda; sem ela, vale qualquer chave da
+    // questão (preferindo a que tem resposta preenchida).
+    if (!existing || key.exam_id === examId) {
+      keyMap.set(key.question_id, key);
+    }
   }
 
   const scoreMap = new Map<string, number>();

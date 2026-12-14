@@ -44,8 +44,8 @@ const docConfigs: DocConfig[] = [
   },
   {
     type: 'gabarito',
-    label: 'Gabarito do Professor',
-    description: 'Todas as respostas corretas, justificativas, respostas esperadas e critérios de correção. Confidencial.',
+    label: 'Gabarito do Professor — TODAS as questões',
+    description: 'Gabarito completo de qualquer prova: letra correta de todas as múltiplas escolhas (tabela no início) + resposta esperada das discursivas. Confidencial.',
     icon: CheckSquare,
     color: 'text-red-700',
     bgColor: 'bg-red-50',
@@ -53,8 +53,8 @@ const docConfigs: DocConfig[] = [
   },
   {
     type: 'gabarito-folha',
-    label: 'Folha com Respostas Corretas (Gabarito)',
-    description: 'A folha de respostas já preenchida: bolhas pretas nas alternativas corretas de cada questão objetiva. Para conferência e correção. Confidencial — não distribuir aos alunos.',
+    label: 'Folha com Bolhas Corretas — Múltipla Escolha',
+    description: 'A folha de respostas já preenchida: bolha preta na alternativa correta de cada questão de múltipla escolha. Para conferência e correção. Confidencial — não distribuir aos alunos.',
     icon: FileCheck,
     color: 'text-green-700',
     bgColor: 'bg-green-50',
@@ -349,6 +349,30 @@ export function PdfCenterPage() {
                     )}
                   </div>
                 </div>
+
+                {(() => {
+                  const objetivas = pdfData.questions.filter((q) => q.question_type === 'objetiva');
+                  const semGabarito = objetivas
+                    .map((q, i) => ({ q, n: i + 1 }))
+                    .filter(({ q }) => !q.answer_key?.correct_label && !q.alternatives.some((a) => a.is_correct));
+                  const discursivasSemResposta = pdfData.questions
+                    .map((q, i) => ({ q, n: i + 1 }))
+                    .filter(({ q }) => q.question_type === 'discursiva' && !q.answer_key?.expected_answer && !q.answer_key?.correction_criteria);
+                  const completo = semGabarito.length === 0 && discursivasSemResposta.length === 0;
+                  return (
+                    <div className={`mt-3 flex items-start gap-2.5 rounded-lg border-2 px-4 py-3 text-sm font-semibold ${completo ? 'border-green-400 bg-green-50 text-green-800' : 'border-amber-400 bg-amber-50 text-amber-800'}`} role="status">
+                      <FileCheck size={18} className="mt-0.5 shrink-0" />
+                      <span>
+                        Gabarito desta prova: {objetivas.length - semGabarito.length} de {objetivas.length} múltiplas escolhas com letra correta
+                        {pdfData.discursiveCount > 0 &&
+                          ` · ${pdfData.discursiveCount - discursivasSemResposta.length} de ${pdfData.discursiveCount} discursivas com resposta esperada`}
+                        {semGabarito.length > 0 && ` · SEM gabarito: questão(ões) ${semGabarito.map(({ n }) => n).join(', ')}`}
+                        {discursivasSemResposta.length > 0 && ` · discursiva(s) sem resposta esperada: ${discursivasSemResposta.map(({ n }) => n).join(', ')}`}
+                        {completo && ' — completo ✓'}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 {pdfData.scoreWarning && (
                   <div className="mt-3 flex items-start gap-2.5 rounded-lg border-2 border-red-400 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800" role="alert">
