@@ -19,7 +19,11 @@ const STORAGE_KEY = 'omr_sheet_variant_v2';
 
 export function loadSheetVariantPreference(): OmrSheetVariant {
   try {
-    return localStorage.getItem(STORAGE_KEY) === 'oficial' ? 'oficial' : 'celular';
+    // 2026-12-14 (dia de exame): a folha oficial, sem a moldura grossa
+      // de 2,2mm, não é lida pela câmera e gerou leituras erradas.
+      // A v3.1 celular é a ÚNICA folha de impressão — preferência salva
+      // 'oficial' é ignorada para nunca imprimir sem a borda grossa.
+      return 'celular';
   } catch {
     return 'celular';
   }

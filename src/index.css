@@ -365,10 +365,12 @@
   top: 82mm;
   width: 194mm;
   height: 151mm;
-  border: 2.2mm solid #000;
+  border: 2.2mm solid #000 !important;
   box-sizing: border-box;
   pointer-events: none;
   z-index: 2;
+  print-color-adjust: exact;
+  -webkit-print-color-adjust: exact;
 }
 /* Versão visível da folha, logo abaixo da moldura do quadro — grande
    o bastante para distinguir a v3.1 de folhas antigas na mão. */

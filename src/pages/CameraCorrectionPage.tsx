@@ -92,7 +92,10 @@ export function CameraCorrectionPage({ initialCardExamId, onCardExamConsumed }: 
   const [sheetVariant, setSheetVariant] = useState<OmrVariantMode>(() => {
     try {
       const saved = localStorage.getItem('omr_correction_variant_v2');
-      return saved === 'oficial' || saved === 'auto' ? saved : 'celular';
+      // 2026-12-14: leitura sempre na v3.1 celular (moldura grossa);
+      // variante salva antiga gerava leitura errada.
+      void saved;
+      return 'celular';
     } catch {
       return 'celular';
     }
